@@ -610,3 +610,35 @@ fn readers_agree_on_how_an_ld_chain_may_start() -> Result<(), MdfError> {
     }
     Ok(())
 }
+
+#[test]
+fn readers_agree_on_di_blocks_outside_ld_and_empty_di_lists() -> Result<(), MdfError> {
+    // A ##DL listing a ##DI block: its invalidation bytes are no record data.
+    let bytes = build(Lists::Equal, true);
+    let di = bytes.windows(4).position(|w| w == b"##DI").unwrap() as u64;
+    let mut dl = vec![0u8; 4];
+    dl.extend_from_slice(&1u32.to_le_bytes());
+    dl.extend_from_slice(&0u64.to_le_bytes());
+    let bytes = with_head(bytes, |_| raw_block(b"##DL", &[0, di], &dl));
+    assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf");
+    let index = MdfIndex::from_bytes(bytes.clone());
+    assert!(index.and_then(|i| i.open(SliceRangeReader::new(bytes.clone())).read("A", None)).is_err(), "index");
+    assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter");
+
+    // An empty ##LD flagged "invalidation present" before an ##LD without
+    // ##DI: every reader reads all values as valid.
+    let mut empty = (1u32 << 31).to_le_bytes().to_vec();
+    empty.extend_from_slice(&0u32.to_le_bytes());
+    let bytes = with_head(build(Lists::Equal, false), |ld| raw_block(b"##LD", &[ld], &empty));
+    let index = MdfIndex::from_bytes(bytes.clone())?;
+    let (converted, _) = to_column_oriented_bytes(&bytes, &ColumnOptions::default())?;
+    let converted = Mdf::from_bytes(converted)?;
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    for name in ["A", "B"] {
+        let reference = mdf.read(name, None)?;
+        assert_eq!(reference.values, expected(name, false), "{name}");
+        same(&reference, &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?, &format!("index {name}"));
+        same(&reference, &converted.read(name, None)?, &format!("converted {name}"));
+    }
+    Ok(())
+}

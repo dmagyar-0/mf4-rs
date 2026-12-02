@@ -935,7 +935,8 @@ def to_column_oriented(input_path:builtins.str, output_path:builtins.str, block_
     blocks, and older asammdf releases read ``##LD`` + ``##DI`` columns only
     for one-byte values. A source without invalid samples produces no ``##LD``.
     
-    The source is streamed once and memory stays bounded by ``memory_budget``
+    The source is streamed once (after a pre-pass over the data groups that
+    may share a time axis or carry invalidation bits) and memory stays bounded by ``memory_budget``
     regardless of file size. The GIL is released during the conversion.
     
     Parameters

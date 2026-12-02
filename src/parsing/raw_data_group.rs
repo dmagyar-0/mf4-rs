@@ -200,10 +200,15 @@ impl RawDataGroup {
                             }
                             di.push(block);
                         }
-                    } else if di.is_some() {
-                        return Err(MdfError::BlockSerializationError(
-                            "##LD chain mixes lists with and without ##DI blocks".to_string(),
-                        ));
+                    } else {
+                        // Like the index and the converter: only lists that
+                        // follow data blocks must agree on ##DI.
+                        if di.is_some() && !collected_blocks.is_empty() {
+                            return Err(MdfError::BlockSerializationError(
+                                "##LD chain mixes lists with and without ##DI blocks".to_string(),
+                            ));
+                        }
+                        di = None;
                     }
                     for &addr in &list.data_links {
                         // A NIL data link would shift every later ##DV record
@@ -246,6 +251,13 @@ impl RawDataGroup {
                                 line:     line!(),
                             })?;
                         let fragment_block = DataBlock::from_bytes(fragment_bytes)?;
+                        // ##DI blocks belong in ##LD lists only.
+                        if fragment_block.header.id == "##DI" {
+                            return Err(MdfError::BlockIDError {
+                                actual: fragment_block.header.id.clone(),
+                                expected: "##DT / ##DV".to_string(),
+                            });
+                        }
 
                         collected_blocks.push(fragment_block);
                     }

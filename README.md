@@ -207,7 +207,9 @@ single-signal cloud reads:
   block's location and size — comes from one prefix fetch. Attachments go to
   the end of the file.
 - **Streaming and lossless**: the layout is computed from the metadata first,
-  then the source is read once in chunks and each channel's raw bytes are
+  then the source is read once in chunks (after a pre-pass over the data
+  groups that may share a time axis or carry invalidation bits) and each
+  channel's raw bytes are
   appended to small per-channel buffers flushed straight to their final
   offsets. Memory stays bounded by `memory_budget` (default 64 MiB) whatever
   the file size; nothing is decoded, so conversions, units, comments, sources

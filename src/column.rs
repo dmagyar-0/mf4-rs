@@ -248,7 +248,9 @@ impl<W: std::io::Write + std::io::Seek> ColumnSink for SeekSink<W> {
 /// Convert the MDF file at `input` into a column-oriented MDF 4.20 file at
 /// `output` (see the [module docs](self) for the layout).
 ///
-/// The source is streamed once with positional reads; memory use is bounded by
+/// The source is streamed once with positional reads (after a pre-pass over
+/// the data groups that may share a time axis or carry invalidation bits);
+/// memory use is bounded by
 /// [`ColumnOptions::memory_budget`]. Not available on `wasm32`; use
 /// [`to_column_oriented_with`] there.
 #[cfg(not(target_arch = "wasm32"))]
