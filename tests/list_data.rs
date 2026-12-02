@@ -54,6 +54,9 @@ enum Lists {
     Offsets,
     /// Two chained `##LD`s of one block each (5 + 5 records).
     Chained,
+    /// Malformed: like `Equal`, but the `##DI` blocks hold 5 + 5 records
+    /// (the same total, split differently from the `##DV` blocks).
+    BadDi,
 }
 
 /// Record `i`: Time = i·0.1 s, A (u16) = 100 + i, B (u8) = 3·i.
@@ -102,19 +105,24 @@ fn build(lists: Lists, with_di: bool) -> Vec<u8> {
     let cg = push(&mut f, raw_block(b"##CG", &[0, t, names[0], 0, 0, 0], &cg));
 
     let splits: &[u64] = match lists {
-        Lists::Equal => &[6, 4],
+        Lists::Equal | Lists::BadDi => &[6, 4],
         Lists::Offsets => &[3, 7],
         Lists::Chained => &[5, 5],
     };
+    let di_splits: &[u64] = match lists {
+        Lists::BadDi => &[5, 5],
+        _ => splits,
+    };
     let mut blocks = Vec::new(); // (dv, di, first record)
-    let mut first = 0;
-    for &n in splits {
+    let (mut first, mut di_first) = (0, 0);
+    for (&n, &m) in splits.iter().zip(di_splits) {
         let dv: Vec<u8> = (first..first + n).flat_map(record).collect();
         let dv = push(&mut f, raw_block(b"##DV", &[], &dv));
-        let di: Vec<u8> = (first..first + n).map(inval).collect();
+        let di: Vec<u8> = (di_first..di_first + m).map(inval).collect();
         let di = if with_di { push(&mut f, raw_block(b"##DI", &[], &di)) } else { 0 };
         blocks.push((dv, di, first));
         first += n;
+        di_first += m;
     }
     let ld = |f: &mut Vec<u8>, next: u64, blocks: &[(u64, u64, u64)], equal: Option<u64>| {
         let mut links = vec![next];
@@ -136,7 +144,7 @@ fn build(lists: Lists, with_di: bool) -> Vec<u8> {
         push(f, raw_block(b"##LD", &links, &d))
     };
     let data = match lists {
-        Lists::Equal => ld(&mut f, 0, &blocks, Some(6)),
+        Lists::Equal | Lists::BadDi => ld(&mut f, 0, &blocks, Some(6)),
         Lists::Offsets => ld(&mut f, 0, &blocks, None),
         Lists::Chained => {
             let second = ld(&mut f, 0, &blocks[1..], Some(5));
@@ -311,6 +319,71 @@ fn list_data_fields_must_lie_inside_the_block() {
     assert!(ListDataBlock::from_bytes(&short).is_err());
 }
 
+#[test]
+fn list_data_blocks_must_have_the_right_ids_and_sizes() {
+    // Every reader must refuse the file, or every read that touches the
+    // broken block (the lazy index never looks at blocks a read skips).
+    let refused = |bytes: Vec<u8>, windows: &[ReadOptions], what: &str| {
+        let mdf = Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None));
+        assert!(mdf.is_err(), "Mdf: {what}");
+        let len = bytes.len() as u64;
+        let local = MdfIndex::from_bytes(bytes.clone());
+        let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), len);
+        for (label, index) in [("local", local), ("remote", remote)] {
+            let Ok(index) = index else { continue };
+            for options in windows {
+                let read = index.open(SliceRangeReader::new(bytes.clone())).read("A", options);
+                assert!(read.is_err(), "{label} index {options:?}: {what}");
+            }
+        }
+    };
+    let rename = |mut bytes: Vec<u8>, nth: usize, from: &[u8; 4], to: &[u8; 4]| {
+        let at = bytes.windows(4).enumerate().filter(|(_, w)| w == from).nth(nth).unwrap().0;
+        bytes[at..at + 4].copy_from_slice(to);
+        bytes
+    };
+    let ok = build(Lists::Equal, true);
+    // Windows touching the first block (records 0..6).
+    let first = [ReadOptions::new(), ReadOptions::new().records(2, 3), ReadOptions::new().records(5, 3)];
+    refused(rename(ok.clone(), 0, b"##DV", b"##DT"), &first, "##DT in a ##DV slot");
+    refused(rename(ok.clone(), 0, b"##DI", b"##DV"), &first, "##DV in a ##DI slot");
+    // ##DI blocks split differently from what the ##LD claims: any read
+    // touching a mis-sized ##DI block, including a single record of the
+    // second one.
+    let any = [ReadOptions::new(), ReadOptions::new().records(5, 3), ReadOptions::new().records(9, 1)];
+    refused(build(Lists::BadDi, true), &any, "##DI split differs from the ##LD sample count");
+}
+
+#[test]
+fn list_data_columns_read_in_one_request_per_stream() -> Result<(), MdfError> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("src.mf4");
+    build_source(&src)?;
+    let (bytes, _) = to_column_oriented_bytes(&std::fs::read(&src)?, &ColumnOptions { block_size: 256, ..Default::default() })?;
+    let index = MdfIndex::from_bytes(bytes.clone())?;
+    let (g, _) = index
+        .channel_groups
+        .iter()
+        .enumerate()
+        .find(|(_, g)| g.channels[0].name.as_deref() == Some("Temp"))
+        .unwrap();
+    assert!(index.channel_groups[g].data_blocks.len() > 10, "many ##DV blocks");
+    assert!(index.channel_groups[g].invalidation_blocks.len() > 10, "many ##DI blocks");
+    for (options, max) in [
+        // The ##DV run and the ##DI run: one request each.
+        (ReadOptions::new(), 2),
+        // A window starting inside a block also reads that block's headers.
+        (ReadOptions::new().records(1234, 2000), 4),
+    ] {
+        let mut reader = index.open(CountingReader { inner: SliceRangeReader::new(bytes.clone()), max_end: 0, requests: 0 });
+        let values = reader.values("Temp", &options)?;
+        assert!(!values.is_empty());
+        let requests = reader.reader_mut().requests;
+        assert!(requests <= max, "{options:?}: {requests} requests");
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Converter
 // ---------------------------------------------------------------------------
@@ -411,7 +484,7 @@ fn columns_keep_invalidation_only_where_a_sample_is_invalid() -> Result<(), MdfE
         // Every reader reads what the source holds, windows included.
         let index = MdfIndex::from_file(col.to_str().unwrap())?;
         let bytes = std::fs::read(&col)?;
-        let counted = CountingReader { inner: SliceRangeReader::new(bytes.clone()), max_end: 0 };
+        let counted = CountingReader { inner: SliceRangeReader::new(bytes.clone()), max_end: 0, requests: 0 };
         let mut counted = counted;
         let remote = MdfIndex::from_range_reader(&mut counted, bytes.len() as u64)?;
         assert!(
@@ -448,16 +521,19 @@ fn columns_keep_invalidation_only_where_a_sample_is_invalid() -> Result<(), MdfE
     Ok(())
 }
 
-/// Range reader remembering the furthest byte it was asked for.
+/// Range reader remembering the furthest byte it was asked for and how many
+/// requests it served.
 struct CountingReader {
     inner: SliceRangeReader,
     max_end: u64,
+    requests: u64,
 }
 
 impl ByteRangeReader for CountingReader {
     type Error = MdfError;
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
         self.max_end = self.max_end.max(offset + length);
+        self.requests += 1;
         self.inner.read_range(offset, length)
     }
 }

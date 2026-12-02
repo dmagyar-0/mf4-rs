@@ -44,6 +44,28 @@ struct GroupData {
     invalidation_blocks: Vec<DataBlockInfo>,
 }
 
+/// What a read verifies in each data block header.
+#[derive(Clone, Copy)]
+struct BlockCheck {
+    /// Required block id (`None`: `##DT` or `##DV`).
+    id: Option<&'static str>,
+    /// The header's length must equal the indexed size (the `##DV` and
+    /// `##DI` streams of an `##LD` list must line up block for block).
+    exact: bool,
+}
+
+impl BlockCheck {
+    const ANY: Self = BlockCheck { id: None, exact: false };
+    const DV_EXACT: Self = BlockCheck { id: Some("##DV"), exact: true };
+    const DI_EXACT: Self = BlockCheck { id: Some("##DI"), exact: true };
+
+    /// The check for a group's `data_blocks` read on their own: an `##LD`
+    /// list holds only `##DV` blocks.
+    fn data(group: &IndexedChannelGroup) -> Self {
+        if group.list_data { BlockCheck { id: Some("##DV"), exact: false } } else { Self::ANY }
+    }
+}
+
 /// A group's record layout, used to size equal-length lists without reading
 /// their blocks.
 #[derive(Clone, Copy)]
@@ -271,6 +293,26 @@ impl IndexedChannelGroup {
             return Err(MdfError::BlockSerializationError(
                 "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
             ));
+        }
+        // ##DI block i holds the invalidation bytes of ##DV block i (reads
+        // also check each header against these sizes).
+        if self.separate_invalidation() {
+            let (data, inval) = (self.data_stream_record_size(), self.invalidation_bytes as u64);
+            let records = |b: &DataBlockInfo, size: u64| {
+                let len = b.size.saturating_sub(24);
+                (len % size == 0).then_some(len / size)
+            };
+            let paired = self.data_blocks.len() == self.invalidation_blocks.len()
+                && self
+                    .data_blocks
+                    .iter()
+                    .zip(&self.invalidation_blocks)
+                    .all(|(v, i)| records(v, data).is_some() && records(v, data) == records(i, inval));
+            if !paired {
+                return Err(MdfError::BlockSerializationError(
+                    "##LD ##DV and ##DI blocks do not hold the same records".to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1838,6 +1880,10 @@ impl MdfIndex {
                         for &addr in links {
                             let header = probe_read!(addr, 24);
                             let header = crate::blocks::common::BlockHeader::from_bytes(&header)?;
+                            let expected = if i == 0 { "##DV" } else { "##DI" };
+                            if header.id != expected && header.id != "##DZ" {
+                                return Err(MdfError::BlockIDError { actual: header.id, expected: expected.to_string() });
+                            }
                             let block = DataBlockInfo {
                                 file_offset: addr,
                                 size: header.block_len,
@@ -1947,9 +1993,12 @@ impl MdfIndex {
     /// fragment sizes derived from an equal-length `##DL` and a stale cycle
     /// count), the block's real data section is used — re-read if it extends
     /// beyond the coalesced read — so bytes beyond a block are never decoded.
+    /// `check` can pin the block id and, with `exact`, refuse a header whose
+    /// length differs from the indexed size.
     fn for_each_data_section<R, F>(
         reader: &mut R,
         blocks: &[DataBlockInfo],
+        check: BlockCheck,
         mut f: F,
     ) -> Result<(), MdfError>
     where
@@ -1997,7 +2046,16 @@ impl MdfIndex {
             for b in &blocks[i..j] {
                 let header_start = (b.file_offset - start) as usize;
                 let data_start = header_start + 24;
-                let len = Self::verified_data_len(buf.get(header_start..data_start), b)?;
+                let len = Self::verified_data_len(buf.get(header_start..data_start), b, check.id)?;
+                if check.exact && len != Self::data_section_size(b)? {
+                    return Err(MdfError::BlockSerializationError(format!(
+                        "data block at offset {} holds {} data bytes but the index expects {} \
+                         (inconsistent file; rebuild the index)",
+                        b.file_offset,
+                        len,
+                        Self::data_section_size(b)?
+                    )));
+                }
                 match usize::try_from(len).ok().and_then(|l| buf.get(data_start..data_start.checked_add(l)?)) {
                     Some(data) => f(data)?,
                     None => f(&reader.read_range(b.file_offset + 24, len)?)?,
@@ -2012,18 +2070,27 @@ impl MdfIndex {
     }
 
     /// Check that `header` (the 24 header bytes of `block`, if available) is an
-    /// uncompressed `##DT`/`##DV` block and return the length of its data
-    /// section according to the header (which wins over the indexed size).
-    fn verified_data_len(header: Option<&[u8]>, block: &DataBlockInfo) -> Result<u64, MdfError> {
+    /// uncompressed `##DT`/`##DV` block — or exactly the `expected` id — and
+    /// return the length of its data section according to the header (which
+    /// wins over the indexed size).
+    fn verified_data_len(header: Option<&[u8]>, block: &DataBlockInfo, expected: Option<&str>) -> Result<u64, MdfError> {
         let h = BlockHeader::from_bytes(header.unwrap_or(&[]))?;
-        if (h.id == "##DT" || h.id == "##DV" || h.id == "##DI") && h.block_len >= 24 {
+        let id_ok = match expected {
+            Some(id) => h.id == id,
+            None => h.id == "##DT" || h.id == "##DV",
+        };
+        if id_ok && h.block_len >= 24 {
             return Ok(h.block_len - 24);
         }
         Err(MdfError::BlockSerializationError(format!(
             "data block at offset {} is {} with length {} but the index expects an \
-             uncompressed ##DT/##DV block of {} bytes (compressed or inconsistent \
+             uncompressed {} block of {} bytes (compressed or inconsistent \
              file; rebuild the index)",
-            block.file_offset, h.id, h.block_len, block.size
+            block.file_offset,
+            h.id,
+            h.block_len,
+            expected.unwrap_or("##DT/##DV"),
+            block.size
         )))
     }
 
@@ -2466,19 +2533,26 @@ impl MdfIndex {
         Ok(values)
     }
 
-    /// Call `f` with the records `[start, start + count)` of `group` (each
-    /// call a run of whole records).
+    /// Call `f` with the records `[start, start + count)` of the stream formed
+    /// by `blocks` (each call a run of whole records).
     ///
-    /// The group's data blocks form one byte stream, in which record `i`
-    /// occupies bytes `[i·size, (i+1)·size)`: only the part of each block the
-    /// window covers is read, and a record split between two blocks is
-    /// reassembled.
+    /// The blocks form one byte stream, in which record `i` occupies bytes
+    /// `[i·size, (i+1)·size)`: only the part of each block the window covers
+    /// is read, and a record split between two blocks is reassembled. Blocks
+    /// stored back to back (≤ 7 bytes of padding apart) whose window parts
+    /// join up are fetched in one request of up to [`MAX_COALESCED_READ`]
+    /// bytes, so a window over a contiguous signal costs one request (two
+    /// when it starts inside a block: its header, then the data). Every
+    /// block header is verified; `expected` additionally pins the block id
+    /// and `exact` requires the header's length to equal the indexed size
+    /// (for `##LD` streams, whose `##DV` and `##DI` blocks must line up).
     fn for_each_window_section<R, F>(
         reader: &mut R,
         blocks: &[DataBlockInfo],
         record_size: usize,
         start: u64,
         count: u64,
+        check: BlockCheck,
         mut f: F,
     ) -> Result<(), MdfError>
     where
@@ -2489,12 +2563,10 @@ impl MdfIndex {
         let overflow = || MdfError::BlockSerializationError("record window overflows".to_string());
         let window_start = start.checked_mul(size).ok_or_else(overflow)?;
         let window_end = start.checked_add(count).and_then(|e| e.checked_mul(size)).ok_or_else(overflow)?;
-        let mut records = RecordCarry::new(record_size);
+        // The part of each block the window covers: (block, offset in its data, length).
+        let mut pieces: Vec<(&DataBlockInfo, u64, u64)> = Vec::new();
         // Stream offset of the current block's first data byte.
         let mut block_start = 0u64;
-        // A probing reader (the wasm fragment driver) records every missing
-        // block of the window in one pass instead of stopping at the first.
-        let mut first_err = None;
         for block in blocks {
             if block_start >= window_end {
                 break;
@@ -2507,41 +2579,84 @@ impl MdfIndex {
             let block_end = block_start.saturating_add(Self::data_section_size(block)?);
             let (from, to) = (window_start.max(block_start), window_end.min(block_end));
             if from < to {
-                let rel = from - block_start;
-                let len = to - from;
-                // Verify the block header like the full read path does (the
-                // header wins over the index): a window starting at the
-                // block's first byte reads header and data in one request.
-                let read = if rel == 0 {
-                    reader.read_range(block.file_offset, 24 + len).map(|mut bytes| {
-                        let data = bytes.split_off(24.min(bytes.len()));
-                        (bytes, data)
-                    })
-                } else {
-                    let header = reader.read_range(block.file_offset, 24);
-                    let data = reader.read_range(block.file_offset + 24 + rel, len);
-                    header.and_then(|h| data.map(|d| (h, d)))
-                };
-                match read {
-                    Ok((header, data)) if first_err.is_none() => {
-                        let real_len = Self::verified_data_len(Some(&header), block)?;
-                        if rel + len > real_len || data.len() as u64 != len {
-                            return Err(MdfError::BlockSerializationError(format!(
-                                "data block at offset {} holds {} data bytes but the index \
-                                 expects at least {} (inconsistent file; rebuild the index)",
-                                block.file_offset, real_len, rel + len
-                            )));
-                        }
-                        records.feed(&data, &mut f)?;
-                    }
-                    Ok(_) => {}
-                    Err(e) if reader.is_probing() => {
-                        first_err.get_or_insert(e);
-                    }
-                    Err(e) => return Err(e),
-                }
+                pieces.push((block, from - block_start, to - from));
             }
             block_start = block_end;
+        }
+
+        let mut records = RecordCarry::new(record_size);
+        // A probing reader (the wasm fragment driver) records every missing
+        // range of the window in one pass instead of stopping at the first.
+        let mut first_err = None;
+        let mut i = 0;
+        while i < pieces.len() {
+            // Extend the group while the next block starts right after this
+            // one and the window covers this one to its end.
+            let (first, first_rel, _) = pieces[i];
+            let mut j = i + 1;
+            while j < pieces.len() {
+                let (prev, prev_rel, prev_len) = pieces[j - 1];
+                let (next, next_rel, next_len) = pieces[j];
+                let prev_end = prev.file_offset.saturating_add(prev.size);
+                let span_end = next.file_offset.saturating_add(24 + next_len);
+                if prev_rel + prev_len != prev.size.saturating_sub(24)
+                    || next_rel != 0
+                    || next.file_offset < prev_end
+                    || next.file_offset - prev_end > 7
+                    || span_end.saturating_sub(first.file_offset) > MAX_COALESCED_READ
+                {
+                    break;
+                }
+                j += 1;
+            }
+            let (last, last_rel, last_len) = pieces[j - 1];
+            let end = last.file_offset + 24 + last_rel + last_len;
+            // One read from the first block's header (or, for a window that
+            // starts inside it, from its first wanted byte plus a separate
+            // header read).
+            let base = if first_rel == 0 { first.file_offset } else { first.file_offset + 24 + first_rel };
+            let read = reader.read_range(base, end - base).and_then(|buf| {
+                let header = if first_rel == 0 { None } else { Some(reader.read_range(first.file_offset, 24)?) };
+                Ok((buf, header))
+            });
+            match read {
+                Ok((buf, first_header)) if first_err.is_none() => {
+                    if buf.len() as u64 != end - base {
+                        return Err(MdfError::BlockSerializationError(format!(
+                            "short read at offset {base}: {} of {} bytes",
+                            buf.len(),
+                            end - base
+                        )));
+                    }
+                    for (k, &(block, rel, len)) in pieces[i..j].iter().enumerate() {
+                        let header = match (k, &first_header) {
+                            (0, Some(h)) => Some(h.as_slice()),
+                            _ => {
+                                let at = (block.file_offset - base) as usize;
+                                buf.get(at..at + 24)
+                            }
+                        };
+                        let real_len = Self::verified_data_len(header, block, check.id)?;
+                        if rel + len > real_len || (check.exact && real_len != Self::data_section_size(block)?) {
+                            return Err(MdfError::BlockSerializationError(format!(
+                                "data block at offset {} holds {} data bytes but the index \
+                                 expects {} (inconsistent file; rebuild the index)",
+                                block.file_offset,
+                                real_len,
+                                if check.exact { Self::data_section_size(block)? } else { rel + len }
+                            )));
+                        }
+                        let at = (block.file_offset + 24 + rel - base) as usize;
+                        records.feed(&buf[at..at + len as usize], &mut f)?;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if reader.is_probing() => {
+                    first_err.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+            i = j;
         }
         if let Some(e) = first_err {
             return Err(e);
@@ -2598,7 +2713,9 @@ impl MdfIndex {
     {
         if !group.separate_invalidation() {
             let mut records = RecordCarry::new(Self::checked_record_size(group)?);
-            return Self::for_each_data_section(reader, &group.data_blocks, |section| records.feed(section, &mut f));
+            return Self::for_each_data_section(reader, &group.data_blocks, BlockCheck::data(group), |section| {
+                records.feed(section, &mut f)
+            });
         }
         // Join the ##DV and ##DI streams a bounded slice of records at a
         // time, so a large column is never held in memory at once. With a
@@ -2651,14 +2768,14 @@ impl MdfIndex {
     {
         let record_size = Self::checked_record_size(group)?;
         if !group.separate_invalidation() {
-            return Self::for_each_window_section(reader, &group.data_blocks, record_size, start, count, f);
+            return Self::for_each_window_section(reader, &group.data_blocks, record_size, start, count, BlockCheck::data(group), f);
         }
         let data_size = group.data_stream_record_size() as usize;
         let mut data = Vec::new();
         let mut bits = Vec::new();
         let first = match data_size {
             0 => Ok(()),
-            n => Self::for_each_window_section(reader, &group.data_blocks, n, start, count, |s| {
+            n => Self::for_each_window_section(reader, &group.data_blocks, n, start, count, BlockCheck::DV_EXACT, |s| {
             data.extend_from_slice(s);
             Ok(())
         }),
@@ -2669,6 +2786,7 @@ impl MdfIndex {
             group.invalidation_bytes as usize,
             start,
             count,
+            BlockCheck::DI_EXACT,
             |s| {
             bits.extend_from_slice(s);
             Ok(())
@@ -4745,7 +4863,7 @@ impl MdfIndex {
             .and_then(|o| o.checked_add(24))
             .ok_or_else(|| too_short(usize::MAX))?;
         // The block header's own length wins over the indexed size.
-        let data_len = Self::verified_data_len(file_data.get(data_start - 24..data_start), data_block)?;
+        let data_len = Self::verified_data_len(file_data.get(data_start - 24..data_start), data_block, None)?;
         let data_end = usize::try_from(data_len)
             .ok()
             .and_then(|l| data_start.checked_add(l))
@@ -5079,7 +5197,7 @@ mod url_read_tests {
             .collect();
         let store = FragmentStore::new();
         let mut reader = RecordingRangeReader { store: &store, misses: Vec::new(), whole_request: true };
-        let result = MdfIndex::for_each_data_section(&mut reader, &blocks, |_| Ok(()));
+        let result = MdfIndex::for_each_data_section(&mut reader, &blocks, super::BlockCheck::ANY, |_| Ok(()));
         assert!(result.is_err());
         assert_eq!(reader.misses, vec![(0, 824), (10_000, 824), (20_000, 824)]);
     }

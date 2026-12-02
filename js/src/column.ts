@@ -29,7 +29,7 @@ export interface ColumnReport {
   /** Source groups whose time axis was identical to an earlier group's and
    * therefore share that group's time channel. */
   sharedTimeGroups: number;
-  /** Data blocks (`##DV`/`##DT`/`##SD`) written. */
+  /** Data blocks (`##DV`/`##DI`/`##SD`) written. */
   dataBlocks: number;
   /** Byte offset where sample data starts: fetching this prefix is enough to
    * build an index of the file. */
@@ -62,8 +62,12 @@ export type SyncByteSink = (offset: number, bytes: Uint8Array) => void;
  * (one range request per signal); timestamps are written once per source
  * group and shared via the MDF 4.2 remote-master link; all metadata sits at
  * the front of the file, so `MdfIndex.fromUrl` builds from a single prefix
- * fetch. Raw bytes are copied — conversions, units, comments, invalidation
- * bits and VLSD channels carry over unchanged.
+ * fetch. Raw bytes are copied — conversions, units, comments and VLSD
+ * channels carry over unchanged. Invalidation bits are kept only for channels
+ * with at least one invalid sample (stored as MDF 4.2 `##LD` lists of `##DV`
+ * values plus `##DI` invalidation blocks); other channels drop the never-set
+ * bit. asammdf 8.8.0 and later cannot read files containing `##LD`, and older
+ * asammdf releases read `##LD` + `##DI` only for one-byte values.
  *
  * Input and output are held in memory; for large files use
  * {@link toColumnOrientedStream} or (Node) {@link toColumnOrientedFile}.

@@ -50,6 +50,18 @@ impl RawDataGroup {
                         "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
                     ));
                 }
+                // ##DI block i holds the invalidation bytes of ##DV block i.
+                let paired = blocks.len() == di.len()
+                    && blocks.iter().zip(&di).all(|(v, i)| {
+                        v.data.len() / data_size == i.data.len() / inval.max(1)
+                            && v.data.len() % data_size == 0
+                            && i.data.len() % inval.max(1) == 0
+                    });
+                if !paired {
+                    return Err(MdfError::BlockSerializationError(
+                        "##LD ##DV and ##DI blocks do not hold the same records".to_string(),
+                    ));
+                }
                 RecordSections::new(blocks, data_size).with_invalidation(RecordSections::new(di, inval))
             }
         })

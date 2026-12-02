@@ -422,7 +422,7 @@ impl WasmMdfIndex {
 
     /// Byte ranges covering every data block of the group owning `name`.
     ///
-    /// Returns one `(file_offset, size)` span per `##DT`/`##DV` fragment of the
+    /// Returns one `(file_offset, size)` span per `##DT`/`##DV`/`##DI` fragment of the
     /// owning group — the whole block including its 24-byte header, which the
     /// decoder verifies before decoding — merged, with fragments stored back to
     /// back (up to 7 bytes of alignment padding apart) bridged into one span,

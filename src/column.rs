@@ -37,7 +37,7 @@
 //!   count, "invalidation present" flag). Every other column drops its
 //!   invalidation bit and is an equal-length `##DL` of `##DV` blocks.
 //!
-//!   asammdf users: asammdf 8.8.x cannot parse `##LD` blocks at all, and
+//!   asammdf users: asammdf 8.8.0 and later cannot parse `##LD` blocks, and
 //!   older releases only read `##LD` + `##DI` columns whose values are one
 //!   byte wide. A file without invalid samples contains no `##LD`.
 //! * Every non-data block sits in one region at the front of the file, so a
@@ -669,6 +669,20 @@ where
         }
         if src_dg.list_data && src_dg.groups.len() != 1 {
             return Err(err(format!("##LD data at {dg_addr:#x} must belong to exactly one channel group")));
+        }
+        if src_dg.list_data && !src_dg.inval_blocks.is_empty() {
+            // ##DI block i holds the invalidation bytes of ##DV block i.
+            let g = &groups[src_dg.groups[0]];
+            let (data, inval) = (g.samples as u64, g.inval_bytes as u64);
+            let paired = data > 0
+                && inval > 0
+                && src_dg.blocks.len() == src_dg.inval_blocks.len()
+                && src_dg.blocks.iter().zip(&src_dg.inval_blocks).all(|(v, i)| {
+                    v.len % data == 0 && i.len % inval == 0 && v.len / data == i.len / inval
+                });
+            if !paired {
+                return Err(err(format!("##LD at {dg_addr:#x}: ##DV and ##DI blocks do not hold the same records")));
+            }
         }
         dgs.push(src_dg);
         dg_addr = dg.links[0];
