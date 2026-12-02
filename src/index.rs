@@ -1858,14 +1858,19 @@ impl MdfIndex {
                     current_block_address = data_list_block.next;
                 }
                 "##LD" => {
-                    if !out.list_data && !out.data_blocks.is_empty() {
+                    // Like `Mdf`: an ##LD must be the data group's first data
+                    // block or follow another ##LD.
+                    if !out.list_data && current_block_address != data_block_addr {
                         return Err(MdfError::BlockSerializationError(
                             "##LD chained after another data block type".to_string(),
                         ));
                     }
                     let ld_bytes = probe_read!(current_block_address, block_header.block_len);
                     let list = ListDataBlock::from_bytes(&ld_bytes)?;
-                    if out.list_data && list.has_invalidation() != !out.invalidation_blocks.is_empty() {
+                    if out.list_data
+                        && !out.data_blocks.is_empty()
+                        && list.has_invalidation() != !out.invalidation_blocks.is_empty()
+                    {
                         return Err(MdfError::BlockSerializationError(
                             "##LD chain mixes lists with and without ##DI blocks".to_string(),
                         ));
@@ -4798,7 +4803,7 @@ impl MdfIndex {
         // Records split between two blocks are reassembled.
         let mut records = RecordCarry::new(record_size);
         for data_block in &group.data_blocks {
-            let block_data = Self::slice_data_block(file_data, data_block)?;
+            let block_data = Self::slice_data_block(file_data, data_block, BlockCheck::data(group))?;
             records.feed(block_data, |run| {
                 Self::decode_records_to_values(run, record_size, group, conversion.as_deref(), &temp_cb, &mut values)
             })?;
@@ -4853,7 +4858,7 @@ impl MdfIndex {
         // Records split between two blocks are reassembled.
         let mut records = RecordCarry::new(record_size);
         for data_block in &group.data_blocks {
-            let block_data = Self::slice_data_block(file_data, data_block)?;
+            let block_data = Self::slice_data_block(file_data, data_block, BlockCheck::data(group))?;
             records.feed(block_data, |run| {
                 Self::decode_records_to_f64(run, record_size, group, channel, conversion.as_deref(), &temp_cb, linear_coeffs, has_conversion, &mut values)
             })?;
@@ -4866,7 +4871,7 @@ impl MdfIndex {
     /// Uses checked arithmetic so a forged offset/size errors instead of
     /// wrapping or panicking.
     #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
-    fn slice_data_block<'a>(file_data: &'a [u8], data_block: &DataBlockInfo) -> Result<&'a [u8], MdfError> {
+    fn slice_data_block<'a>(file_data: &'a [u8], data_block: &DataBlockInfo, check: BlockCheck) -> Result<&'a [u8], MdfError> {
         Self::data_section_size(data_block)?;
         let too_short = |expected: usize| MdfError::TooShortBuffer {
             actual: file_data.len(),
@@ -4879,7 +4884,7 @@ impl MdfIndex {
             .and_then(|o| o.checked_add(24))
             .ok_or_else(|| too_short(usize::MAX))?;
         // The block header's own length wins over the indexed size.
-        let data_len = Self::verified_data_len(file_data.get(data_start - 24..data_start), data_block, None)?;
+        let data_len = Self::verified_data_len(file_data.get(data_start - 24..data_start), data_block, check.id)?;
         let data_end = usize::try_from(data_len)
             .ok()
             .and_then(|l| data_start.checked_add(l))

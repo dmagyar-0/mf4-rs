@@ -569,3 +569,44 @@ impl ByteRangeReader for CountingReader {
         self.inner.read_range(offset, length)
     }
 }
+
+/// Point the data group of a [`build`] file at `head`, a block appended to
+/// the file whose chain ends in the file's own `##LD`.
+fn with_head(mut bytes: Vec<u8>, head: impl FnOnce(u64) -> Vec<u8>) -> Vec<u8> {
+    let ld = bytes.windows(4).rposition(|w| w == b"##LD").unwrap() as u64;
+    let at = bytes.len() as u64;
+    bytes.extend_from_slice(&head(ld));
+    let dg = bytes.windows(4).rposition(|w| w == b"##DG").unwrap();
+    bytes[dg + 24 + 2 * 8..dg + 24 + 3 * 8].copy_from_slice(&at.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn readers_agree_on_how_an_ld_chain_may_start() -> Result<(), MdfError> {
+    // A ##DL (one NIL link) chaining to the ##LD: refused everywhere.
+    let mut dl = vec![0u8; 4];
+    dl.extend_from_slice(&1u32.to_le_bytes());
+    dl.extend_from_slice(&0u64.to_le_bytes()); // offset of the (NIL) fragment
+    let bytes = with_head(build(Lists::Equal, true), |ld| raw_block(b"##DL", &[ld, 0], &dl));
+    refused_everywhere(bytes, "##DL before an ##LD");
+
+    // An empty ##LD (no blocks, no ##DI flag) chaining to the ##LD with ##DI
+    // blocks: read the same way everywhere.
+    let mut empty = 0u32.to_le_bytes().to_vec();
+    empty.extend_from_slice(&0u32.to_le_bytes());
+    let bytes = with_head(build(Lists::Equal, true), |ld| raw_block(b"##LD", &[ld], &empty));
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    let local = MdfIndex::from_bytes(bytes.clone())?;
+    let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
+    let (converted, _) = to_column_oriented_bytes(&bytes, &ColumnOptions::default())?;
+    let converted = Mdf::from_bytes(converted)?;
+    for name in ["A", "B"] {
+        let reference = mdf.read(name, None)?;
+        assert_eq!(reference.values, expected(name, true), "{name}");
+        for (label, index) in [("local", &local), ("remote", &remote)] {
+            same(&reference, &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?, &format!("{label} {name}"));
+        }
+        same(&reference, &converted.read(name, None)?, &format!("converted {name}"));
+    }
+    Ok(())
+}
