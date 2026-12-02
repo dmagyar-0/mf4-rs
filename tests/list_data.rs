@@ -265,6 +265,52 @@ fn corrupt_list_data_errors_cleanly() {
     assert!(MdfIndex::from_bytes(bytes).is_err());
 }
 
+/// Every reader and the converter must refuse the same unsupported `##LD`
+/// layouts instead of reading them differently.
+fn refused_everywhere(bytes: Vec<u8>, what: &str) {
+    assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf: {what}");
+    assert!(MdfIndex::from_bytes(bytes.clone()).is_err(), "local index: {what}");
+    let len = bytes.len() as u64;
+    assert!(
+        MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), len).is_err(),
+        "range-reader index: {what}"
+    );
+    assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter: {what}");
+}
+
+#[test]
+fn unsupported_list_data_layouts_are_refused_consistently() {
+    // A record id in the data group: ##DV blocks carry none, so the readers
+    // would otherwise disagree on the record size.
+    let mut bytes = build(Lists::Equal, true);
+    let dg = bytes.windows(4).rposition(|w| w == b"##DG").unwrap();
+    bytes[dg + 24 + 4 * 8] = 1; // dg_rec_id_size
+    refused_everywhere(bytes, "record ids");
+
+    // A NIL data link would shift the ##DV records against their ##DI bytes.
+    for lists in [Lists::Equal, Lists::Offsets] {
+        let mut bytes = build(lists, true);
+        let ld = bytes.windows(4).rposition(|w| w == b"##LD").unwrap();
+        bytes[ld + 32..ld + 40].copy_from_slice(&0u64.to_le_bytes()); // first ##DV link
+        refused_everywhere(bytes, &format!("NIL ##DV link ({lists:?})"));
+    }
+}
+
+#[test]
+fn list_data_fields_must_lie_inside_the_block() {
+    use mf4_rs::blocks::common::BlockParse;
+    use mf4_rs::blocks::list_data_block::ListDataBlock;
+    let ld = ListDataBlock::new_equal(vec![100, 200], Some(vec![300, 400]), 7).to_bytes().unwrap();
+    assert!(ListDataBlock::from_bytes(&ld).is_ok());
+    // block_len too short for the sample count: the bytes after the block
+    // (here: more zeros) must not be read in its place.
+    let mut short = ld.clone();
+    let len = ld.len() as u64 - 8;
+    short[8..16].copy_from_slice(&len.to_le_bytes());
+    short.extend_from_slice(&[0; 64]);
+    assert!(ListDataBlock::from_bytes(&short).is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Converter
 // ---------------------------------------------------------------------------

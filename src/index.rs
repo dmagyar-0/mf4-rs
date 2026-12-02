@@ -256,6 +256,25 @@ impl IndexedChannelGroup {
         self.list_data && !self.invalidation_blocks.is_empty() && self.invalidation_bytes > 0
     }
 
+    /// Refuse `##LD` layouts the readers do not support: record ids (an
+    /// `##DV` holds none) and `##DI` blocks without data bytes to pair with.
+    pub(crate) fn check_list_data(&self) -> Result<(), MdfError> {
+        if !self.list_data {
+            return Ok(());
+        }
+        if self.record_id_len != 0 {
+            return Err(MdfError::BlockSerializationError(
+                "##LD data in a data group with record ids is not supported".to_string(),
+            ));
+        }
+        if !self.invalidation_blocks.is_empty() && self.record_size == 0 {
+            return Err(MdfError::BlockSerializationError(
+                "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Bytes per record in the [`data_blocks`](Self::data_blocks) stream.
     pub(crate) fn data_stream_record_size(&self) -> u64 {
         let inval = if self.list_data { 0 } else { self.invalidation_bytes as u64 };
@@ -1523,6 +1542,9 @@ impl MdfIndex {
                 invalidation_blocks: data.invalidation_blocks,
             });
         }
+        for group in &indexed_groups {
+            group.check_list_data()?;
+        }
         Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
         Ok(MdfIndex { file_size, start_time_ns, channel_groups: indexed_groups, source: None })
@@ -1655,6 +1677,9 @@ impl MdfIndex {
                 list_data: data.list_data,
                 invalidation_blocks: data.invalidation_blocks,
             });
+        }
+        for group in &indexed_groups {
+            group.check_list_data()?;
         }
         Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
@@ -1797,10 +1822,9 @@ impl MdfIndex {
                         ));
                     }
                     out.list_data = true;
-                    if list.invalidation_links.contains(&0) {
+                    if list.invalidation_links.contains(&0) || list.data_links.contains(&0) {
                         return Err(MdfError::BlockSerializationError(
-                            "##LD with a NIL ##DI link (all values of one block valid) is not supported"
-                                .to_string(),
+                            "##LD with a NIL data or ##DI link is not supported".to_string(),
                         ));
                     }
                     if current_block_address == data_block_addr && list.next == 0
@@ -1812,9 +1836,6 @@ impl MdfIndex {
                     }
                     for (i, links) in [&list.data_links, &list.invalidation_links].into_iter().enumerate() {
                         for &addr in links {
-                            if addr == 0 {
-                                continue;
-                            }
                             let header = probe_read!(addr, 24);
                             let header = crate::blocks::common::BlockHeader::from_bytes(&header)?;
                             let block = DataBlockInfo {
@@ -2221,6 +2242,7 @@ impl MdfIndex {
             if !group.data_blocks.is_empty() {
                 Self::checked_record_size(group)?;
             }
+            group.check_list_data()?;
             for channel in &group.channels {
                 for db in &channel.vlsd_data_blocks {
                     if db.size < 24 {
@@ -2578,21 +2600,40 @@ impl MdfIndex {
             let mut records = RecordCarry::new(Self::checked_record_size(group)?);
             return Self::for_each_data_section(reader, &group.data_blocks, |section| records.feed(section, &mut f));
         }
-        let mut data = Vec::new();
-        let mut bits = Vec::new();
-        // Attempt both streams before failing, so a probing reader records
-        // every missing block in one pass.
-        let first = Self::for_each_data_section(reader, &group.data_blocks, |s| {
-            data.extend_from_slice(s);
-            Ok(())
-        });
-        let second = Self::for_each_data_section(reader, &group.invalidation_blocks, |s| {
-            bits.extend_from_slice(s);
-            Ok(())
-        });
-        first?;
-        second?;
-        Self::join_records(group, &data, &bits, &mut f)
+        // Join the ##DV and ##DI streams a bounded slice of records at a
+        // time, so a large column is never held in memory at once. With a
+        // probing reader every slice is attempted, so one pass records every
+        // missing block.
+        let per_record = Self::checked_record_size(group)? as u64;
+        Self::for_each_joined_slice(reader, group, (MAX_COALESCED_READ / per_record).max(1), f)
+    }
+
+    /// [`Self::for_each_whole_records`] for `##LD` + `##DI` storage, joining
+    /// `step` records per slice.
+    fn for_each_joined_slice<R, F>(reader: &mut R, group: &IndexedChannelGroup, step: u64, mut f: F) -> Result<(), MdfError>
+    where
+        R: ByteRangeReader<Error = MdfError>,
+        F: FnMut(&[u8]) -> Result<(), MdfError>,
+    {
+        let records = Self::stored_records(group)?;
+        let step = step.max(1);
+        let mut first_err = None;
+        let mut start = 0u64;
+        while start < records {
+            let count = step.min(records - start);
+            match Self::for_each_window_records(reader, group, start, count, &mut f) {
+                Ok(()) => {}
+                Err(e) if reader.is_probing() => {
+                    first_err.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+            start += count;
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// [`Self::for_each_whole_records`] for the records `[start, start +
@@ -5041,5 +5082,74 @@ mod url_read_tests {
         let result = MdfIndex::for_each_data_section(&mut reader, &blocks, |_| Ok(()));
         assert!(result.is_err());
         assert_eq!(reader.misses, vec![(0, 824), (10_000, 824), (20_000, 824)]);
+    }
+}
+
+#[cfg(test)]
+mod list_data_tests {
+    use super::{BorrowedSliceReader, MdfIndex};
+    use crate::blocks::common::DataType;
+    use crate::column::{to_column_oriented_bytes, ColumnOptions};
+    use crate::writer::MdfWriter;
+
+    /// A column file whose `Temp` column is `##LD` + `##DV` + `##DI`.
+    fn column_file() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("src.mf4");
+        let mut w = MdfWriter::new(path.to_str().unwrap()).unwrap();
+        w.init_mdf_file().unwrap();
+        let cg = w.add_channel_group_with(None, |_| {}).unwrap();
+        let t = w
+            .add_channel_preserving_offsets(&cg, None, |c| {
+                c.data_type = DataType::FloatLE;
+                c.bit_count = 64;
+                c.name = Some("Time".into());
+            })
+            .unwrap();
+        w.set_time_channel(&t).unwrap();
+        w.add_channel_preserving_offsets(&cg, Some(&t), |c| {
+            c.data_type = DataType::FloatLE;
+            c.byte_offset = 8;
+            c.bit_count = 32;
+            c.flags = 0x02;
+            c.name = Some("Temp".into());
+        })
+        .unwrap();
+        w.start_data_block_for_cg_raw(&cg, 0, 12, 1).unwrap();
+        for i in 0..1000u64 {
+            let mut r = (i as f64).to_le_bytes().to_vec();
+            r.extend_from_slice(&(i as f32).to_le_bytes());
+            r.push(u8::from(i % 7 == 3));
+            w.write_raw_record(&cg, &r).unwrap();
+        }
+        w.finish_data_block(&cg).unwrap();
+        w.finalize().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        to_column_oriented_bytes(&bytes, &ColumnOptions { block_size: 256, ..Default::default() }).unwrap().0
+    }
+
+    #[test]
+    fn joined_slices_do_not_depend_on_the_slice_size() {
+        let bytes = column_file();
+        let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+        let group = index.channel_groups.iter().find(|g| g.separate_invalidation()).expect("an ##LD + ##DI group");
+        assert!(group.data_blocks.len() > 1, "several ##DV blocks");
+        let joined = |step: u64| {
+            let mut out = Vec::new();
+            let mut reader = BorrowedSliceReader { data: &bytes };
+            MdfIndex::for_each_joined_slice(&mut reader, group, step, |run| {
+                out.extend_from_slice(run);
+                Ok(())
+            })
+            .unwrap();
+            out
+        };
+        let whole = joined(u64::MAX);
+        assert_eq!(whole.len(), 1000 * 5, "4 data bytes + 1 invalidation byte per record");
+        for step in [1, 7, 64, 999, 1000] {
+            assert_eq!(joined(step), whole, "step {step}");
+        }
+        // Record 3 is invalid, record 4 is not.
+        assert_eq!((whole[3 * 5 + 4], whole[4 * 5 + 4]), (1, 0));
     }
 }

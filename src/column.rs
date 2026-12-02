@@ -664,6 +664,9 @@ where
             });
             cg_addr = next_cg;
         }
+        if src_dg.list_data && src_dg.rec_id_len != 0 {
+            return Err(err(format!("##LD data at {dg_addr:#x} in a data group with record ids is not supported")));
+        }
         if src_dg.list_data && src_dg.groups.len() != 1 {
             return Err(err(format!("##LD data at {dg_addr:#x} must belong to exactly one channel group")));
         }

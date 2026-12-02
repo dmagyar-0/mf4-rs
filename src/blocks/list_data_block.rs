@@ -47,6 +47,9 @@ impl BlockParse<'_> for ListDataBlock {
 
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = Self::parse_header(bytes)?;
+        // Every field must lie inside this block, not just inside the slice
+        // (which may run on into the next block).
+        let bytes = &bytes[..usize::try_from(header.block_len).unwrap_or(usize::MAX).min(bytes.len())];
         let short = |expected: u64| MdfError::TooShortBuffer {
             actual: bytes.len(),
             expected: usize::try_from(expected).unwrap_or(usize::MAX),

@@ -45,6 +45,11 @@ impl RawDataGroup {
             Invalidation::Inline => RecordSections::new(blocks, data_size + inval),
             Invalidation::None => RecordSections::new(blocks, data_size),
             Invalidation::Separate(di) => {
+                if data_size == 0 {
+                    return Err(MdfError::BlockSerializationError(
+                        "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
+                    ));
+                }
                 RecordSections::new(blocks, data_size).with_invalidation(RecordSections::new(di, inval))
             }
         })
@@ -134,6 +139,12 @@ impl RawDataGroup {
                 }
                 "##LD" => {
                     let list = ListDataBlock::from_bytes(&mmap[byte_offset..])?;
+                    // ##DV blocks hold no record id (MDF 4.2).
+                    if self.block.record_id_len != 0 {
+                        return Err(MdfError::BlockSerializationError(
+                            "##LD data in a data group with record ids is not supported".to_string(),
+                        ));
+                    }
                     if current_block_address != self.block.data_block_addr
                         && matches!(invalidation, Invalidation::Inline)
                     {
@@ -175,8 +186,12 @@ impl RawDataGroup {
                         ));
                     }
                     for &addr in &list.data_links {
+                        // A NIL data link would shift every later ##DV record
+                        // against its ##DI bytes.
                         if addr == 0 {
-                            continue;
+                            return Err(MdfError::BlockSerializationError(
+                                "##LD with a NIL data block link is not supported".to_string(),
+                            ));
                         }
                         let block = DataBlock::from_bytes(block_from(mmap, addr)?)?;
                         if block.header.id != "##DV" {
