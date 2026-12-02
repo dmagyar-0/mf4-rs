@@ -7,7 +7,11 @@ column-oriented MDF 4.20 layout, and checks that
   the MDF 4.2 remote-master encoding and shared time channels),
 * ``mf4_rs.Mdf`` and ``mf4_rs.MdfIndex`` (file and HTTP sources) read the same
   values and timestamps, and
-* a cold HTTP read of one signal needs only a handful of range requests.
+* a cold HTTP read of one signal needs only a handful of range requests, and
+* channels with invalid samples become MDF 4.2 ``##LD`` + ``##DV`` + ``##DI``
+  columns, while channels that are never invalid lose their invalidation
+  bits (checked against asammdf where asammdf can read ``##LD``: see
+  ``test_invalidation_columns``).
 
 Exits 0 (skip) if mf4_rs, asammdf or numpy are not importable.
 """
@@ -114,7 +118,7 @@ def test_report_and_layout(tmp: str) -> None:
     # Every non-data block sits before metadata_size.
     layout = mf4_rs.FileLayout.from_file(col)
     for b in layout.blocks:
-        is_data = b.block_type in ("##DV", "##DT", "##SD")
+        is_data = b.block_type in ("##DV", "##DI", "##DT", "##SD")
         assert (b.offset >= rep.metadata_size) == is_data, (b.block_type, b.offset)
     check_asammdf_roundtrip(src, col)
     check_mf4rs_reads(src, col)
@@ -199,8 +203,80 @@ def test_http_request_counts(tmp: str) -> None:
         assert n <= (5 if name == "Torque" else 3), (name, n)
 
 
+N_INV = 5_000
+INVALID = {"Gear8": np.arange(N_INV) % 7 == 3, "Temp": np.arange(N_INV) % 5 == 1,
+           "Clean": np.zeros(N_INV, dtype=bool)}
+
+
+def build_invalid_source(path: str) -> None:
+    t = np.arange(N_INV) * 0.01
+    mdf = MDF(version="4.10")
+    mdf.append(
+        [
+            Signal((np.arange(N_INV) % 200).astype(np.uint8), t, name="Gear8",
+                   invalidation_bits=INVALID["Gear8"]),
+            Signal(np.arange(N_INV, dtype=np.float32) * 0.5, t, name="Temp",
+                   invalidation_bits=INVALID["Temp"]),
+            Signal(np.arange(N_INV, dtype=np.float32) * -2.0, t, name="Clean",
+                   invalidation_bits=INVALID["Clean"]),
+            Signal(np.arange(N_INV, dtype=np.uint16), t, name="Plain"),
+        ],
+        acq_name="Body",
+    )
+    mdf.save(path, overwrite=True, compression=0)
+
+
+def asammdf_reads_list_data() -> bool:
+    """asammdf >= 8.8.0 cannot parse any ``##LD`` block (``ListData`` sets
+    ``self.self.data_block_nr``); 8.7.x and older can."""
+    import asammdf
+
+    major, minor = (int(x) for x in asammdf.__version__.split(".")[:2])
+    return (major, minor) < (8, 8)
+
+
+def test_invalidation_columns(tmp: str) -> None:
+    src, col = os.path.join(tmp, "inv.mf4"), os.path.join(tmp, "inv_col.mf4")
+    build_invalid_source(src)
+    mf4_rs.to_column_oriented(src, col, block_size=4 * 1024)
+
+    # Gear8 and Temp have invalid samples: ##LD with ##DI blocks. Clean never
+    # is invalid and Plain has no bits: no invalidation stored.
+    kinds = [b.block_type for b in mf4_rs.FileLayout.from_file(col).blocks]
+    assert kinds.count("##LD") == 2, kinds
+    assert kinds.count("##DI") >= 2, kinds
+
+    ref = MDF(src)
+    for label, r in {"Mdf": mf4_rs.Mdf.from_file(col), "MdfIndex": mf4_rs.MdfIndex.from_file(col)}.items():
+        for name in ["Gear8", "Temp", "Clean", "Plain"]:
+            # asammdf drops invalid samples (and their timestamps) from get().
+            s = ref.get(name)
+            sig = r.read(name)
+            values = np.asarray(sig.values, dtype=float)
+            invalid = INVALID.get(name, np.zeros(N_INV, dtype=bool))
+            assert len(values) == N_INV, (label, name, len(values))
+            assert np.isnan(values[invalid]).all(), f"{label} {name}: invalid samples read as NaN"
+            np.testing.assert_allclose(values[~invalid], s.samples.astype(float), err_msg=f"{label} {name}")
+            np.testing.assert_allclose(np.asarray(sig.timestamps)[~invalid], s.timestamps,
+                                       err_msg=f"{label} {name} timestamps")
+
+    if not asammdf_reads_list_data():
+        print("    asammdf >= 8.8 cannot parse ##LD blocks: skipping the asammdf read-back")
+        return
+    out = MDF(col)
+    assert out.version == "4.20", out.version
+    # Temp is not compared: asammdf replaces a ##DV block's size with its
+    # ##DI block's size while loading, so it only reads ##LD + ##DI columns
+    # whose values are one byte wide.
+    for name in ["Gear8", "Clean", "Plain"]:
+        s, c = ref.get(name), out.get(name)
+        assert np.array_equal(s.samples, c.samples), f"asammdf {name} samples"
+        assert np.array_equal(s.timestamps, c.timestamps), f"asammdf {name} timestamps"
+
+
 def main() -> int:
-    tests = [test_report_and_layout, test_options_and_errors, test_http_request_counts]
+    tests = [test_report_and_layout, test_options_and_errors, test_http_request_counts,
+             test_invalidation_columns]
     failed = 0
     for t in tests:
         with tempfile.TemporaryDirectory() as tmp:

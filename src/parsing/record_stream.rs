@@ -25,6 +25,10 @@ pub(crate) struct RecordSections<'a> {
     starts: Vec<u64>,
     record_size: usize,
     records: u64,
+    /// MDF 4.2 `##LD` storage with `##DI` blocks: the invalidation bytes of
+    /// each record, stored apart from the data bytes. Every record passed on
+    /// is the data bytes followed by these bytes, as in a `##DT` record.
+    invalidation: Option<Box<RecordSections<'a>>>,
 }
 
 impl<'a> RecordSections<'a> {
@@ -44,7 +48,31 @@ impl<'a> RecordSections<'a> {
             sections.push(block.data);
         }
         let records = if record_size == 0 { 0 } else { total / record_size as u64 };
-        RecordSections { sections, starts, record_size, records }
+        RecordSections { sections, starts, record_size, records, invalidation: None }
+    }
+
+    /// Records whose data bytes come from `self` and whose invalidation
+    /// bytes come from `invalidation` (`##DV` + `##DI`): each record is
+    /// passed on as data bytes followed by invalidation bytes. The record
+    /// count is the smaller of the two streams'.
+    pub(crate) fn with_invalidation(mut self, invalidation: RecordSections<'a>) -> Self {
+        if invalidation.record_size == 0 {
+            return self;
+        }
+        self.records = self.records.min(invalidation.records);
+        self.invalidation = Some(Box::new(invalidation));
+        self
+    }
+
+    /// This stream's own sections, without an invalidation stream.
+    fn plain(&self) -> RecordSections<'a> {
+        RecordSections {
+            sections: self.sections.clone(),
+            starts: self.starts.clone(),
+            record_size: self.record_size,
+            records: self.records,
+            invalidation: None,
+        }
     }
 
     /// Number of whole records in the stream.
@@ -63,6 +91,18 @@ impl<'a> RecordSections<'a> {
     ) -> Result<(), MdfError> {
         let end = end.min(self.records);
         if start >= end {
+            return Ok(());
+        }
+        if let Some(inval) = &self.invalidation {
+            let mut data = RecordCursor::at(self.plain(), start);
+            let mut bits = RecordCursor::at(inval.plain(), start);
+            let mut record = Vec::with_capacity(self.record_size + inval.record_size);
+            for _ in start..end {
+                record.clear();
+                data.next_with(|d| record.extend_from_slice(d));
+                bits.next_with(|b| record.extend_from_slice(b));
+                f(&record)?;
+            }
             return Ok(());
         }
         let rs = self.record_size;
@@ -112,15 +152,40 @@ pub(crate) struct RecordCursor<'a> {
     next: u64,
     section: usize,
     buf: Vec<u8>,
+    /// Cursor over the separate invalidation bytes (`##DI`), if any.
+    invalidation: Option<Box<RecordCursor<'a>>>,
+    joined: Vec<u8>,
 }
 
 impl<'a> RecordCursor<'a> {
     pub(crate) fn new(stream: RecordSections<'a>) -> Self {
-        RecordCursor { stream, next: 0, section: 0, buf: Vec::new() }
+        Self::at(stream, 0)
+    }
+
+    /// A cursor whose first record is record `start`.
+    fn at(mut stream: RecordSections<'a>, start: u64) -> Self {
+        let invalidation = stream.invalidation.take().map(|i| Box::new(Self::at(*i, start)));
+        let pos = start.saturating_mul(stream.record_size as u64);
+        let section = stream.starts.partition_point(|&s| s <= pos).saturating_sub(1);
+        RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new() }
     }
 
     /// `f` applied to the next record, or `None` past the last one.
     pub(crate) fn next_with<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        if let Some(mut inval) = self.invalidation.take() {
+            let mut joined = std::mem::take(&mut self.joined);
+            joined.clear();
+            let found = self.plain_next(|d| joined.extend_from_slice(d)).is_some()
+                && inval.plain_next(|b| joined.extend_from_slice(b)).is_some();
+            self.invalidation = Some(inval);
+            let out = found.then(|| f(&joined));
+            self.joined = joined;
+            return out;
+        }
+        self.plain_next(f)
+    }
+
+    fn plain_next<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
         if self.next >= self.stream.records {
             return None;
         }

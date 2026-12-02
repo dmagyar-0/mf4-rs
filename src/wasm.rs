@@ -440,17 +440,20 @@ impl WasmMdfIndex {
         let (g, c) = self.locate(name, group)?;
         let grp = &self.index.channel_groups[g];
         let channel = &grp.channels[c];
+        // A group's `##DV` blocks, plus its `##DI` blocks for `##LD` storage.
+        let blocks = |g: usize| {
+            let group = &self.index.channel_groups[g];
+            group.data_blocks.iter().chain(group.invalidation_blocks.iter())
+        };
         let remote_master = match self.index.master_location(g, c) {
-            Some((mg, _)) if with_master && mg != g => self.index.channel_groups[mg].data_blocks.as_slice(),
-            _ => &[],
+            Some((mg, _)) if with_master && mg != g => Some(mg),
+            _ => None,
         };
         let mut ranges =
             Vec::with_capacity(grp.data_blocks.len() + channel.vlsd_data_blocks.len());
-        for db in grp
-            .data_blocks
-            .iter()
+        for db in blocks(g)
             .chain(channel.vlsd_data_blocks.iter())
-            .chain(remote_master.iter())
+            .chain(remote_master.into_iter().flat_map(blocks))
         {
             if db.is_compressed {
                 return Err(JsError::new(

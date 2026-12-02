@@ -22,10 +22,10 @@ impl<'a> BlockParse<'a> for DataBlock<'a> {
     fn from_bytes(bytes: &'a [u8]) -> Result<Self, MdfError> {
 
         let header = BlockHeader::from_bytes(bytes)?;
-        if header.id != "##DT" && header.id != "##DV" {
+        if header.id != "##DT" && header.id != "##DV" && header.id != "##DI" {
             return Err(MdfError::BlockIDError {
                 actual: header.id.clone(),
-                expected: "##DT / ##DV".to_string(),
+                expected: "##DT / ##DV / ##DI".to_string(),
             });
         }
 

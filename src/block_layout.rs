@@ -19,6 +19,7 @@ use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
+use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::metadata_block::MetadataBlock;
@@ -761,7 +762,7 @@ impl<'a> Walker<'a> {
         }
         let id = self.peek_id(offset).unwrap_or_default();
         match id.as_str() {
-            "##DT" | "##DV" | "##RD" | "##RV" => {
+            "##DT" | "##DV" | "##DI" | "##RD" | "##RV" => {
                 self.record_simple_data_block(offset, &id, record_size, invalidation_bytes_nr, record_id_len)?;
             }
             "##SD" => {
@@ -769,6 +770,9 @@ impl<'a> Walker<'a> {
             }
             "##DL" => {
                 self.walk_data_list(offset, record_size, invalidation_bytes_nr, record_id_len)?;
+            }
+            "##LD" => {
+                self.walk_list_data(offset)?;
             }
             "" => {}
             other => {
@@ -905,6 +909,51 @@ impl<'a> Walker<'a> {
         }
         if dl.next != 0 {
             self.walk_data_region(dl.next, record_size, invalidation_bytes_nr, record_id_len)?;
+        }
+        Ok(())
+    }
+
+    /// An MDF 4.2 `##LD` list: its `##DV` data blocks and, when present,
+    /// the matching `##DI` invalidation blocks.
+    fn walk_list_data(&mut self, offset: u64) -> Result<(), MdfError> {
+        if !self.visited.insert(offset) {
+            return Ok(());
+        }
+        let o = offset as usize;
+        let ld = ListDataBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let size = ld.header.block_len;
+        let mut links = vec![self.make_link("next", ld.next)];
+        for (i, l) in ld.data_links.iter().enumerate() {
+            links.push(self.make_link(&format!("data_links[{}]", i), *l));
+        }
+        for (i, l) in ld.invalidation_links.iter().enumerate() {
+            links.push(self.make_link(&format!("invalidation_links[{}]", i), *l));
+        }
+        let desc = format!(
+            "List Data ({} data blocks{}{})",
+            ld.data_links.len(),
+            if ld.has_invalidation() { " + invalidation blocks" } else { "" },
+            match ld.equal_sample_count {
+                Some(n) => format!(", equal_samples={}", n),
+                None => String::new(),
+            }
+        );
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset + size,
+            size,
+            block_type: "##LD".to_string(),
+            description: desc,
+            links,
+            extra: Some(format!("flags=0x{:08x}", ld.flags)),
+        });
+        // ##DV / ##DI blocks hold data or invalidation bytes only: no record
+        // layout to describe.
+        for l in ld.data_links.iter().chain(&ld.invalidation_links) {
+            self.walk_data_region(*l, None, 0, 0)?;
+        }
+        if ld.next != 0 {
+            self.walk_data_region(ld.next, None, 0, 0)?;
         }
         Ok(())
     }
