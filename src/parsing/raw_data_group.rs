@@ -140,6 +140,14 @@ impl RawDataGroup {
                     line:     line!(),
                 })?;
             let block_header = BlockHeader::from_bytes(header_bytes)?;
+            // An ##LD chain continues with ##LD blocks only: a ##DT/##DL here
+            // would be framed without its inline invalidation bytes.
+            if !matches!(invalidation, Invalidation::Inline) && block_header.id != "##LD" {
+                return Err(MdfError::BlockSerializationError(format!(
+                    "##LD chained to a {} block",
+                    block_header.id
+                )));
+            }
 
             match block_header.id.as_str() {
                 "##DT" | "##DV" => {

@@ -1799,6 +1799,13 @@ impl MdfIndex {
             let header_bytes = probe_read!(current_block_address, 24);
             let block_header =
                 crate::blocks::common::BlockHeader::from_bytes(&header_bytes)?;
+            // An ##LD chain continues with ##LD blocks only (as `Mdf` requires).
+            if out.list_data && block_header.id != "##LD" {
+                return Err(MdfError::BlockSerializationError(format!(
+                    "##LD chained to a {} block",
+                    block_header.id
+                )));
+            }
 
             match block_header.id.as_str() {
                 "##DT" | "##DV" => {
@@ -2579,6 +2586,14 @@ impl MdfIndex {
             let block_end = block_start.saturating_add(Self::data_section_size(block)?);
             let (from, to) = (window_start.max(block_start), window_end.min(block_end));
             if from < to {
+                // Offsets below stay inside `[file_offset, file_offset + size]`,
+                // so this one check rules out overflow for a forged index.
+                if block.file_offset.checked_add(block.size).is_none() {
+                    return Err(MdfError::BlockSerializationError(format!(
+                        "invalid index: data block at offset {} with size {} overflows the file address space",
+                        block.file_offset, block.size
+                    )));
+                }
                 pieces.push((block, from - block_start, to - from));
             }
             block_start = block_end;
@@ -2615,10 +2630,11 @@ impl MdfIndex {
             // starts inside it, from its first wanted byte plus a separate
             // header read).
             let base = if first_rel == 0 { first.file_offset } else { first.file_offset + 24 + first_rel };
-            let read = reader.read_range(base, end - base).and_then(|buf| {
-                let header = if first_rel == 0 { None } else { Some(reader.read_range(first.file_offset, 24)?) };
-                Ok((buf, header))
-            });
+            // Both reads are attempted even when the first fails, so a probing
+            // reader records both gaps in one pass.
+            let data = reader.read_range(base, end - base);
+            let header = if first_rel == 0 { Ok(None) } else { reader.read_range(first.file_offset, 24).map(Some) };
+            let read = data.and_then(|buf| header.map(|h| (buf, h)));
             match read {
                 Ok((buf, first_header)) if first_err.is_none() => {
                     if buf.len() as u64 != end - base {
@@ -5269,5 +5285,32 @@ mod list_data_tests {
         }
         // Record 3 is invalid, record 4 is not.
         assert_eq!((whole[3 * 5 + 4], whole[4 * 5 + 4]), (1, 0));
+    }
+
+    /// One 800-byte block of 8-byte records at offset 0.
+    fn one_block() -> Vec<super::DataBlockInfo> {
+        vec![super::DataBlockInfo { file_offset: 0, size: 824, is_compressed: false }]
+    }
+
+    #[test]
+    fn a_probe_inside_a_block_records_header_and_data_in_one_pass() {
+        use crate::fragments::{FragmentStore, RecordingRangeReader};
+        let store = FragmentStore::new();
+        let mut reader = RecordingRangeReader { store: &store, misses: Vec::new(), whole_request: false };
+        let result = MdfIndex::for_each_window_section(&mut reader, &one_block(), 8, 10, 1, super::BlockCheck::ANY, |_| Ok(()));
+        assert!(result.is_err());
+        let mut misses = reader.misses.clone();
+        misses.sort();
+        assert_eq!(misses, vec![(0, 24), (24 + 80, 8)], "header and record, in one pass");
+    }
+
+    #[test]
+    fn forged_block_offsets_error_instead_of_overflowing() {
+        let blocks = vec![super::DataBlockInfo { file_offset: u64::MAX - 10, size: 824, is_compressed: false }];
+        let mut reader = BorrowedSliceReader { data: &[] };
+        for start in [0, 10] {
+            let result = MdfIndex::for_each_window_section(&mut reader, &blocks, 8, start, 1, super::BlockCheck::ANY, |_| Ok(()));
+            assert!(result.is_err(), "window at record {start}");
+        }
     }
 }

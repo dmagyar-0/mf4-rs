@@ -355,6 +355,38 @@ fn list_data_blocks_must_have_the_right_ids_and_sizes() {
 }
 
 #[test]
+fn an_ld_chain_continues_with_ld_blocks_only() {
+    // ##LD (no ##DI) whose `next` points at a ##DT block: the ##DT records
+    // carry inline invalidation bytes the ##LD framing would read as data.
+    for target in [&b"##DT"[..], &b"##DL"[..]] {
+        let mut bytes = build(Lists::Equal, false);
+        let ld = bytes.windows(4).rposition(|w| w == b"##LD").unwrap();
+        let dt_at = bytes.len() as u64;
+        let dt = raw_block(b"##DT", &[], &(0..2).flat_map(|i| [record(i), vec![0]].concat()).collect::<Vec<u8>>());
+        bytes.extend_from_slice(&dt);
+        let next = if target == b"##DL" {
+            let dl_at = bytes.len() as u64;
+            let mut d = vec![0u8; 8];
+            d[4..8].copy_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&raw_block(b"##DL", &[0, dt_at], &d));
+            dl_at
+        } else {
+            dt_at
+        };
+        bytes[ld + 24..ld + 32].copy_from_slice(&next.to_le_bytes());
+        let what = String::from_utf8_lossy(target).into_owned();
+        assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf: ##LD -> {what}");
+        assert!(MdfIndex::from_bytes(bytes.clone()).is_err(), "local index: ##LD -> {what}");
+        let len = bytes.len() as u64;
+        assert!(
+            MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), len).is_err(),
+            "range-reader index: ##LD -> {what}"
+        );
+        assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter: ##LD -> {what}");
+    }
+}
+
+#[test]
 fn list_data_columns_read_in_one_request_per_stream() -> Result<(), MdfError> {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("src.mf4");
