@@ -1,3 +1,8 @@
+## v4.3.0 — 2026-12-03
+
+### Features
+- write and read MDF 4.2 ##LD/##DV/##DI column storage (#104)
+
 ## v4.2.1 — 2026-11-23
 
 ### Fixes
