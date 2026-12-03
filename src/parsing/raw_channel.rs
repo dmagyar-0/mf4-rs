@@ -2,7 +2,7 @@ use crate::blocks::channel_block::ChannelBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::{check_value_validity, vlsd_offset};
 use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::raw_data_group::{Invalidation, RawDataGroup};
 use crate::parsing::record_stream::{RecordCursor, VlsdStream};
 
 /// A channel with lazy access to its raw record bytes (fixed-length or VLSD).
@@ -77,9 +77,21 @@ impl<'a> RawChannel {
 
         // Compute the size of each record:
         // Record structure: record_id + data_bytes + invalidation_bytes
+        let (blocks, invalidation) = data_group.storage(mmap)?;
+        let invalidation_bytes = match invalidation {
+            Invalidation::Inline => channel_group.block.invalidation_bytes_nr as usize,
+            Invalidation::None => 0,
+            Invalidation::Separate(_) => {
+                return Err(MdfError::BlockSerializationError(
+                    "the records of this ##LD channel group keep their invalidation bytes in \
+                     separate ##DI blocks, so RawChannel::records cannot return them as slices \
+                     of the file — read the channel through Channel::decoded_values / Mdf::read"
+                        .to_string(),
+                ));
+            }
+        };
         let record_id_len       = data_group.block.record_id_len as usize;
         let sample_byte_len     = channel_group.block.samples_byte_nr as usize;
-        let invalidation_bytes  = channel_group.block.invalidation_bytes_nr as usize;
         let record_size         = record_id_len + sample_byte_len + invalidation_bytes;
 
         // A record size of zero (malformed channel group) would make the
@@ -89,8 +101,7 @@ impl<'a> RawChannel {
         }
 
         // Gather all DataBlock fragments (DT or DV):
-        let blocks: Vec<_> = data_group
-            .data_blocks(mmap)?
+        let blocks: Vec<_> = blocks
             .into_iter()
             .filter(|b| !b.data.is_empty())
             .collect();

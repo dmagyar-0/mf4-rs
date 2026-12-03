@@ -248,7 +248,8 @@ pub fn cut_mdf_by_time(
         let mut prev_cg: Option<String> = None;
         for cg in &dg.channel_groups {
             let samples_byte_nr = cg.block.samples_byte_nr;
-            let invalidation_bytes_nr = cg.block.invalidation_bytes_nr;
+            // What the records carry: an `##LD` list without `##DI` stores none.
+            let invalidation_bytes_nr = dg.stored_invalidation_bytes(cg, &mdf.mmap)?;
 
             let src_record_id = cg.block.record_id;
             let cg_id = writer.add_channel_group_with(prev_cg.as_deref(), |c| {

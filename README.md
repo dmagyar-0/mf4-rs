@@ -203,15 +203,24 @@ single-signal cloud reads:
   own group and referenced by all of its signals. Source groups whose time axes
   are byte-identical share a single time group (`share_identical_time`).
 - **All metadata at the front** (`##ID`/`##HD`/`##FH`/`##DG`/`##CG`/`##CN`/`##TX`/
-  `##MD`/`##CC`/`##SI`/`##DL`), so the whole structure — including every data
+  `##MD`/`##CC`/`##SI`/`##DL`/`##LD`), so the whole structure — including every data
   block's location and size — comes from one prefix fetch. Attachments go to
   the end of the file.
 - **Streaming and lossless**: the layout is computed from the metadata first,
-  then the source is read once in chunks and each channel's raw bytes are
+  then the source is read once in chunks (after a pre-pass over the data
+  groups that may share a time axis or carry invalidation bits) and each
+  channel's raw bytes are
   appended to small per-channel buffers flushed straight to their final
   offsets. Memory stays bounded by `memory_budget` (default 64 MiB) whatever
-  the file size; nothing is decoded, so conversions, units, comments, sources,
-  invalidation bits and VLSD (`##SD`) channels carry over unchanged.
+  the file size; nothing is decoded, so conversions, units, comments, sources
+  and VLSD (`##SD`) channels carry over unchanged.
+- **Invalidation bits only where needed**: a channel with at least one invalid
+  sample keeps them, stored as an MDF 4.2 `##LD` list pairing its `##DV`
+  values with `##DI` invalidation blocks; every other channel drops its
+  never-set bit (smaller files). asammdf 8.8.0 and later cannot read files
+  containing `##LD`, and older asammdf releases read `##LD` + `##DI` columns
+  only for one-byte values; a source without invalid samples produces no
+  `##LD`.
 
 ```rust
 use mf4_rs::{to_column_oriented, ColumnOptions};

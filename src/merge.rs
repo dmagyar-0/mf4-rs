@@ -161,7 +161,7 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
     for dg in &file.data_groups {
         let record_id_len = dg.block.record_id_len;
         for cg in &dg.channel_groups {
-            if cg.block.invalidation_bytes_nr > 0 {
+            if dg.stored_invalidation_bytes(cg, mmap)? > 0 {
                 return Err(MdfError::BlockSerializationError(
                     "merge: channel groups with invalidation bytes are not supported \
                      (per-sample validity would be silently dropped)"

@@ -88,7 +88,7 @@ class ColumnReport:
         Source groups whose time axis was byte-identical to an earlier group's
         and therefore reuse that group's time channel.
     data_blocks : int
-        Data blocks (``##DV`` / ``##DT`` / ``##SD``) written.
+        Data blocks (``##DV`` / ``##DI`` / ``##SD``) written.
     metadata_size : int
         Byte offset where sample data starts. Everything before it is metadata,
         so fetching this prefix is enough to build an index of the file.
@@ -926,9 +926,17 @@ def to_column_oriented(input_path:builtins.str, output_path:builtins.str, block_
     source groups that have identical time axes). All metadata blocks sit at
     the front of the file, so building an :class:`MdfIndex` over HTTP needs a
     single prefix fetch. Raw bytes are copied, never decoded: conversions,
-    units, comments, sources, invalidation bits and VLSD channels carry over.
+    units, comments, sources and VLSD channels carry over. Invalidation bits
+    are kept only for channels with at least one invalid sample: those are
+    stored as MDF 4.2 ``##LD`` lists of ``##DV`` values plus ``##DI``
+    invalidation blocks; every other channel drops its (never set) bit.
     
-    The source is streamed once and memory stays bounded by ``memory_budget``
+    Note: asammdf 8.8.0 and later cannot read files containing ``##LD``
+    blocks, and older asammdf releases read ``##LD`` + ``##DI`` columns only
+    for one-byte values. A source without invalid samples produces no ``##LD``.
+    
+    The source is streamed once (after a pre-pass over the data groups that
+    may share a time axis or carry invalidation bits) and memory stays bounded by ``memory_budget``
     regardless of file size. The GIL is released during the conversion.
     
     Parameters

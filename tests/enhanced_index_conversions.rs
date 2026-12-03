@@ -277,6 +277,8 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
         channels: vec![indexed_channel],
         data_blocks: vec![],
         master_group: None,
+        list_data: false,
+        invalidation_blocks: Vec::new(),
     };
     
     let index = MdfIndex {

@@ -382,7 +382,8 @@ fn column_file_structure_and_sharing() -> Result<(), MdfError> {
             assert_ne!(raw.block.flags & mf4_rs::column::CG_FLAG_REMOTE_MASTER, 0);
             assert!(time_cg_addrs.contains(&raw.block.master_cg_addr), "master link points at a time group");
         }
-        // Single-column records: just the channel's bytes (+1 invalidation byte).
+        // Single-column records: just the channel's bytes (its invalidation
+        // byte, if any, lives in a separate ##DI block).
         assert_eq!(ch.block().byte_offset, 0);
     }
     // Body's signals reference Engine's time group.
@@ -404,7 +405,7 @@ fn column_file_structure_and_sharing() -> Result<(), MdfError> {
         layout.blocks.iter().filter(|b| b.links.iter().any(|l| l.name == "master_cg_addr" && l.target != 0)).count(),
         r.signal_groups - 1, // all but Untimed/Counter
     );
-    let data_ids = ["##DV", "##DT", "##SD"];
+    let data_ids = ["##DV", "##DI", "##DT", "##SD"];
     for b in &layout.blocks {
         if data_ids.contains(&b.block_type.as_str()) {
             assert!(b.offset >= r.metadata_size, "{} at {} inside metadata", b.block_type, b.offset);

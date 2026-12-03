@@ -161,7 +161,7 @@ impl<'a> Channel<'a> {
             mmap: self.mmap,
             record_id_len: self.raw_data_group.block.record_id_len as usize,
             cg_data_bytes: self.raw_channel_group.block.samples_byte_nr,
-            has_invalidation: self.raw_channel_group.block.invalidation_bytes_nr > 0,
+            has_invalidation: self.raw_data_group.stored_invalidation_bytes(self.raw_channel_group, self.mmap)? > 0,
             all_invalid: block.flags & 0x01 != 0,
             records,
             conversion,
