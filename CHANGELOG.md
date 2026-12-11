@@ -1,3 +1,8 @@
+## v4.4.0 — 2026-12-11
+
+### Features
+- read ##CA array channels as per-element channels (#105)
+
 ## v4.3.0 — 2026-12-03
 
 ### Features
