@@ -5,7 +5,7 @@
 //! The hand-built file holds one group `G` with
 //! * `Time` — f64 master at byte 0,
 //! * `Vec`  — f64 `[3]` at byte 8, packed, with one invalidation bit per
-//!   element (bits 0, 1, 2),
+//!   element (bits 0, 1, 2) and an axis conversion,
 //! * `Mat`  — i16 `[2][3]` at byte 32, packed row-major, linear conversion
 //!   `phys = 1 + 2·raw`,
 //! * `Col`  — u8 `[2][2]` at byte 44, column-major (inverse layout flag),
@@ -134,7 +134,15 @@ fn build() -> Vec<u8> {
     cc.extend_from_slice(&2f64.to_le_bytes());
     let cc = push(&mut f, raw_block(b"##CC", &[0, 0, 0, 0], &cc));
 
-    let ca_vec = push(&mut f, raw_block(b"##CA", &[0], &ca_data(0, 8, 1, &[3])));
+    // Vec carries an axis conversion (flag bit 4: one ##CC link per
+    // dimension, then three NIL axis links per dimension), reachable only
+    // from its ##CA.
+    let mut axis_cc = vec![1u8, 0, 0, 0, 0, 0, 2, 0];
+    axis_cc.extend_from_slice(&[0; 16]);
+    axis_cc.extend_from_slice(&0.5f64.to_le_bytes());
+    axis_cc.extend_from_slice(&0.25f64.to_le_bytes());
+    let axis_cc = push(&mut f, raw_block(b"##CC", &[0, 0, 0, 0], &axis_cc));
+    let ca_vec = push(&mut f, raw_block(b"##CA", &[0, axis_cc, 0, 0, 0], &ca_data(1 << 4, 8, 1, &[3])));
     let ca_mat = push(&mut f, raw_block(b"##CA", &[0], &ca_data(0, 2, 0, &[2, 3])));
     let ca_col = push(&mut f, raw_block(b"##CA", &[0], &ca_data(1 << 6, 1, 0, &[2, 2])));
     let ca_pq = push(&mut f, raw_block(b"##CA", &[0], &ca_data(0, 2, 0, &[3])));
@@ -305,5 +313,50 @@ fn layout_and_cut_with_array_channels() -> Result<(), MdfError> {
     for (name, values) in expected_values() {
         assert_eq!(cut.read(&name, None)?.values, values[2..5].to_vec(), "cut {name}");
     }
+    Ok(())
+}
+
+/// Offsets of every block with this id, in file order.
+fn block_offsets(bytes: &[u8], id: &[u8; 4]) -> Vec<usize> {
+    (0..bytes.len().saturating_sub(4)).step_by(8).filter(|&o| &bytes[o..o + 4] == id).collect()
+}
+
+/// A `##CA` that cannot be used — malformed, or linked from outside the file —
+/// leaves its channel as one channel; it must not fail `Mdf` or any index
+/// build, and every walk must agree.
+#[test]
+fn unusable_array_blocks_leave_the_channel_alone() -> Result<(), MdfError> {
+    let mut expected = expected_names();
+    let col = expected.iter().position(|n| n == "Col[0][0]").unwrap();
+    expected.drain(col..col + 4);
+    expected.insert(col, "Col".to_string());
+
+    let mut bytes = build();
+    let ca = block_offsets(&bytes, b"##CA");
+    assert_eq!(ca.len(), 5);
+    // `Dyn`'s ##CA (4 links) claims 1000 dimensions it does not hold.
+    bytes[ca[4] + 24 + 4 * 8 + 2..ca[4] + 24 + 4 * 8 + 4].copy_from_slice(&1000u16.to_le_bytes());
+    // `Col`'s ##CN links its composition past the end of the file.
+    let col_cn = block_offsets(&bytes, b"##CN")
+        .into_iter()
+        .find(|&o| u64::from_le_bytes(bytes[o + 32..o + 40].try_into().unwrap()) == ca[2] as u64)
+        .unwrap();
+    let past_end = bytes.len() as u64 + 4096;
+    bytes[col_cn + 32..col_cn + 40].copy_from_slice(&past_end.to_le_bytes());
+
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    assert_eq!(mdf.channel_names()?, expected);
+    let local = MdfIndex::from_bytes(bytes.clone())?;
+    let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
+    for (label, index) in [("local", &local), ("remote", &remote)] {
+        assert_eq!(index.channel_names()?, expected, "{label}");
+        let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
+        for name in ["Col", "Dyn", "Mat[1][2]"] {
+            assert_eq!(reader.read(name, None)?.values, mdf.read(name, None)?.values, "{label} {name}");
+        }
+    }
+    // `Col` reads as its first element, as before arrays were expanded.
+    let first: Vec<_> = (0..N).map(|i| Some(DecodedValue::UnsignedInteger(col_value(i, 0, 0) as u64))).collect();
+    assert_eq!(mdf.read("Col", None)?.values, first);
     Ok(())
 }

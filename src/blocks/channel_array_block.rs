@@ -44,6 +44,13 @@ pub const CA_FLAG_INVERSE_LAYOUT: u32 = 1 << 6;
 /// channels (they keep reading as their first element, as before).
 pub const MAX_EXPANDED_ELEMENTS: u64 = 1 << 16;
 
+/// `##CA` blocks longer than this are not read (their channel is left
+/// unexpanded): a real block — links, dimensions, axis values — is far
+/// smaller, and the bound keeps a forged `block_len` from driving a huge
+/// read. Shared by the mmap walk and the range-reader walk so both expand
+/// exactly the same arrays.
+pub const MAX_BLOCK_LEN: u64 = 1 << 20;
+
 /// A parsed `##CA` block.
 #[derive(Debug, Clone)]
 pub struct ChannelArrayBlock {
@@ -111,11 +118,18 @@ impl BlockParse<'_> for ChannelArrayBlock {
             .checked_mul(8)
             .and_then(|l| l.checked_add(24))
             .ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
-        let fixed_end = data_start + 16;
-        if bytes.len() < fixed_end || block_len < fixed_end {
-            return Err(too_short(bytes.len().min(block_len), fixed_end));
+        let fixed_end = data_start.checked_add(16).ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
+        if block_len < fixed_end {
+            return Err(MdfError::BlockSerializationError(format!(
+                "##CA block_len {block_len} is shorter than its {fixed_end}-byte link and fixed data sections"
+            )));
         }
-        let bytes = &bytes[..block_len.min(bytes.len())];
+        // The whole block must be present: a truncated one is not parsed from
+        // whatever bytes happen to follow.
+        if bytes.len() < block_len {
+            return Err(too_short(bytes.len(), block_len));
+        }
+        let bytes = &bytes[..block_len];
 
         let mut all_links = (0..links_nr).map(|i| LittleEndian::read_u64(&bytes[24 + i * 8..32 + i * 8]));
         let composition_addr = all_links.next().unwrap_or(0);
@@ -388,6 +402,26 @@ mod tests {
         // [i][j] at 2*i + 4*j
         assert_eq!(offsets, vec![0, 4, 8, 2, 6, 10]);
         assert!(els.iter().all(|e| e.pos_invalidation_bit == 5));
+    }
+
+    #[test]
+    fn malformed_blocks_are_errors_not_panics() {
+        let good = ChannelArrayBlock { dim_sizes: vec![3], ..Default::default() }.to_bytes().unwrap();
+        // A link count whose link section ends just below usize::MAX: the
+        // fixed-section end must not overflow.
+        let mut huge_links = good.clone();
+        huge_links[16..24].copy_from_slice(&((1u64 << 61) - 4).to_le_bytes());
+        assert!(ChannelArrayBlock::from_bytes(&huge_links).is_err());
+        // A truncated block (block_len beyond the bytes given) is refused.
+        assert!(ChannelArrayBlock::from_bytes(&good[..good.len() - 1]).is_err());
+        // A block_len shorter than the fixed sections is refused.
+        let mut short = good.clone();
+        short[8..16].copy_from_slice(&40u64.to_le_bytes());
+        assert!(ChannelArrayBlock::from_bytes(&short).is_err());
+        // More dimensions than the block holds.
+        let mut ndim = good;
+        ndim[24 + 8 + 2..24 + 8 + 4].copy_from_slice(&1000u16.to_le_bytes());
+        assert!(ChannelArrayBlock::from_bytes(&ndim).is_err());
     }
 
     #[test]

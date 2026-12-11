@@ -668,7 +668,12 @@ impl<'a> Walker<'a> {
         if offset == 0 || !self.visited.insert(offset) {
             return Ok(());
         }
-        let ca = ChannelArrayBlock::from_bytes(self.bytes_at(offset as usize, 24)?)?;
+        // A `##CA` the readers cannot parse leaves its channel unexpanded
+        // there; here it stays unlisted (its bytes show up as a gap) rather
+        // than failing the whole layout.
+        let Ok(ca) = ChannelArrayBlock::from_bytes(self.bytes_at(offset as usize, 24)?) else {
+            return Ok(());
+        };
         let size = ca.header.block_len;
         let mut links = vec![self.make_link("ca_composition", ca.composition_addr)];
         for (i, l) in ca.links.iter().enumerate() {
@@ -694,6 +699,14 @@ impl<'a> Walker<'a> {
         });
         if self.peek_id(ca.composition_addr).as_deref() == Some("##CA") {
             self.walk_array(ca.composition_addr)?;
+        }
+        // Axis conversions (`ca_cc_axis_conversion`) are only reachable from
+        // here; the other links point at ##DG/##CG/##CN blocks walked
+        // elsewhere, or at DG-template data.
+        for &l in &ca.links {
+            if self.peek_id(l).as_deref() == Some("##CC") {
+                self.walk_conversion(l)?;
+            }
         }
         Ok(())
     }

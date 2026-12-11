@@ -25,7 +25,7 @@
 //! HTTP, `CachingRangeReader`) are completely unaffected — every read stays
 //! fatal, exactly as before this was added.
 
-use crate::blocks::channel_array_block::ChannelArrayBlock;
+use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
@@ -50,6 +50,12 @@ fn check_new(visited: &mut HashSet<u64>, addr: u64, list: &str) -> Result<(), Md
 
 /// The element channels of `cn` when it is an array channel the element
 /// mapping describes ([`ChannelArrayBlock::element_channels`]), else `None`.
+///
+/// Mirrors `mdf_file::array_elements`, so `Mdf` and every index see the same
+/// channels: a `##CA` that cannot be used (link outside the file, truncated or
+/// malformed block, longer than [`channel_array_block::MAX_BLOCK_LEN`]) leaves
+/// the channel unexpanded instead of failing the build. Only a read error
+/// other than "outside the data" (I/O, network, a probing miss) is returned.
 fn read_array_elements<R>(
     reader: &mut R,
     cn: &ChannelBlock,
@@ -62,16 +68,19 @@ where
     if cn.component_addr == 0 {
         return Ok(None);
     }
-    let head = reader.read_range(cn.component_addr, 24)?;
-    let header = BlockHeader::from_bytes(&head)?;
-    if header.id != "##CA" {
+    let read = |reader: &mut R, length: u64| match reader.read_range(cn.component_addr, length) {
+        Ok(bytes) => Ok(Some(bytes)),
+        // Local readers report a range past the end of the data this way.
+        Err(MdfError::TooShortBuffer { .. }) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(head) = read(reader, 24)? else { return Ok(None) };
+    let Ok(header) = BlockHeader::from_bytes(&head) else { return Ok(None) };
+    if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN {
         return Ok(None);
     }
-    // Links plus the fixed part and a generous dimension list; a real block
-    // is far below this cap.
-    let len = header.block_len.min(1 << 20);
-    let bytes = reader.read_range(cn.component_addr, len)?;
-    let ca = ChannelArrayBlock::from_bytes(&bytes)?;
+    let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
+    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else { return Ok(None) };
     Ok(ca.element_channels(cn, name.unwrap_or_default(), record_bytes))
 }
 

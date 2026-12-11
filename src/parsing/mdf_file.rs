@@ -3,8 +3,8 @@ use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_channel::RawChannel;
 use crate::blocks::{
-    common::{BlockParse, read_string_block},
-    channel_array_block::ChannelArrayBlock,
+    common::{BlockHeader, BlockParse, read_string_block},
+    channel_array_block::{self, ChannelArrayBlock},
     channel_block::ChannelBlock,
     channel_group_block::ChannelGroupBlock,
     data_group_block::DataGroupBlock,
@@ -181,6 +181,13 @@ impl MdfFile {
 /// Replace every array channel (a `##CN` whose composition is a `##CA` the
 /// element mapping describes) with one scalar channel per element; see
 /// [`ChannelArrayBlock::element_channels`]. Other channels pass through.
+///
+/// An array whose `##CA` block cannot be read (link outside the file,
+/// truncated or malformed block, longer than
+/// [`channel_array_block::MAX_BLOCK_LEN`]) or whose name cannot be read is
+/// left as one channel, exactly as `reader_walk::read_array_elements` does:
+/// the file still opens, and a name error is reported by the lookup that
+/// reaches it.
 fn expand_array_channels(
     channels: Vec<ChannelBlock>,
     data: &[u8],
@@ -191,18 +198,25 @@ fn expand_array_channels(
     }
     let mut out = Vec::with_capacity(channels.len());
     for channel in channels {
-        let addr = channel.component_addr as usize;
-        let is_array = addr != 0 && data.get(addr..addr.saturating_add(4)) == Some(b"##CA".as_slice());
-        if !is_array {
-            out.push(channel);
-            continue;
-        }
-        let ca = ChannelArrayBlock::from_bytes(&data[addr..])?;
-        let name = read_string_block(data, channel.name_addr)?.unwrap_or_default();
-        match ca.element_channels(&channel, &name, record_bytes) {
+        match array_elements(&channel, data, record_bytes) {
             Some(elements) => out.extend(elements),
             None => out.push(channel),
         }
     }
     Ok(out)
+}
+
+fn array_elements(channel: &ChannelBlock, data: &[u8], record_bytes: u32) -> Option<Vec<ChannelBlock>> {
+    let addr = usize::try_from(channel.component_addr).ok()?;
+    if addr == 0 {
+        return None;
+    }
+    let header = BlockHeader::from_bytes(data.get(addr..addr.checked_add(24)?)?).ok()?;
+    if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN {
+        return None;
+    }
+    let end = addr.checked_add(usize::try_from(header.block_len).ok()?)?;
+    let ca = ChannelArrayBlock::from_bytes(data.get(addr..end)?).ok()?;
+    let name = read_string_block(data, channel.name_addr).ok()?.unwrap_or_default();
+    ca.element_channels(channel, &name, record_bytes)
 }
