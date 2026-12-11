@@ -24,6 +24,8 @@ impl MdfWriter {
     ///
     /// A `##FH` file history entry is written too (MDF 4 requires at least
     /// one), whose `<FHcomment>` names the tool (`mf4-rs`) and its version.
+    /// Together with `##ID` and `##HD` this takes about 430 bytes; size a
+    /// [`MdfWriter::new_mmap`] file accordingly.
     pub fn init_mdf_file(&mut self) -> Result<(u64, u64), MdfError> {
         self.init_mdf_file_with_history("created")
     }
@@ -38,22 +40,15 @@ impl MdfWriter {
         let id_bytes = id_block.to_bytes()?;
         let id_pos = self.write_block_with_id(&id_bytes, "id_block")?;
 
-        let mut hd_block = HeaderBlock::default();
-        // `SystemTime::now()` is unsupported (and panics) on
-        // `wasm32-unknown-unknown`; leave `abs_time` at 0 there and let the
-        // caller set it explicitly via [`MdfWriter::set_start_time`].
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            hd_block.abs_time = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-        }
+        // `now_ns` is 0 where no clock is available (wasm32 without the
+        // `wasm` feature); set the time with [`MdfWriter::set_start_time`].
+        let now = now_ns();
+        let hd_block = HeaderBlock { abs_time: now, ..HeaderBlock::default() };
         let hd_bytes = hd_block.to_bytes()?;
         let hd_pos = self.write_block_with_id(&hd_bytes, "hd_block")?;
 
         let md_pos = self.write_block(&MetadataBlock::new(&file_history_comment(history_text)).to_bytes()?)?;
-        let fh = FileHistoryBlock { comment_addr: md_pos, time_ns: now_ns(), ..Default::default() };
+        let fh = FileHistoryBlock { comment_addr: md_pos, time_ns: now, ..Default::default() };
         self.write_block_with_id(&fh.to_bytes()?, FILE_HISTORY_ID)?;
         // ##HD link 1 (hd_fh_first) is at offset 24 + 1 * 8.
         self.update_block_link("hd_block", 32, FILE_HISTORY_ID)?;

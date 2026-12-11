@@ -119,6 +119,10 @@ impl MdfWriter {
 
     /// Creates a new MdfWriter backed by a memory-mapped file of the given size.
     ///
+    /// `size` must cover every block written, including the ~430 bytes of
+    /// `##ID`, `##HD` and `##FH` history that [`MdfWriter::init_mdf_file`]
+    /// writes before any data.
+    ///
     /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`] instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_mmap(path: &str, size: usize) -> Result<Self, MdfError> {

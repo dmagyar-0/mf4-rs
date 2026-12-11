@@ -93,3 +93,74 @@ fn cut_and_merge_keep_history_and_add_an_entry() -> Result<(), MdfError> {
     assert!(FileLayout::from_file(&merged)?.gaps.is_empty());
     Ok(())
 }
+
+/// Patch the little-endian u64 at `offset` of the file at `path`.
+fn patch_u64(path: &str, offset: usize, value: u64) {
+    let mut data = std::fs::read(path).unwrap();
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    std::fs::write(path, data).unwrap();
+}
+
+/// File offsets of `hd_fh_first`, the first ##FH block and `hd_dg_first`'s target.
+fn offsets(path: &str) -> (usize, usize, u64) {
+    let data = std::fs::read(path).unwrap();
+    let hd = HeaderBlock::from_bytes(&data[64..168]).unwrap();
+    (64 + 32, hd.file_history_addr as usize, hd.first_dg_addr)
+}
+
+#[test]
+fn history_link_to_another_block_hides_nothing() -> Result<(), MdfError> {
+    let (src, cut) = (tmp("fh_bad_link.mf4"), tmp("fh_bad_link_cut.mf4"));
+    write_file(&src, 0)?;
+    let (hd_fh, _, first_dg) = offsets(&src);
+    let before = FileLayout::from_file(&src)?.blocks.len();
+    // hd_fh_first -> the first ##DG: not a history entry.
+    patch_u64(&src, hd_fh, first_dg);
+    let layout = FileLayout::from_file(&src)?;
+    assert_eq!(layout.blocks.iter().filter(|b| b.block_type == "##DG").count(), 1);
+    assert_eq!(layout.blocks.iter().filter(|b| b.block_type == "##FH").count(), 0);
+    // Only the (now unreachable) ##FH and its ##MD are gone.
+    assert_eq!(layout.blocks.len(), before - 2);
+
+    cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
+    let entries = history(&cut);
+    assert_eq!(entries.len(), 1, "only the cut's own entry");
+    assert_mf4rs_entry(&entries[0], "cut to the time window [0.2, 0.5] s");
+    Ok(())
+}
+
+#[test]
+fn corrupt_history_never_fails_cut_or_layout() -> Result<(), MdfError> {
+    let (src, cut, merged) = (tmp("fh_corrupt.mf4"), tmp("fh_corrupt_cut.mf4"), tmp("fh_corrupt_merged.mf4"));
+
+    // Comment link far out of range: the entry is skipped, nothing panics.
+    write_file(&src, 0)?;
+    let (_, fh, _) = offsets(&src);
+    patch_u64(&src, fh + 32, u64::MAX - 8);
+    cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
+    assert_eq!(history(&cut).len(), 1);
+    merge_files(&merged, &src, &cut)?;
+    assert_eq!(history(&merged).len(), 1);
+    FileLayout::from_file(&src)?;
+
+    // Next link far out of range: the chain ends there.
+    write_file(&src, 0)?;
+    patch_u64(&src, fh + 24, u64::MAX - 3);
+    FileLayout::from_file(&src)?;
+    cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
+    assert_eq!(history(&cut).len(), 2);
+
+    // A looping chain is copied once.
+    write_file(&src, 0)?;
+    patch_u64(&src, fh + 24, fh as u64);
+    assert_eq!(FileLayout::from_file(&src)?.blocks.iter().filter(|b| b.block_type == "##FH").count(), 1);
+    cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
+    assert_eq!(history(&cut).len(), 2);
+
+    // An oversized block_len ends the chain instead of panicking.
+    write_file(&src, 0)?;
+    patch_u64(&src, fh + 8, u64::MAX);
+    FileLayout::from_file(&src)?;
+    cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
+    Ok(())
+}

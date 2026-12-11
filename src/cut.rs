@@ -28,13 +28,13 @@ pub(crate) fn clone_block_to_writer(
     if let Some(&dst) = cache.get(&src_addr) {
         return Ok(dst);
     }
-    let offset = src_addr as usize;
-    if offset + 24 > mmap.len() {
+    let Ok(offset) = usize::try_from(src_addr) else { return Ok(0) };
+    let Some(header_bytes) = offset.checked_add(24).and_then(|end| mmap.get(offset..end)) else {
         return Ok(0);
-    }
-    let header = BlockHeader::from_bytes(&mmap[offset..offset + 24])?;
-    let total_len = header.block_len as usize;
-    if total_len < 24 || offset + total_len > mmap.len() {
+    };
+    let header = BlockHeader::from_bytes(header_bytes)?;
+    let Ok(total_len) = usize::try_from(header.block_len) else { return Ok(0) };
+    if total_len < 24 || offset.checked_add(total_len).is_none_or(|end| end > mmap.len()) {
         return Ok(0);
     }
 
@@ -151,17 +151,27 @@ pub(crate) fn copy_file_history_to_writer(
     use crate::blocks::file_history_block::FileHistoryBlock;
     use std::collections::HashSet;
 
+    let block_id = |addr: u64| -> Option<&[u8]> {
+        let a = usize::try_from(addr).ok()?;
+        mmap.get(a..a.checked_add(4)?)
+    };
     let mut seen = HashSet::new();
     let (mut out_first, mut out_last) = (0u64, 0u64);
     let mut addr = first;
     while addr != 0 && seen.insert(addr) {
         let Some(bytes) = usize::try_from(addr).ok().and_then(|a| mmap.get(a..)) else { break };
         let Ok(block) = FileHistoryBlock::from_bytes(bytes) else { break };
-        let copy = FileHistoryBlock {
-            next_fh_addr: 0,
-            comment_addr: clone_block_to_writer(writer, mmap, block.comment_addr, cache)?,
-            ..block.clone()
+        addr = block.next_fh_addr;
+        // An entry must carry an ##MD (or plain ##TX) comment; one without a
+        // readable comment is skipped rather than copied with a NIL link.
+        if !matches!(block_id(block.comment_addr), Some(b"##MD") | Some(b"##TX")) {
+            continue;
+        }
+        let comment = match clone_block_to_writer(writer, mmap, block.comment_addr, cache) {
+            Ok(0) | Err(_) => continue,
+            Ok(pos) => pos,
         };
+        let copy = FileHistoryBlock { next_fh_addr: 0, comment_addr: comment, ..block };
         let pos = writer.write_block(&copy.to_bytes()?)?;
         if out_last != 0 {
             writer.update_link(out_last + 24, pos)?;
@@ -169,7 +179,6 @@ pub(crate) fn copy_file_history_to_writer(
             out_first = pos;
         }
         out_last = pos;
-        addr = block.next_fh_addr;
     }
     writer.prepend_file_history(out_first, out_last)
 }

@@ -389,11 +389,9 @@ impl<'a> Walker<'a> {
         if offset == 0 {
             return None;
         }
-        let o = offset as usize;
-        if o + 4 > self.data.len() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&self.data[o..o + 4]).to_string())
+        let o = usize::try_from(offset).ok()?;
+        let bytes = self.data.get(o..o.checked_add(4)?)?;
+        Some(String::from_utf8_lossy(bytes).to_string())
     }
 
     fn walk_header(&mut self, offset: u64) -> Result<(), MdfError> {
@@ -448,14 +446,23 @@ impl<'a> Walker<'a> {
     }
 
     fn walk_file_history(&mut self, offset: u64) -> Result<u64, MdfError> {
-        if !self.visited.insert(offset) {
+        // Parse before marking the address visited: a history link that points
+        // at another block (e.g. a ##DG) must not hide that block from its own
+        // walk.
+        if self.visited.contains(&offset) {
             return Ok(0);
         }
-        let fh = FileHistoryBlock::from_bytes(self.bytes_at(offset as usize, 56)?)?;
+        let o = usize::try_from(offset).map_err(|_| MdfError::BlockLinkError("##FH link out of range".into()))?;
+        let fh = FileHistoryBlock::from_bytes(self.bytes_at(o, 56)?)?;
         let size = fh.header.block_len;
+        if size < 56 {
+            return Err(MdfError::BlockLinkError(format!("##FH block_len {size} < 56")));
+        }
+        self.bytes_at(o, usize::try_from(size).unwrap_or(usize::MAX))?;
+        self.visited.insert(offset);
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##FH".to_string(),
             description: format!("File History (time={} ns)", fh.time_ns),
@@ -844,18 +851,20 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        if o + 24 > self.data.len() {
+        let Some((o, header_bytes)) = usize::try_from(offset)
+            .ok()
+            .and_then(|o| Some((o, self.data.get(o..o.checked_add(24)?)?)))
+        else {
             return Ok(());
-        }
-        let header = BlockHeader::from_bytes(&self.data[o..o + 24])?;
+        };
+        let header = BlockHeader::from_bytes(header_bytes)?;
         match header.id.as_str() {
             "##TX" => {
                 let tx = TextBlock::from_bytes(&self.data[o..])?;
                 let preview = preview_string(&tx.text, 48);
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: "##TX".to_string(),
                     description: format!("Text: \"{}\" ({} chars)", preview, tx.text.chars().count()),
@@ -868,7 +877,7 @@ impl<'a> Walker<'a> {
                 let preview = preview_string(&md.xml.replace('\n', " "), 48);
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: "##MD".to_string(),
                     description: format!("Metadata (XML, {} chars): {}", md.xml.len(), preview),
@@ -881,7 +890,7 @@ impl<'a> Walker<'a> {
                 // isn't there.
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: header.id.clone(),
                     description: "Unknown block (not walked further)".to_string(),

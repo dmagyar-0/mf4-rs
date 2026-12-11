@@ -246,6 +246,10 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
 /// second file's time axis); the output's header start time is taken from
 /// `first`. Files using invalidation bits are rejected.
 ///
+/// The `##FH` file history is `first`'s history followed by one "merged"
+/// entry; `second`'s history entries are not carried over (MDF 4 allows one
+/// history chain, which belongs to the header taken from `first`).
+///
 /// # Arguments
 /// * `output` - Path for the merged file
 /// * `first` - Path to the first input file

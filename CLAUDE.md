@@ -178,7 +178,7 @@ The codebase is organized into distinct layers. The module structure is defined 
 - Block types with their sizes:
   - `IdentificationBlock` (64 bytes) - File identification, version validation (>= 4.10 required)
   - `HeaderBlock` (104 bytes) - File header with absolute timestamp, timezone, links to data groups
-  - `FileHistoryBlock` (`file_history_block.rs`, 56 bytes) - `##FH` (MDF 4.1 §6.4; the spec requires ≥ 1): next link, `##MD` comment link, time. `file_history_comment(text)` builds the `<FHcomment>` XML (tool `mf4-rs`, `tool_version` = `CARGO_PKG_VERSION`), shared by the writer and `to_column_oriented`. `init_mdf_file` writes one entry (`init_mdf_file_with_history(text)` for cut / merge, which first copy the source's chain via `cut::copy_file_history_to_writer` + `prepend_file_history`); `FileLayout` walks the chain
+  - `FileHistoryBlock` (`file_history_block.rs`, 56 bytes) - `##FH` (MDF 4.1 §6.4; the spec requires ≥ 1): next link, `##MD` comment link, time. `file_history_comment(text)` builds the `<FHcomment>` XML (tool `mf4-rs`, `tool_version` = `CARGO_PKG_VERSION`), shared by the writer and `to_column_oriented`. `init_mdf_file` writes one entry (`init_mdf_file_with_history(text)` for cut / merge, which first copy the source's chain via `cut::copy_file_history_to_writer` + `prepend_file_history`; merge keeps only the first file's chain; a broken chain ends the copy, entries without an `##MD`/`##TX` comment are skipped); `FileLayout` walks the chain leniently (parses before marking an address visited, so a bad link never hides another block)
   - `DataGroupBlock` (64 bytes) - Container linking to channel groups and data blocks
   - `ChannelGroupBlock` (104 bytes; 112 with the MDF 4.2 `cg_cg_master` link) - Group metadata, record layout, invalidation byte count, `master_cg_addr` (remote master, set when flag bit 3 `CG_FLAG_REMOTE_MASTER` is present)
   - `ChannelBlock` (160 bytes; +8 per `cn_at_reference`) - Channel metadata, conversion link, name resolution, invalidation bit position. The link count is variable: links 8.. hold `attachment_addrs` (`cn_attachment_nr`); the data section starts at `24 + 8 * links_nr`, so parsers must not assume 160 bytes (`reader_walk` re-reads a longer `##CN`). `to_bytes` writes the attachment links and clears the default-X flag (bit 12) it does not write. `name` is `Some` only for an array element (`Name[i]`); `Channel::name()` and `merge` prefer it over `name_addr`
@@ -469,6 +469,7 @@ These same steps run automatically (via `prepublishOnly`) in the release workflo
 - `enhanced_index_conversions.rs` - Index with text conversions, conversion dependency resolution, index persistence with resolved data
 - `array_channels.rs` - `##CA` array channels in a hand-built file (packed row-major with per-element invalidation bits, column-major, interleaved stride 2, a dynamic-size array left unexpanded): `Mdf`, local / range-reader / JSON indexes, windows, `FileLayout`, cut
 - `list_data.rs` - MDF 4.2 `##LD` storage: hand-built files (equal / offset / chained lists, with and without `##DI`) read identically through `Mdf`, `MdfIndex` (bytes, range reader, JSON), windows, `cut` and `FileLayout`; the converter writes `##LD` + `##DI` only for channels with invalid samples, drops never-set bits, keeps the index build in the metadata prefix and re-converts its own output
+- `file_history.rs` - `##FH` history: the writer's entry names mf4-rs and its version; cut / merge keep the source chain and add an entry; corrupt chains (loops, links to non-`##FH` blocks, out-of-range comment links) never fail cut or `FileLayout`
 - `column.rs` - Column-oriented conversion: round-trips via `Mdf`, local/range-reader/JSON indexes, layout invariants (metadata prefix, contiguous blocks), tiny memory budget, sharing on/off, re-conversion of a 4.20 file, hand-built unsorted input, `##DZ` rejection, range-request/byte counts (`CountingReader`) and a real-HTTP `from_url` test (`http` feature)
 
 ### Python Column-Oriented Tests (`tests/test_column_oriented.py`)
@@ -531,7 +532,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | **Channel group name** | `add_channel_group(name)` writes the name as the `##CG` acquisition name (`##TX`); `set_channel_group_comment` writes the comment | Writes `comment` and `acq_name` to `##CG` metadata block |
 | **File header timestamp** | Set to current time by `init_mdf_file` (override with `set_start_time`) | Sets to current time at file creation |
 | **File history (`##FH`)** | One entry per write (`<TX>created</TX>`, `tool_id`/`tool_vendor` `mf4-rs`, `tool_version` = crate version); cut / merge keep the source history and add an entry | Writes `##FH` block with tool info |
-| **Metadata blocks (`##MD`)** | Not written | Writes XML `##MD` blocks for group comments |
+| **Metadata blocks (`##MD`)** | Only the `##FH` history comment (group comments are `##TX`) | Writes XML `##MD` blocks for group comments |
 | **File size** | ~2.5x smaller for equivalent data (fewer metadata blocks, 32-bit defaults) | Larger due to 64-bit types, extra channels, and metadata |
 | **Program ID** | `mf4-rs` | `amdf8.7.` |
 
