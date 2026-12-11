@@ -29,6 +29,35 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     let mut out = Vec::new();
+    walk_into(reader, first, file_size, &mut out)?;
+    Ok(out)
+}
+
+/// [`walk`], keeping the attachments read before a broken block: the list,
+/// and the error that stopped the walk, if any. Index builds use this so a
+/// corrupt attachment chain never makes the rest of the file unreadable.
+pub(crate) fn walk_lenient<R>(
+    reader: &mut R,
+    first: u64,
+    file_size: u64,
+) -> (Vec<IndexedAttachment>, Option<MdfError>)
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let mut out = Vec::new();
+    let error = walk_into(reader, first, file_size, &mut out).err();
+    (out, error)
+}
+
+fn walk_into<R>(
+    reader: &mut R,
+    first: u64,
+    file_size: u64,
+    out: &mut Vec<IndexedAttachment>,
+) -> Result<(), MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
     let mut seen = HashSet::new();
     let mut addr = first;
     while addr != 0 {
@@ -85,7 +114,7 @@ where
         out.push(IndexedAttachment { info, data_offset: addr + block.payload_offset() });
         addr = block.next_at_addr;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The attachment at `index`, which must be embedded (its data is in the file).
@@ -106,6 +135,11 @@ pub(crate) fn embedded(list: &[IndexedAttachment], index: usize) -> Result<&Inde
     Ok(entry)
 }
 
+/// Deflate expands at most about 1032:1, so a compressed payload declaring a
+/// larger original size is corrupt; refusing it up front bounds the memory a
+/// crafted file can make `decode` allocate.
+const MAX_DEFLATE_RATIO: u64 = 1032;
+
 /// The original data of an attachment from its stored bytes: decompressed
 /// when compressed, and checked against the MD5 checksum when it has one.
 pub(crate) fn decode(info: &AttachmentInfo, stored: Vec<u8>) -> Result<Vec<u8>, MdfError> {
@@ -117,6 +151,12 @@ pub(crate) fn decode(info: &AttachmentInfo, stored: Vec<u8>) -> Result<Vec<u8>, 
         )));
     }
     let data = if info.compressed {
+        if info.original_size > info.embedded_size.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(64) {
+            return Err(MdfError::BlockSerializationError(format!(
+                "attachment original size {} is impossible for {} compressed bytes",
+                info.original_size, info.embedded_size
+            )));
+        }
         let limit = usize::try_from(info.original_size).map_err(|_| {
             MdfError::BlockSerializationError(format!(
                 "attachment original size {} does not fit in memory",

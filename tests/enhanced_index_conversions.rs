@@ -286,6 +286,7 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
         start_time_ns: None,
         channel_groups: vec![indexed_group],
         attachments: Vec::new(),
+        attachment_error: None,
         source: None,
     };
     

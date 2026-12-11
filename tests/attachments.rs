@@ -184,19 +184,44 @@ fn corrupt_attachments_are_refused() -> Result<(), MdfError> {
     assert!(mdf.attachment_data(0).unwrap_err().to_string().contains("MD5"));
     assert_eq!(mdf.attachment_data(1)?, big_payload());
 
-    // A chain that loops back on itself is an error, not an endless walk.
+    // A chain that loops back on itself, or links past the end of the file,
+    // is an error for the attachment calls of every reader — but the file's
+    // signals, its layout, cut and merge still work.
     let mut cyclic = bytes.clone();
     cyclic[at + 24..at + 32].copy_from_slice(&(at as u64).to_le_bytes());
-    assert!(Mdf::from_bytes(cyclic.clone())?.attachments().is_err());
-    assert!(MdfIndex::from_bytes(cyclic).is_err());
-
-    // A link past the end of the file is an error for every build.
     let mut past_end = bytes.clone();
     let beyond = bytes.len() as u64 + 64;
     past_end[at + 24..at + 32].copy_from_slice(&beyond.to_le_bytes());
-    assert!(Mdf::from_bytes(past_end.clone())?.attachments().is_err());
-    let size = past_end.len() as u64;
-    assert!(MdfIndex::from_range_reader(&mut SliceRangeReader::new(past_end), size).is_err());
+    let speed = Mdf::from_bytes(bytes.clone())?.values("Speed", None)?;
+    for broken in [cyclic, past_end] {
+        let mdf = Mdf::from_bytes(broken.clone())?;
+        assert!(mdf.attachments().is_err());
+        assert_eq!(mdf.values("Speed", None)?, speed);
+        mdf.file_layout()?;
+
+        let size = broken.len() as u64;
+        let indexes = [
+            MdfIndex::from_bytes(broken.clone())?,
+            MdfIndex::from_range_reader(&mut SliceRangeReader::new(broken.clone()), size)?,
+        ];
+        for index in indexes {
+            assert!(index.attachments().is_err());
+            assert!(index.attachment_data(0).is_err());
+            let reloaded = MdfIndex::from_json(&index.to_json()?)?;
+            assert!(reloaded.attachments().is_err(), "the error survives JSON");
+            assert_eq!(index.open(SliceRangeReader::new(broken.clone())).values("Speed", None)?, speed);
+        }
+
+        let broken_path = dir.path().join("broken.mf4");
+        std::fs::write(&broken_path, &broken)?;
+        let cut = dir.path().join("broken_cut.mf4");
+        cut_mdf_by_time(broken_path.to_str().unwrap(), cut.to_str().unwrap(), f64::MIN, f64::MAX)?;
+        // The chain's first block is still readable, so it is kept.
+        assert_eq!(Mdf::from_file(cut.to_str().unwrap())?.attachments()?.len(), 1);
+        let merged = dir.path().join("broken_merged.mf4");
+        merge_files(merged.to_str().unwrap(), broken_path.to_str().unwrap(), path)?;
+        Mdf::from_file(merged.to_str().unwrap())?.attachments()?;
+    }
     Ok(())
 }
 
@@ -346,5 +371,76 @@ fn probing_build_collects_attachments() -> Result<(), MdfError> {
     // Only metadata was fetched: never the compressed payload.
     let payload = index.attachments[1].data_offset;
     assert!(!fetched.iter().any(|&(o, l)| o <= payload && payload < o + l));
+    Ok(())
+}
+
+#[test]
+fn a_files_own_duplicate_attachments_are_all_kept() -> Result<(), MdfError> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("dup.mf4");
+    let src = src.to_str().unwrap();
+    {
+        let mut w = MdfWriter::new(src)?;
+        w.init_mdf_file()?;
+        // The same file attached twice (e.g. one DBC for two buses).
+        w.add_attachment("bus.dbc", b"BO_ 1", None, None, false)?;
+        w.add_attachment("bus.dbc", b"BO_ 1", None, None, false)?;
+        w.add_attachment("other.txt", b"x", None, None, false)?;
+        let g = w.add_channel_group(Some("Engine"))?;
+        w.add_time_channel(&g, "Time")?;
+        w.start_data_block(&g)?;
+        w.write_record(&g, &[DecodedValue::Float(1.0)])?;
+        w.finish_data_block(&g)?;
+        w.finalize()?;
+    }
+    let source = Mdf::from_file(src)?.attachments()?;
+    assert_eq!(source.len(), 3);
+
+    let cut = dir.path().join("dup_cut.mf4");
+    let cut = cut.to_str().unwrap();
+    cut_mdf_by_time(src, cut, f64::MIN, f64::MAX)?;
+    assert_eq!(Mdf::from_file(cut)?.attachments()?, source);
+
+    // Merging with itself: the second file's attachments each match one of
+    // the first's, so the output keeps exactly the first file's list.
+    let merged = dir.path().join("dup_merged.mf4");
+    let merged = merged.to_str().unwrap();
+    merge_files(merged, src, src)?;
+    assert_eq!(Mdf::from_file(merged)?.attachments()?, source);
+    Ok(())
+}
+
+#[test]
+fn set_time_channel_patches_a_channel_with_attachment_links() -> Result<(), MdfError> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("master_at.mf4");
+    let path = path.to_str().unwrap();
+    let mut w = MdfWriter::new(path)?;
+    w.init_mdf_file()?;
+    w.add_attachment("clock.txt", b"tick", None, None, false)?;
+    let at = w.get_block_position("at_0").unwrap();
+    let g = w.add_channel_group(Some("G"))?;
+    let time = w.add_channel_with(&g, None, |ch| {
+        ch.data_type = DataType::FloatLE;
+        ch.bit_count = 64;
+        ch.name = Some("t".into());
+        ch.attachment_addrs = vec![at];
+    })?;
+    w.set_time_channel(&time)?;
+    w.add_float_channel(&g, "v")?;
+    w.start_data_block(&g)?;
+    for i in 0..3 {
+        w.write_record(&g, &[DecodedValue::Float(i as f64), DecodedValue::Float(i as f64 * 10.0)])?;
+    }
+    w.finish_data_block(&g)?;
+    w.finalize()?;
+
+    let mdf = Mdf::from_file(path)?;
+    let signal = mdf.read("v", None)?;
+    assert_eq!(signal.timestamps, [0.0, 1.0, 2.0]);
+    let layout = FileLayout::from_file(path)?;
+    let cn = layout.blocks.iter().find(|b| b.block_type == "##CN" && b.description.contains("'t'")).unwrap();
+    let link = cn.links.iter().find(|l| l.name.starts_with("attachment_addr")).unwrap();
+    assert_eq!(link.target, at, "the attachment link is intact");
     Ok(())
 }

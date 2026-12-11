@@ -287,18 +287,23 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
     // a single input file.
     let mut caches: [HashMap<u64, u64>; 2] = [HashMap::new(), HashMap::new()];
 
-    // Both files' attachments (an identical one only once), before any data
-    // block is opened; per file, source ##AT address -> output address.
-    let mut written = Vec::new();
+    // Both files' attachments, before any data block is opened (an
+    // attachment of the second file identical to one of the first is written
+    // once); per file, source ##AT address -> output address.
+    let mut first_written = Vec::new();
     let mut attachment_maps = Vec::with_capacity(2);
     for (i, mdf) in [&mdf1, &mdf2].into_iter().enumerate() {
-        attachment_maps.push(copy_attachments_to_writer(
+        let (map, written) = copy_attachments_to_writer(
             &mut writer,
             mmaps[i],
             mdf.header.first_attachment_addr,
             &mut caches[i],
-            &mut written,
-        )?);
+            &mut first_written,
+        )?;
+        if i == 0 {
+            first_written = written;
+        }
+        attachment_maps.push(map);
     }
 
     for group in groups {

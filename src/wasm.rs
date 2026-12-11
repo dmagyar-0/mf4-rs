@@ -893,7 +893,7 @@ impl WasmMdfIndex {
     /// an external (not embedded) attachment.
     #[wasm_bindgen(js_name = attachmentRange)]
     pub fn attachment_range(&self, index: usize) -> Result<Vec<f64>, JsError> {
-        let entry = crate::attachment::embedded(&self.index.attachments, index).map_err(err_to_js)?;
+        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index).map_err(err_to_js)?;
         let (offset, length) = (entry.data_offset, entry.info.embedded_size);
         if offset.checked_add(length).is_none_or(|end| end > self.index.file_size) {
             return Err(JsError::new(&format!("attachment {index} lies outside the indexed file")));
@@ -908,7 +908,7 @@ impl WasmMdfIndex {
     /// `attachmentRange` span): decompressed and MD5-checked.
     #[wasm_bindgen(js_name = attachmentFromBytes)]
     pub fn attachment_from_bytes(&self, index: usize, bytes: Vec<u8>) -> Result<Vec<u8>, JsError> {
-        let entry = crate::attachment::embedded(&self.index.attachments, index).map_err(err_to_js)?;
+        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index).map_err(err_to_js)?;
         crate::attachment::decode(&entry.info, bytes).map_err(err_to_js)
     }
 

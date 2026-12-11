@@ -432,9 +432,11 @@ impl<'a> Walker<'a> {
             dg_addr = next;
         }
 
+        // A broken attachment ends the chain instead of failing the layout:
+        // the layout is the tool for looking at exactly such files.
         let mut at_addr = hd.first_attachment_addr;
         while at_addr != 0 {
-            at_addr = self.walk_attachment(at_addr)?;
+            at_addr = self.walk_attachment(at_addr).unwrap_or(0);
         }
         Ok(())
     }

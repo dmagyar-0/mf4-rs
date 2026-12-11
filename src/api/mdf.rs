@@ -456,6 +456,14 @@ impl Mdf {
         crate::attachment::walk(&mut reader, self.raw.header.first_attachment_addr, file_size)
     }
 
+    /// [`attachment_entries`](Self::attachment_entries), keeping what was
+    /// read before a broken block (for index builds).
+    pub(crate) fn attachment_entries_lenient(&self) -> (Vec<IndexedAttachment>, Option<MdfError>) {
+        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let file_size = self.raw.mmap.len() as u64;
+        crate::attachment::walk_lenient(&mut reader, self.raw.header.first_attachment_addr, file_size)
+    }
+
     /// Build a [`FileLayout`] describing every block in this file.
     ///
     /// Useful for debugging or analysing on-disk structure.

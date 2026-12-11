@@ -141,60 +141,57 @@ pub(crate) type AttachmentKey = (Option<String>, Option<String>, Option<String>,
 /// file name, MIME type and comment blocks cloned, the payload copied
 /// verbatim (never recompressed). Returns a map from each source `##AT`
 /// address to its address in the output, for remapping the channels'
-/// attachment links.
+/// attachment links, and the attachments written (for [`reuse`] by a later
+/// call).
 ///
-/// `written` lists the attachments already in the output (with their
-/// address); an identical attachment is not written twice but mapped to the
-/// existing copy — merging two files cut from one recording keeps one copy of
-/// each attachment. Call while no data block is open.
+/// `reuse` lists attachments already in the output: an identical attachment
+/// is mapped to one of them instead of being written again, and each is used
+/// at most once — merging two files cut from one recording keeps one copy of
+/// each attachment, while a file's own duplicates are all kept. A broken
+/// block ends the chain (what was read before it is copied), so a corrupt
+/// attachment never stops the signals from being copied. Call while no data
+/// block is open.
 pub(crate) fn copy_attachments_to_writer(
     writer: &mut MdfWriter,
     mmap: &[u8],
     first: u64,
     cache: &mut HashMap<u64, u64>,
-    written: &mut Vec<(AttachmentKey, u64)>,
-) -> Result<HashMap<u64, u64>, MdfError> {
+    reuse: &mut Vec<(AttachmentKey, u64)>,
+) -> Result<(HashMap<u64, u64>, Vec<(AttachmentKey, u64)>), MdfError> {
     use crate::blocks::attachment_block::AttachmentBlock;
     use crate::blocks::common::read_string_block;
     use md5::{Digest, Md5};
 
-    let mut map = HashMap::new();
-    let mut addr = first;
-    while addr != 0 {
-        if map.contains_key(&addr) {
-            return Err(MdfError::BlockLinkError(format!(
-                "cycle detected in attachment linked list at address {addr:#x}"
-            )));
-        }
-        let start = usize::try_from(addr).unwrap_or(usize::MAX);
-        let bytes = mmap.get(start..).filter(|b| b.len() >= 24).ok_or(MdfError::TooShortBuffer {
-            actual: mmap.len(),
-            expected: start.saturating_add(24),
-            file: file!(),
-            line: line!(),
-        })?;
-        let block = AttachmentBlock::from_bytes(bytes)?;
-        let payload_start = block.payload_offset() as usize;
-        let payload = usize::try_from(block.embedded_size)
-            .ok()
-            .and_then(|len| bytes.get(payload_start..payload_start.checked_add(len)?))
-            .ok_or(MdfError::TooShortBuffer {
-                actual: mmap.len(),
-                expected: start.saturating_add(block.header.block_len as usize),
-                file: file!(),
-                line: line!(),
-            })?;
+    struct Source<'m> {
+        block: AttachmentBlock,
+        payload: &'m [u8],
+        key: AttachmentKey,
+    }
+    let read = |addr: u64| -> Option<Source<'_>> {
+        let bytes = mmap.get(usize::try_from(addr).ok()?..)?;
+        let block = AttachmentBlock::from_bytes(bytes).ok()?;
+        let payload_start = usize::try_from(block.payload_offset()).ok()?;
+        let len = usize::try_from(block.embedded_size).ok()?;
+        let payload = bytes.get(payload_start..payload_start.checked_add(len)?)?;
         let key: AttachmentKey = (
-            read_string_block(mmap, block.file_name_addr)?,
-            read_string_block(mmap, block.mime_type_addr)?,
-            read_string_block(mmap, block.comment_addr)?,
+            read_string_block(mmap, block.file_name_addr).ok()?,
+            read_string_block(mmap, block.mime_type_addr).ok()?,
+            read_string_block(mmap, block.comment_addr).ok()?,
             block.flags,
             block.original_size,
             block.md5,
             Md5::digest(payload).into(),
         );
-        let out = match written.iter().find(|(k, _)| *k == key) {
-            Some(&(_, out)) => out,
+        Some(Source { block, payload, key })
+    };
+
+    let mut map = HashMap::new();
+    let mut written = Vec::new();
+    let mut addr = first;
+    while addr != 0 && !map.contains_key(&addr) {
+        let Some(Source { block, payload, key }) = read(addr) else { break };
+        let out = match reuse.iter().position(|(k, _)| *k == key) {
+            Some(i) => reuse.swap_remove(i).1,
             None => {
                 let copy = AttachmentBlock {
                     file_name_addr: clone_block_to_writer(writer, mmap, block.file_name_addr, cache)?,
@@ -210,7 +207,7 @@ pub(crate) fn copy_attachments_to_writer(
         map.insert(addr, out);
         addr = block.next_at_addr;
     }
-    Ok(map)
+    Ok((map, written))
 }
 
 /// Cut a segment of an MDF file using **absolute** UNIX-epoch timestamps.
@@ -312,7 +309,7 @@ pub fn cut_mdf_by_time(
 
     // Attachments are kept whole (they are not time-based); copied first so
     // channels referencing one can be linked to the copy.
-    let attachment_map = copy_attachments_to_writer(
+    let (attachment_map, _) = copy_attachments_to_writer(
         &mut writer,
         &mdf.mmap,
         mdf.header.first_attachment_addr,
