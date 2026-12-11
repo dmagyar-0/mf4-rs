@@ -434,7 +434,8 @@ class Mdf:
         
         Returns a dict with ``type`` (e.g. ``"Linear"``, ``"ValueToText"``),
         ``values``, ``precision``, ``flags`` and, when present,
-        ``physical_range``, ``formula``, ``texts`` (``{ref index: text}``),
+        ``physical_range`` (only when ``flags`` bit 1 marks it valid),
+        ``formula``, ``texts`` (``{ref index: text}``),
         ``refs`` (``{ref index: nested conversion}``) and ``default``.
         """
         ...

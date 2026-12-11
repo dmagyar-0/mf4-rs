@@ -263,7 +263,8 @@ enum whose variants carry the same names.
 `TableLookupInterp`, `TableLookupNoInterp`, `RangeLookup`, `ValueToText`,
 `RangeToText`, `TextToValue`, `TextToText`, `BitfieldText`), `values` (the
 block's numeric parameters — `[offset, factor]` for `Linear`), `precision`,
-`flags`, and when present `physical_range` (`[min, max]`), `formula`, `texts`
+`flags`, and when present `physical_range` (`[min, max]`, only when `flags`
+bit 1 marks it valid), `formula`, `texts`
 and `refs` (keyed by reference index; for `ValueToText`, `values[i]` maps to
 `texts[i]` and index `len(values)` is the default) and `default`. A struct in
 Rust (field `conversion_type`), a `dict` in Python, an object in TypeScript

@@ -105,7 +105,7 @@ export interface ConversionInfo {
   values: number[];
   precision: number;
   flags: number;
-  /** `[min, max]` physical range, when the block declares one. */
+  /** `[min, max]` physical range, when `flags` bit 1 marks it valid. */
   physicalRange?: [number, number];
   /** Formula of an `Algebraic` conversion (variable `X`). */
   formula?: string;
