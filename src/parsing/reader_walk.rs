@@ -56,16 +56,22 @@ fn check_new(visited: &mut HashSet<u64>, addr: u64, list: &str) -> Result<(), Md
 /// malformed block, longer than [`channel_array_block::MAX_BLOCK_LEN`]) leaves
 /// the channel unexpanded instead of failing the build. Only a read error
 /// other than "outside the data" (I/O, network, a probing miss) is returned.
+///
+/// A block that does not lie inside `file_size` is never requested: an HTTP
+/// source refuses such a range outright, and a probing build would ask for it
+/// on every pass without ever converging.
 fn read_array_elements<R>(
     reader: &mut R,
     cn: &ChannelBlock,
     name: Option<&str>,
     record_bytes: u32,
+    file_size: u64,
 ) -> Result<Option<Vec<ChannelBlock>>, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
-    if cn.component_addr == 0 {
+    let inside = |length: u64| cn.component_addr.checked_add(length).is_some_and(|end| end <= file_size);
+    if cn.component_addr == 0 || !inside(24) {
         return Ok(None);
     }
     let read = |reader: &mut R, length: u64| match reader.read_range(cn.component_addr, length) {
@@ -76,7 +82,7 @@ where
     };
     let Some(head) = read(reader, 24)? else { return Ok(None) };
     let Ok(header) = BlockHeader::from_bytes(&head) else { return Ok(None) };
-    if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN {
+    if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN || !inside(header.block_len) {
         return Ok(None);
     }
     let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
@@ -123,7 +129,9 @@ const DG_BLOCK_LEN: u64 = 64;
 const CG_BLOCK_LEN: u64 = 104;
 const CN_BLOCK_LEN: u64 = 160;
 
-pub(crate) fn walk<R>(reader: &mut R) -> Result<ReaderWalkResult, MdfError>
+/// `file_size` bounds the `##CA` reads of array channels (see
+/// [`read_array_elements`]).
+pub(crate) fn walk<R>(reader: &mut R, file_size: u64) -> Result<ReaderWalkResult, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
@@ -233,7 +241,7 @@ where
                 let conversion_addr = cn.conversion_addr;
 
                 // An array channel becomes one scalar channel per element.
-                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr) {
+                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size) {
                     Ok(elements) => elements,
                     // A probing miss: the reader recorded it, the next pass
                     // (fed the fetched bytes) expands the array.

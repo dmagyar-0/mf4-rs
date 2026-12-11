@@ -671,7 +671,7 @@ impl<'a> Walker<'a> {
         // A `##CA` the readers cannot parse leaves its channel unexpanded
         // there; here it stays unlisted (its bytes show up as a gap) rather
         // than failing the whole layout.
-        let Ok(ca) = ChannelArrayBlock::from_bytes(self.bytes_at(offset as usize, 24)?) else {
+        let Some(ca) = self.bytes_at(offset as usize, 24).ok().and_then(|b| ChannelArrayBlock::from_bytes(b).ok()) else {
             return Ok(());
         };
         let size = ca.header.block_len;

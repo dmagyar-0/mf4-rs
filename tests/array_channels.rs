@@ -360,3 +360,134 @@ fn unusable_array_blocks_leave_the_channel_alone() -> Result<(), MdfError> {
     assert_eq!(mdf.read("Col", None)?.values, first);
     Ok(())
 }
+
+/// A probing reader like the wasm build's: serves what was fetched so far and
+/// records every range it still needs.
+struct Probe<'a> {
+    bytes: &'a [u8],
+    fetched: &'a [(u64, u64)],
+    misses: Vec<(u64, u64)>,
+}
+
+impl Probe<'_> {
+    fn covered(&self, offset: u64, length: u64) -> bool {
+        self.fetched.iter().any(|&(o, l)| o <= offset && offset + length <= o + l)
+    }
+}
+
+impl mf4_rs::index::ByteRangeReader for Probe<'_> {
+    type Error = MdfError;
+    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+        if self.covered(offset, length) {
+            return Ok(self.bytes[offset as usize..(offset + length) as usize].to_vec());
+        }
+        self.misses.push((offset, length));
+        Err(MdfError::BlockSerializationError("not fetched yet".into()))
+    }
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
+        match self.read_range(offset, length) {
+            Ok(b) => Ok(Some(b)),
+            Err(_) => Ok(None),
+        }
+    }
+    fn is_probing(&self) -> bool {
+        true
+    }
+}
+
+/// The incremental (probing) index build converges on array channels — also
+/// when a composition link points past the end of the file, which it must
+/// never ask for (an HTTP source refuses such a range, and the build would
+/// never finish).
+#[test]
+fn probing_build_expands_arrays_and_never_reads_past_the_end() -> Result<(), MdfError> {
+    let mut past_end = build();
+    let ca = block_offsets(&past_end, b"##CA");
+    let col_cn = block_offsets(&past_end, b"##CN")
+        .into_iter()
+        .find(|&o| u64::from_le_bytes(past_end[o + 32..o + 40].try_into().unwrap()) == ca[2] as u64)
+        .unwrap();
+    let beyond = past_end.len() as u64 + 4096;
+    past_end[col_cn + 32..col_cn + 40].copy_from_slice(&beyond.to_le_bytes());
+    // `Mat`'s ##CA header lies in the file but claims a block_len past its end.
+    let mut long_block = build();
+    let ca = block_offsets(&long_block, b"##CA");
+    let len = long_block.len() as u64 - ca[1] as u64 + 8;
+    long_block[ca[1] + 8..ca[1] + 16].copy_from_slice(&len.to_le_bytes());
+
+    for (label, bytes) in [("plain", build()), ("past end", past_end), ("long block", long_block)] {
+        let size = bytes.len() as u64;
+        let mdf = Mdf::from_bytes(bytes.clone())?;
+        let mut fetched = vec![(0u64, 64u64)];
+        let index = (0..200)
+            .find_map(|_| {
+                let mut probe = Probe { bytes: &bytes, fetched: &fetched, misses: Vec::new() };
+                let built = MdfIndex::from_range_reader(&mut probe, size);
+                if probe.misses.is_empty() {
+                    return Some(built);
+                }
+                for (offset, length) in probe.misses {
+                    assert!(offset + length <= size, "{label}: asked for {offset}+{length} past the end ({size})");
+                    fetched.push((offset, length));
+                }
+                None
+            })
+            .expect("the build converges")?;
+        assert_eq!(index.channel_names()?, mdf.channel_names()?, "{label}");
+        let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
+        for name in mdf.channel_names()? {
+            assert_eq!(reader.read(&name, None)?.values, mdf.read(&name, None)?.values, "{label} {name}");
+        }
+    }
+    Ok(())
+}
+
+/// merge writes the elements as ordinary scalar channels (merge refuses
+/// invalidation bytes, so the file is patched to carry none).
+#[test]
+fn merge_with_array_channels() -> Result<(), MdfError> {
+    let mut bytes = build();
+    let cg = block_offsets(&bytes, b"##CG")[0];
+    let d = cg + 24 + 6 * 8;
+    bytes[d + 24..d + 28].copy_from_slice(&56u32.to_le_bytes());
+    bytes[d + 28..d + 32].copy_from_slice(&0u32.to_le_bytes());
+    for o in block_offsets(&bytes, b"##CN") {
+        bytes[o + 100..o + 104].copy_from_slice(&0u32.to_le_bytes());
+    }
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("a.mf4");
+    let out = dir.path().join("m.mf4");
+    std::fs::write(&a, &bytes)?;
+    mf4_rs::merge_files(out.to_str().unwrap(), a.to_str().unwrap(), a.to_str().unwrap())?;
+    let merged = Mdf::from_file(out.to_str().unwrap())?;
+    assert_eq!(merged.channel_names()?, mdf.channel_names()?);
+    for name in mdf.channel_names()? {
+        let mut v = mdf.read(&name, None)?.values;
+        v.extend(v.clone());
+        assert_eq!(merged.read(&name, None)?.values, v, "{name}");
+    }
+    Ok(())
+}
+
+/// A composition link to a `##CA` id in the file's last bytes (too short for a
+/// block header) leaves the channel alone everywhere, `FileLayout` included.
+#[test]
+fn truncated_array_header_at_the_end_of_the_file() -> Result<(), MdfError> {
+    let mut bytes = build();
+    let ca = block_offsets(&bytes, b"##CA");
+    let col_cn = block_offsets(&bytes, b"##CN")
+        .into_iter()
+        .find(|&o| u64::from_le_bytes(bytes[o + 32..o + 40].try_into().unwrap()) == ca[2] as u64)
+        .unwrap();
+    let tail = bytes.len() as u64;
+    bytes.extend_from_slice(b"##CA\0\0\0\0");
+    bytes[col_cn + 32..col_cn + 40].copy_from_slice(&tail.to_le_bytes());
+
+    FileLayout::from_bytes(&bytes)?;
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    let index = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
+    assert!(mdf.channel_names()?.contains(&"Col".to_string()));
+    assert_eq!(index.channel_names()?, mdf.channel_names()?);
+    Ok(())
+}

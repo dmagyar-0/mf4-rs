@@ -1647,7 +1647,7 @@ impl MdfIndex {
     {
         use crate::parsing::reader_walk;
 
-        let walk = reader_walk::walk(reader)?;
+        let walk = reader_walk::walk(reader, file_size)?;
 
         let start_time_ns = if walk.header.abs_time == 0 {
             None

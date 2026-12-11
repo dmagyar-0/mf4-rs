@@ -12,6 +12,10 @@ against
   conversion and the invalidation mask applied), and
 * asammdf's whole-array read ``MDF.get(name).samples[field][:, i, j]``.
 
+``MdfIndex.from_file`` builds from the memory-mapped walk; ``MdfIndex(url)``
+(``from_url`` over a local range server) goes through the range-reader walk,
+which expands arrays on its own.
+
 asammdf's per-element ``MDF.get("Mat[1][0]")`` is not used as a reference: in
 asammdf 8.8 it reads the wrong bytes for elements past the first row of a
 multi-dimensional array. asammdf also does not report invalidation bits for
@@ -23,10 +27,15 @@ Exits 0 (skip) if mf4_rs, asammdf or numpy are not importable.
 
 from __future__ import annotations
 
+import functools
+import http.server
 import itertools
 import os
+import re
+import socketserver
 import sys
 import tempfile
+import threading
 import warnings
 
 try:
@@ -93,6 +102,31 @@ def build(path: str, version: str) -> dict[str, tuple[np.ndarray, np.ndarray | N
     }
 
 
+class RangeHandler(http.server.SimpleHTTPRequestHandler):
+    """Single-range ``Range: bytes=A-B`` file server."""
+
+    def do_GET(self):  # noqa: N802
+        with open(self.translate_path(self.path), "rb") as f:
+            data = f.read()
+        m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if m:
+            start = int(m.group(1))
+            end = min(int(m.group(2)) if m.group(2) else len(data) - 1, len(data) - 1)
+            body = data[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        else:
+            body = data
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
 def element_names(field: str, shape: tuple[int, ...]):
     for idx in itertools.product(*(range(d) for d in shape)):
         yield field + "".join(f"[{i}]" for i in idx), idx
@@ -105,13 +139,14 @@ def asammdf_field(asam: MDF, field: str) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(sig.samples[field], dtype=np.float64), sig.timestamps
 
 
-def check(path: str, version: str, expected) -> int:
+def check(path: str, url: str, version: str, expected) -> int:
     failures = 0
     asam = MDF(path)
     readers = {
         "Mdf": mf4_rs.Mdf.from_file(path),
         "MdfIndex": mf4_rs.MdfIndex.from_file(path),
         "MdfIndex(json)": mf4_rs.MdfIndex.from_json(mf4_rs.MdfIndex.from_file(path).to_json()),
+        "MdfIndex(url)": mf4_rs.MdfIndex.from_url(url),
     }
     readers["MdfIndex(json)"].set_source(path)
 
@@ -165,12 +200,18 @@ def check(path: str, version: str, expected) -> int:
 def main() -> int:
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for version in ("4.10", "4.20"):
-            path = os.path.join(tmp, f"arrays_{version}.mf4")
-            expected = build(path, version)
-            f = check(path, version, expected)
-            print(f"{'ok  ' if f == 0 else 'FAIL'} arrays written by asammdf {version}")
-            failures += f
+        handler = functools.partial(RangeHandler, directory=tmp)
+        with socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler) as srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            for version in ("4.10", "4.20"):
+                name = f"arrays_{version}.mf4"
+                path = os.path.join(tmp, name)
+                expected = build(path, version)
+                url = f"http://127.0.0.1:{srv.server_address[1]}/{name}"
+                f = check(path, url, version, expected)
+                print(f"{'ok  ' if f == 0 else 'FAIL'} arrays written by asammdf {version}")
+                failures += f
+            srv.shutdown()
     print(f"{failures} failure(s)")
     return 1 if failures else 0
 
