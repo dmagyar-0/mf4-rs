@@ -25,9 +25,10 @@
 //! HTTP, `CachingRangeReader`) are completely unaffected — every read stays
 //! fatal, exactly as before this was added.
 
+use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{read_string_block_via_reader, BlockParse};
+use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -45,6 +46,33 @@ fn check_new(visited: &mut HashSet<u64>, addr: u64, list: &str) -> Result<(), Md
             "cycle detected in {list} linked list at address {addr:#x}"
         )))
     }
+}
+
+/// The element channels of `cn` when it is an array channel the element
+/// mapping describes ([`ChannelArrayBlock::element_channels`]), else `None`.
+fn read_array_elements<R>(
+    reader: &mut R,
+    cn: &ChannelBlock,
+    name: Option<&str>,
+    record_bytes: u32,
+) -> Result<Option<Vec<ChannelBlock>>, MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    if cn.component_addr == 0 {
+        return Ok(None);
+    }
+    let head = reader.read_range(cn.component_addr, 24)?;
+    let header = BlockHeader::from_bytes(&head)?;
+    if header.id != "##CA" {
+        return Ok(None);
+    }
+    // Links plus the fixed part and a generous dimension list; a real block
+    // is far below this cap.
+    let len = header.block_len.min(1 << 20);
+    let bytes = reader.read_range(cn.component_addr, len)?;
+    let ca = ChannelArrayBlock::from_bytes(&bytes)?;
+    Ok(ca.element_channels(cn, name.unwrap_or_default(), record_bytes))
 }
 
 pub(crate) struct WalkedChannel {
@@ -195,13 +223,34 @@ where
                 // it now — that happens lazily on the first value read.
                 let conversion_addr = cn.conversion_addr;
 
-                channels.push(WalkedChannel {
-                    block: cn,
-                    name,
-                    unit,
-                    comment,
-                    conversion_addr,
-                });
+                // An array channel becomes one scalar channel per element.
+                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr) {
+                    Ok(elements) => elements,
+                    // A probing miss: the reader recorded it, the next pass
+                    // (fed the fetched bytes) expands the array.
+                    Err(_) if reader.is_probing() => None,
+                    Err(e) => return Err(e),
+                };
+                match elements {
+                    Some(elements) => {
+                        for element in elements {
+                            channels.push(WalkedChannel {
+                                name: element.name.clone(),
+                                block: element,
+                                unit: unit.clone(),
+                                comment: comment.clone(),
+                                conversion_addr,
+                            });
+                        }
+                    }
+                    None => channels.push(WalkedChannel {
+                        block: cn,
+                        name,
+                        unit,
+                        comment,
+                        conversion_addr,
+                    }),
+                }
 
                 ch_addr = next_ch_addr;
             }

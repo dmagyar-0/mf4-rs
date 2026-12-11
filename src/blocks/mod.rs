@@ -1,6 +1,7 @@
 // src/blocks/mod.rs
 pub mod common;
 pub mod channel_block;
+pub mod channel_array_block;
 pub mod channel_group_block;
 pub mod data_group_block;
 pub mod identification_block;

@@ -170,7 +170,11 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
             }
             let mut metas = Vec::new();
             for ch in &cg.raw_channels {
-                let name = read_string_block(mmap, ch.block.name_addr)?;
+                let name = match &ch.block.name {
+                    // An array element's own name (`Name[i]`).
+                    Some(name) => Some(name.clone()),
+                    None => read_string_block(mmap, ch.block.name_addr)?,
+                };
                 let unit = read_string_block(mmap, ch.block.unit_addr)?;
                 let mut fp = Vec::new();
                 conv_fingerprint(mmap, ch.block.conversion_addr, &mut fp, 0)?;

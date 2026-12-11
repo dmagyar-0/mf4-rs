@@ -221,6 +221,15 @@ channels or an `object` array of `str` / `bytes` / `None` otherwise. Python
 adds `Signal.to_series()` (a `pandas.Series` with a `DatetimeIndex` when the
 file records a start time); Rust adds `Signal::values_f64()`.
 
+**Array channels.** A channel stored as an MDF array (`##CA`, CN-template
+storage, fixed size) is read as one scalar channel per element, named like
+asammdf's `to_dataframe()` columns: `Vec[0]`, `Vec[1]`, … and `Mat[i][j]`
+for more dimensions (row-major order). Each element is an ordinary channel —
+same unit, comment and conversion as the array, its own invalidation bit — so
+every method above works on it; the array's own name is not a channel. Arrays
+the mapping does not describe (CG / DG template storage, dynamic sizes,
+nested compositions) keep reading as a single channel.
+
 **`GroupInfo`** — `name`, `comment`, `record_count`, `channel_names`,
 `master_channel` (name of the time channel, local or the remote master of a
 column-oriented group), `channels` (list of `ChannelInfo`).
