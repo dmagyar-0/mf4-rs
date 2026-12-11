@@ -22,6 +22,7 @@ use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::file_history_block::FileHistoryBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::metadata_block::MetadataBlock;
@@ -423,8 +424,13 @@ impl<'a> Walker<'a> {
             )),
         });
 
-        // Comment before data groups, so text blocks appear in file order.
+        // Comment and history before data groups, so blocks appear in file order.
         self.walk_text_like(hd.comment_addr)?;
+        // A broken history entry ends the chain instead of failing the layout.
+        let mut fh_addr = hd.file_history_addr;
+        while fh_addr != 0 {
+            fh_addr = self.walk_file_history(fh_addr).unwrap_or(0);
+        }
 
         let mut dg_addr = hd.first_dg_addr;
         while dg_addr != 0 {
@@ -439,6 +445,31 @@ impl<'a> Walker<'a> {
             at_addr = self.walk_attachment(at_addr).unwrap_or(0);
         }
         Ok(())
+    }
+
+    fn walk_file_history(&mut self, offset: u64) -> Result<u64, MdfError> {
+        if !self.visited.insert(offset) {
+            return Ok(0);
+        }
+        let fh = FileHistoryBlock::from_bytes(self.bytes_at(offset as usize, 56)?)?;
+        let size = fh.header.block_len;
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset + size,
+            size,
+            block_type: "##FH".to_string(),
+            description: format!("File History (time={} ns)", fh.time_ns),
+            links: vec![
+                self.make_link("next_fh_addr", fh.next_fh_addr),
+                self.make_link("comment_addr", fh.comment_addr),
+            ],
+            extra: Some(format!(
+                "tz={} min, dst={} min, time_flags=0x{:02x}",
+                fh.tz_offset_min, fh.dst_offset_min, fh.time_flags
+            )),
+        });
+        self.walk_text_like(fh.comment_addr)?;
+        Ok(fh.next_fh_addr)
     }
 
     fn walk_attachment(&mut self, offset: u64) -> Result<u64, MdfError> {

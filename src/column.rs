@@ -79,6 +79,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
 use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::file_history_block::{file_history_comment, now_ns};
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -1661,11 +1662,8 @@ where
     let (mut fh_first, fh_last) = copier.copy_chain(reader, &mut meta, src.hd.links[1])?;
     let fh_md = meta.alloc(&text_block(
         b"##MD",
-        &format!(
-            "<FHcomment xmlns=\"http://www.asam.net/mdf/v4\"><TX>Converted to column-oriented MDF 4.20 \
-             (one signal per channel group, shared time channels)</TX><tool_id>mf4-rs</tool_id>\
-             <tool_vendor>mf4-rs</tool_vendor><tool_version>{}</tool_version></FHcomment>",
-            env!("CARGO_PKG_VERSION")
+        &file_history_comment(
+            "Converted to column-oriented MDF 4.20 (one signal per channel group, shared time channels)",
         ),
     ));
     let mut fh_data = Vec::with_capacity(16);
@@ -1913,25 +1911,6 @@ where
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
-}
-
-/// Current time in ns since the Unix epoch (for the `##FH` entry).
-fn now_ns() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
-    {
-        (js_sys::Date::now() * 1e6) as u64
-    }
-    #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
-    {
-        0
-    }
 }
 
 // ---------------------------------------------------------------------------

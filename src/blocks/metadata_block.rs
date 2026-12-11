@@ -33,3 +33,36 @@ impl BlockParse<'_> for MetadataBlock {
         Ok(Self { header, xml })
     }
 }
+
+impl MetadataBlock {
+    /// A `##MD` block holding `xml` (NUL-terminated, padded to 8 bytes).
+    pub fn new(xml: &str) -> Self {
+        let block_len = (24 + xml.len() as u64 + 1).div_ceil(8) * 8;
+        Self {
+            header: BlockHeader {
+                id: "##MD".to_string(),
+                reserved0: 0,
+                block_len,
+                links_nr: 0,
+            },
+            xml: xml.to_string(),
+        }
+    }
+
+    /// Serialise the block: header, UTF-8 XML, NUL terminator, zero padding.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
+        if self.header.id != "##MD" {
+            return Err(MdfError::BlockSerializationError(format!(
+                "MetadataBlock must have ID '##MD', found '{}'",
+                self.header.id
+            )));
+        }
+        let block_len = (24 + self.xml.len() as u64 + 1).div_ceil(8) * 8;
+        let header = BlockHeader { block_len, links_nr: 0, ..self.header.clone() };
+        let mut buf = Vec::with_capacity(block_len as usize);
+        buf.extend_from_slice(&header.to_bytes()?);
+        buf.extend_from_slice(self.xml.as_bytes());
+        buf.resize(block_len as usize, 0);
+        Ok(buf)
+    }
+}

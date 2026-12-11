@@ -137,6 +137,43 @@ pub(crate) fn clone_block_to_writer(
 /// their texts, flags, sizes, checksum and the MD5 of the stored payload.
 pub(crate) type AttachmentKey = (Option<String>, Option<String>, Option<String>, u16, u64, [u8; 16], [u8; 16]);
 
+/// Copy a source file's `##FH` history chain (with each entry's `##MD`
+/// comment) into the writer and put it in front of the writer's own entry,
+/// so the output keeps the source's history and adds one line for the
+/// operation. A broken or looping chain ends the copy (the entries read
+/// before it are kept): history never stops the signals from being copied.
+pub(crate) fn copy_file_history_to_writer(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    first: u64,
+    cache: &mut HashMap<u64, u64>,
+) -> Result<(), MdfError> {
+    use crate::blocks::file_history_block::FileHistoryBlock;
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::new();
+    let (mut out_first, mut out_last) = (0u64, 0u64);
+    let mut addr = first;
+    while addr != 0 && seen.insert(addr) {
+        let Some(bytes) = usize::try_from(addr).ok().and_then(|a| mmap.get(a..)) else { break };
+        let Ok(block) = FileHistoryBlock::from_bytes(bytes) else { break };
+        let copy = FileHistoryBlock {
+            next_fh_addr: 0,
+            comment_addr: clone_block_to_writer(writer, mmap, block.comment_addr, cache)?,
+            ..block.clone()
+        };
+        let pos = writer.write_block(&copy.to_bytes()?)?;
+        if out_last != 0 {
+            writer.update_link(out_last + 24, pos)?;
+        } else {
+            out_first = pos;
+        }
+        out_last = pos;
+        addr = block.next_fh_addr;
+    }
+    writer.prepend_file_history(out_first, out_last)
+}
+
 /// Copy the `##AT` chain starting at `first` from `mmap` into `writer` —
 /// file name, MIME type and comment blocks cloned, the payload copied
 /// verbatim (never recompressed). Returns a map from each source `##AT`
@@ -288,7 +325,9 @@ pub fn cut_mdf_by_time(
     let mdf = MdfFile::parse_from_file(input_path)?;
     mdf.reject_remote_masters("cut")?;
     let mut writer = MdfWriter::new(output_path)?;
-    writer.init_mdf_file()?;
+    writer.init_mdf_file_with_history(&format!(
+        "cut to the time window [{start_time}, {end_time}] s"
+    ))?;
 
     // Anchor the cut output to the same wall-clock as the source. Without this
     // the writer's default HD timestamp (a fixed non-epoch value) would be
@@ -306,6 +345,13 @@ pub fn cut_mdf_by_time(
     // text/source/conversion block referenced from multiple places is only
     // emitted once.
     let mut block_cache: HashMap<u64, u64> = HashMap::new();
+
+    copy_file_history_to_writer(
+        &mut writer,
+        &mdf.mmap,
+        mdf.header.file_history_addr,
+        &mut block_cache,
+    )?;
 
     // Attachments are kept whole (they are not time-based); copied first so
     // channels referencing one can be linked to the copy.

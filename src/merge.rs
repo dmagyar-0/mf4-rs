@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use byteorder::{ByteOrder, BigEndian, LittleEndian};
 
-use crate::cut::{clone_block_to_writer, copy_attachments_to_writer};
+use crate::cut::{clone_block_to_writer, copy_attachments_to_writer, copy_file_history_to_writer};
 use crate::error::MdfError;
 use crate::writer::MdfWriter;
 use crate::parsing::mdf_file::MdfFile;
@@ -273,7 +273,7 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
     }
 
     let mut writer = MdfWriter::new(output)?;
-    writer.init_mdf_file()?;
+    writer.init_mdf_file_with_history("merged from two files")?;
     writer.set_start_time_with(
         mdf1.header.abs_time,
         mdf1.header.tz_offset,
@@ -286,6 +286,10 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
     // One clone-cache per source file: block addresses are only unique within
     // a single input file.
     let mut caches: [HashMap<u64, u64>; 2] = [HashMap::new(), HashMap::new()];
+
+    // The output takes the first file's header, so it keeps that file's
+    // history (plus the merge entry).
+    copy_file_history_to_writer(&mut writer, mmaps[0], mdf1.header.file_history_addr, &mut caches[0])?;
 
     // Both files' attachments, before any data block is opened (an
     // attachment of the second file identical to one of the first is written
