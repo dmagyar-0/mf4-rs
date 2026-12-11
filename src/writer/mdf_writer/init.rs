@@ -184,7 +184,9 @@ impl MdfWriter {
             cc_ref: refs,
             cc_type: ConversionType::ValueToText,
             cc_precision: 0,
-            cc_flags: 0b10,
+            // Bit 1 (physical range valid) stays clear: the range fields are
+            // written (the spec always has them) but hold no real range.
+            cc_flags: 0,
             cc_ref_count: (mapping.len() + 1) as u16,
             cc_val_count: mapping.len() as u16,
             cc_phy_range_min: Some(0.0),
@@ -228,6 +230,8 @@ impl MdfWriter {
             cc_flags: 0,
             cc_ref_count: 0,
             cc_val_count: 2,
+            // Written as 0.0 (the spec always has the fields); flag bit 1
+            // stays clear, so readers ignore them.
             cc_phy_range_min: None,
             cc_phy_range_max: None,
             cc_val: vec![offset, factor],

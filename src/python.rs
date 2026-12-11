@@ -690,7 +690,8 @@ impl PyMDF {
     ///
     /// Returns a dict with ``type`` (e.g. ``"Linear"``, ``"ValueToText"``),
     /// ``values``, ``precision``, ``flags`` and, when present,
-    /// ``physical_range``, ``formula``, ``texts`` (``{ref index: text}``),
+    /// ``physical_range`` (only when ``flags`` bit 1 marks it valid),
+    /// ``formula``, ``texts`` (``{ref index: text}``),
     /// ``refs`` (``{ref index: nested conversion}``) and ``default``.
     fn conversion(&self, py: Python, name: &str, group: Option<&str>) -> PyResult<PyObject> {
         optional_conversion_to_py(py, self.mdf.conversion(name, group)?)

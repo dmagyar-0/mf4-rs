@@ -120,10 +120,10 @@ impl BlockParse<'_> for ConversionBlock {
         let cc_val_count = LittleEndian::read_u16(&bytes[offset..offset + 2]);
         offset += 2;
 
-        // IMPORTANT: Some vendors (like dSPACE) always write the physical range fields
-        // even when cc_flags bit 1 is not set. We need to detect this by checking if
-        // there's enough data in the block for the range fields.
-        // Calculate expected sizes:
+        // The spec always places the physical range fields before cc_val
+        // (whether or not cc_flags bit 1 marks them valid), but mf4-rs before
+        // this fix wrote linear conversions without them. Detect which layout
+        // the block uses from its length so both read correctly.
         let size_without_range = 24 + (header.links_nr as usize * 8) + 8 + (cc_val_count as usize * 8);
         let size_with_range = size_without_range + 16;
         let has_range_data = header.block_len as usize >= size_with_range;
@@ -582,11 +582,11 @@ impl ConversionBlock {
         let mut header = self.header.clone();
         header.links_nr = links as u64;
 
-        let mut size = 24 + links * 8 + 1 + 1 + 2 + 2 + 2;
-        // Include range fields if they exist (regardless of flag)
-        if self.cc_phy_range_min.is_some() || self.cc_phy_range_max.is_some() {
-            size += 16;
-        }
+        // MDF 4.1 §6.17: the data section always holds cc_phy_range_min and
+        // cc_phy_range_max (16 bytes) before cc_val, whether or not flag bit 1
+        // marks them as valid. Leaving them out makes spec readers (asammdf)
+        // take the first two values as the range and lose the conversion.
+        let mut size = 24 + links * 8 + 1 + 1 + 2 + 2 + 2 + 16;
         size += self.cc_val.len() * 8;
         header.block_len = size as u64;
 
@@ -603,11 +603,8 @@ impl ConversionBlock {
         buf.extend_from_slice(&self.cc_flags.to_le_bytes());
         buf.extend_from_slice(&(self.cc_ref_count).to_le_bytes());
         buf.extend_from_slice(&(self.cc_val_count).to_le_bytes());
-        // Write range fields if they exist (regardless of flag, for vendor compatibility)
-        if self.cc_phy_range_min.is_some() || self.cc_phy_range_max.is_some() {
-            buf.extend_from_slice(&self.cc_phy_range_min.unwrap_or(0.0).to_le_bytes());
-            buf.extend_from_slice(&self.cc_phy_range_max.unwrap_or(0.0).to_le_bytes());
-        }
+        buf.extend_from_slice(&self.cc_phy_range_min.unwrap_or(0.0).to_le_bytes());
+        buf.extend_from_slice(&self.cc_phy_range_max.unwrap_or(0.0).to_le_bytes());
         for v in &self.cc_val {
             buf.extend_from_slice(&v.to_le_bytes());
         }

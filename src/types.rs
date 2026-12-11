@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::blocks::conversion::ConversionBlock;
 use crate::error::MdfError;
 
+/// `cc_flags` bit 1: `cc_phy_range_min` / `cc_phy_range_max` hold a valid range.
+const CC_FLAG_PHYSICAL_RANGE_VALID: u16 = 1 << 1;
+
 /// Metadata of one channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,7 +203,11 @@ impl From<&ConversionBlock> for ConversionInfo {
             values: cc.cc_val.clone(),
             precision: cc.cc_precision,
             flags: cc.cc_flags,
-            physical_range: cc.cc_phy_range_min.zip(cc.cc_phy_range_max).map(|(a, b)| [a, b]),
+            // Only a range that cc_flags bit 1 marks as valid; otherwise the
+            // fields are placeholders (the spec always stores them).
+            physical_range: (cc.cc_flags & CC_FLAG_PHYSICAL_RANGE_VALID != 0)
+                .then(|| cc.cc_phy_range_min.zip(cc.cc_phy_range_max).map(|(a, b)| [a, b]))
+                .flatten(),
             formula: cc.formula.clone(),
             texts: cc.resolved_texts.iter().flatten().map(|(k, v)| (*k, v.clone())).collect(),
             refs: cc
