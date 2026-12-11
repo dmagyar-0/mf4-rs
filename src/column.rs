@@ -1480,6 +1480,21 @@ impl MetaBuf {
     }
 }
 
+/// MDF 4.1 always stores `cc_phy_range_min` / `cc_phy_range_max` between the
+/// 8 fixed data bytes and `cc_val`. Older mf4-rs versions left them out of
+/// linear conversions, which spec readers (asammdf) then drop; add them
+/// (zero, flag bit 1 unchanged, i.e. not valid) so a copied block is valid.
+/// The check mirrors `ConversionBlock::from_bytes`.
+fn insert_missing_cc_range(data: &mut Vec<u8>) {
+    if data.len() < 8 {
+        return;
+    }
+    let val_count = u16::from_le_bytes([data[6], data[7]]) as usize;
+    if data.len() < 8 + 16 + val_count * 8 {
+        data.splice(8..8, [0u8; 16]);
+    }
+}
+
 /// Deep-copies metadata blocks (`##TX`, `##MD`, `##CC`, `##SI`, `##FH`),
 /// remapping their links; each source block is copied once.
 #[derive(Default)]
@@ -1526,6 +1541,9 @@ impl Copier {
             *l = self.copy_inner(reader, buf, *l, depth + 1)?;
         }
         self.visiting.remove(&addr);
+        if &blk.id == b"##CC" {
+            insert_missing_cc_range(&mut blk.data);
+        }
         let out = buf.alloc(&assemble(&blk.id, &blk.links, &blk.data));
         self.memo.insert(addr, out);
         Ok(out)
