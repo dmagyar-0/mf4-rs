@@ -445,6 +445,61 @@ def test_value_to_text_conversion_cross_read():
         cleanup(path)
 
 
+def test_linear_conversion_cross_read():
+    """asammdf applies linear conversions written by mf4-rs.
+
+    Regression: the ##CC block left out cc_phy_range_min/max, which the spec
+    always stores before cc_val, so asammdf read offset/factor as the range
+    and dropped the conversion (raw values came back).
+    """
+    path = tmp("linear")
+    try:
+        w = mf4_rs.MdfWriter(path)
+        w.init_mdf_file()
+        cg = w.add_channel_group("Group")
+        w.add_time_channel(cg, "Time")
+        speed = w.add_int_channel(cg, "Speed")
+        w.add_linear_conversion(speed, 10.0, 2.0)
+        temp = w.add_float_channel(cg, "Temp")
+        w.add_linear_conversion(temp, -40.0, 0.5)
+        w.start_data_block(cg)
+        for i in range(5):
+            w.write_record(cg, [i * 0.1, i, float(i * 10)])
+        w.finish_data_block(cg)
+        w.finalize()
+
+        expected_speed = [10.0 + 2.0 * i for i in range(5)]
+        expected_temp = [-40.0 + 0.5 * i * 10 for i in range(5)]
+
+        with AsamMDF(path) as mdf:
+            ch = next(c for c in mdf.groups[0].channels if c.name == "Speed")
+            assert ch.conversion is not None, "asammdf dropped the linear conversion"
+            assert ch.conversion.conversion_type == 1, ch.conversion.conversion_type
+            assert ch.conversion.b == 10.0 and ch.conversion.a == 2.0, \
+                (ch.conversion.a, ch.conversion.b)
+            assert mdf.get("Speed").samples.tolist() == expected_speed
+            assert mdf.get("Temp").samples.tolist() == expected_temp
+            assert mdf.get("Speed", raw=True).samples.tolist() == list(range(5))
+
+        rs = mf4_rs.Mdf.from_file(path)
+        assert list(rs.values("Speed")) == expected_speed
+        assert list(rs.values("Temp")) == expected_temp
+        conv = rs.conversion("Speed")
+        assert conv["type"] == "Linear" and list(conv["values"]) == [10.0, 2.0], conv
+        assert "physical_range" not in conv, conv
+
+        # cut re-serialises the conversion block; asammdf must still apply it.
+        out = tmp("linear_cut")
+        try:
+            mf4_rs.cut_mdf_by_time(path, out, 0.1, 0.3)
+            with AsamMDF(out) as mdf:
+                assert mdf.get("Speed").samples.tolist() == expected_speed[1:4]
+        finally:
+            cleanup(out)
+    finally:
+        cleanup(path)
+
+
 def test_units_and_comments_readable():
     """mf4-rs can read units and comments from asammdf files."""
     path = tmp("units")
@@ -609,6 +664,7 @@ if __name__ == "__main__":
         ("compressed file fails gracefully", test_compressed_file_fails_gracefully),
         ("data block splitting cross-read", test_data_block_splitting_cross_read),
         ("value-to-text conversion cross-read", test_value_to_text_conversion_cross_read),
+        ("linear conversion cross-read", test_linear_conversion_cross_read),
         ("units and comments readable", test_units_and_comments_readable),
         ("cut preserves asammdf VLSD strings", test_cut_asammdf_vlsd_string),
         ("performance: write", test_performance_write),
