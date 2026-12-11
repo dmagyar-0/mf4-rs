@@ -154,6 +154,7 @@ pub(crate) fn merge_group_infos(first: GroupInfo, members: impl IntoIterator<Ite
 /// name (or have none) and carry the same channel names: a position then
 /// selects exactly one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum GroupRef {
     /// Every group, in file order: the first match wins.
     #[default]
@@ -167,11 +168,6 @@ pub enum GroupRef {
 }
 
 impl GroupRef {
-    /// `true` for [`GroupRef::Any`].
-    pub fn is_any(&self) -> bool {
-        matches!(self, GroupRef::Any)
-    }
-
     /// How the group is named in a *channel not found* error: its name, or
     /// `#<position>`; `None` for [`GroupRef::Any`].
     pub(crate) fn label(&self) -> Option<String> {
@@ -198,6 +194,18 @@ impl From<String> for GroupRef {
 impl From<&String> for GroupRef {
     fn from(name: &String) -> Self {
         GroupRef::Name(name.clone())
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for GroupRef {
+    fn from(name: std::borrow::Cow<'_, str>) -> Self {
+        GroupRef::Name(name.into_owned())
+    }
+}
+
+impl From<Box<str>> for GroupRef {
+    fn from(name: Box<str>) -> Self {
+        GroupRef::Name(name.into())
     }
 }
 

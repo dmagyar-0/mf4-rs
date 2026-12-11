@@ -468,6 +468,36 @@ def test_golden_dump_matches():
             assert difference is None, f"{label} differs from tests/contract/golden.json at {difference}"
 
 
+def test_group_positions():
+    """`group` takes a name or a position in `groups`; anything else is refused."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "scenario.mf4")
+        build_scenario_file(path)
+        for reader in (mf4_rs.Mdf.from_file(path), mf4_rs.MdfIndex.from_file(path)):
+            # Position 3 is the second group named "Engine".
+            assert list(reader.values("Speed", group=3)) == [100.0, 101.0]
+            assert list(reader["Speed", 3].values) == [100.0, 101.0]
+            try:
+                import numpy as np
+                assert list(reader.values("Speed", group=np.int64(3))) == [100.0, 101.0]
+            except ImportError:
+                pass
+            for bad, error in ((True, TypeError), (1.0, TypeError), (-1, ValueError)):
+                for call in (lambda: reader.values("Speed", group=bad), lambda: reader["Speed", bad]):
+                    try:
+                        call()
+                    except error:
+                        pass
+                    else:
+                        raise AssertionError(f"group={bad!r} was accepted")
+            try:
+                reader.values("Speed", group=4)
+            except mf4_rs.ChannelNotFoundError as e:
+                assert "'#4'" in str(e), str(e)
+            else:
+                raise AssertionError("group=4 was accepted")
+
+
 def case_value(spec):
     (kind, value), = spec.items()
     if kind == "int":

@@ -3554,7 +3554,8 @@ impl MdfIndex {
     }
 
     /// Metadata of the first channel named `name`, or `None`. Pass `group` to
-    /// look only in the group(s) with that name.
+    /// look only in the group(s) with that name, or in the group at that
+    /// position in [`groups`](Self::groups) (see [`GroupRef`]).
     pub fn channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ChannelInfo>, MdfError> {
         Ok(self.indexed_channel(name, group).map(IndexedChannel::info))
     }
@@ -3581,7 +3582,7 @@ impl MdfIndex {
     }
 
     /// The raw [`IndexedChannel`] of the first channel named `name` (in the
-    /// group(s) named `group`, when given). Rust-only access to the record
+    /// group(s) named `group`, or the group at that position, when given). Rust-only access to the record
     /// layout behind [`channel`](Self::channel).
     pub fn indexed_channel(&self, name: &str, group: impl Into<GroupRef>) -> Option<&IndexedChannel> {
         let (g, c) = self.locate_opt(name, &group.into())?;
@@ -4797,8 +4798,8 @@ impl MdfIndex {
     /// channels of the group, the span **includes the bytes of the other
     /// channels** lying between this channel's samples.
     ///
-    /// Pass `group` to resolve the channel in the group(s) with that name.
-    /// Refused for VLSD channels (use `read` / `values`).
+    /// Pass `group` to resolve the channel in the group(s) with that name, or
+    /// in the group at that position. Refused for VLSD channels (use `read` / `values`).
     pub fn byte_ranges(&self, name: &str, group: impl Into<GroupRef>) -> Result<Vec<(u64, u64)>, MdfError> {
         let (g, c) = self.locate_checked(name, &group.into())?;
         self.get_channel_byte_ranges(g, c)

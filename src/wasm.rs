@@ -264,8 +264,10 @@ fn group_ref(group: &JsValue) -> Result<GroupRef, JsError> {
         if index >= 0.0 && index.fract() == 0.0 && index <= u32::MAX as f64 {
             return Ok(GroupRef::Index(index as usize));
         }
+        let shown = if index.is_finite() { index.to_string() } else { format!("{index:?}").replace("inf", "Infinity") };
         return Err(JsError::new(&format!(
-            "group must be a group name or a non-negative integer position, got {index}"
+            "group must be a group name or an integer position in groups() between 0 and {}, got {shown}",
+            u32::MAX
         )));
     }
     Err(JsError::new("group must be a group name or a non-negative integer position"))

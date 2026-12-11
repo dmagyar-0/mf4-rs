@@ -3,6 +3,7 @@
 //! position in `groups()` (`GroupRef::Index`). Every reader must reach every
 //! group's samples that way, and agree.
 
+use mf4_rs::index::SliceRangeReader;
 use mf4_rs::{
     to_column_oriented, ColumnOptions, DecodedValue, GroupRef, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions,
 };
@@ -83,6 +84,28 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
         assert_ne!(index.byte_ranges("Speed", g)?, index.byte_ranges("Speed", (g + 1) % 4)?);
     }
 
+    // A range-reader build, and `MdfReader` over the file, by position.
+    let bytes = std::fs::read(&path).unwrap();
+    let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
+    let mut reader = index.open_file(p)?;
+    for g in 0..4 {
+        let options = ReadOptions::new().group(g);
+        let mut bound = remote.open(SliceRangeReader::new(bytes.clone()));
+        assert_eq!(bound.values("Speed", &options)?, speed(g), "range-reader index, group {g}");
+        assert_eq!(bound.time_range("Speed", g)?, mdf.time_range("Speed", g)?);
+        assert_eq!(remote.conversion("Speed", g)?, None);
+        assert_eq!(reader.values("Speed", &options)?, speed(g), "MdfReader, group {g}");
+        let decoded: Vec<f64> = reader
+            .decoded_values("Speed", g)?
+            .into_iter()
+            .map(|v| match v {
+                Some(DecodedValue::Float(f)) => f,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(decoded, speed(g), "MdfReader decoded_values, group {g}");
+    }
+
     // A position past the last group finds nothing.
     assert_eq!(mdf.channel("Speed", 4)?, None);
     assert_eq!(index.channel("Speed", 4)?, None);
@@ -129,6 +152,13 @@ fn a_position_finds_the_shared_time_channel_of_a_column_group() -> Result<(), Md
         assert_eq!(parts(&index.read("Speed", &options)?), parts(&signal));
         assert_eq!(parts(&mdf.read("t", &options)?), parts(&index.read("t", &options)?));
         assert_eq!(mdf.read("t", &options)?.values_f64(), vec![0.0, 1.0, 2.0]);
+        // The remote master's time range and a batch through the shared axis.
+        assert_eq!(mdf.time_range("Speed", g)?, index.time_range("Speed", g)?);
+        assert_eq!(mdf.time_range("Speed", g)?.map(|r| (r.start, r.end)), Some((0.0, 2.0)));
+        let many: Vec<_> = index.read_many(&["t", "Speed"], &options)?.iter().map(parts).collect();
+        let want: Vec<_> = mdf.read_many(&["t", "Speed"], &options)?.iter().map(parts).collect();
+        assert_eq!(many, want);
+        assert_eq!(many[1].2, speed(found.len()));
         found.push(signal.values_f64());
     }
     assert_eq!(found, (0..4).map(speed).collect::<Vec<_>>());

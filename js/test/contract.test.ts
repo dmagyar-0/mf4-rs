@@ -476,6 +476,22 @@ test("golden dump matches the other languages", async () => {
   }
 });
 
+test("group takes a name or a position in groups()", async () => {
+  const bytes = buildScenarioFile();
+  for (const reader of [Mdf.fromBytes(bytes), MdfIndex.fromBytes(bytes)]) {
+    // Position 3 is the second group named "Engine".
+    assert.deepEqual(Array.from(await reader.values("Speed", { group: 3 })), [100, 101]);
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]) {
+      await assert.rejects(async () => reader.values("Speed", { group: bad }), /group must be/, `group=${bad}`);
+    }
+    await assert.rejects(
+      async () => reader.values("Speed", { group: 4 }),
+      (e: unknown) => e instanceof ChannelNotFoundError && e.group === "#4",
+    );
+    reader.dispose();
+  }
+});
+
 test("writeRecord accepts and refuses the same values as Python", () => {
   const spec = scenario.write_cases;
   const w = new MdfWriter();

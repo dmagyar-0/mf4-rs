@@ -84,7 +84,7 @@ export class Mdf {
 
   /**
    * Metadata of the first channel named `name`, or `undefined`. Pass `group`
-   * to look only in the group(s) with that name.
+   * to look only in the group(s) with that name, or (a number) in the group at that position in `groups()`.
    */
   channel(name: string, group?: string | number | null): ChannelInfo | undefined {
     return this.inner.channel(name, group) as ChannelInfo | undefined;

@@ -382,6 +382,7 @@
   ],
   "read_many": {
     "": [],
+    "Speed group=4": "error: channel not found",
     "Speed,Blob,Speed start_time=1 end_time=2": [
       {
         "name": "Speed",

@@ -485,6 +485,11 @@ impl<'py> FromPyObject<'py> for PyGroup {
             if let Ok(index) = ob.extract::<usize>() {
                 return Ok(PyGroup(GroupRef::Index(index)));
             }
+            if ob.extract::<i64>().is_ok_and(|i| i < 0) {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "a group position must not be negative",
+                ));
+            }
         }
         Err(pyo3::exceptions::PyTypeError::new_err(
             "group must be a group name (str) or a non-negative position in groups (int)",
@@ -509,8 +514,8 @@ fn group_ref(group: Option<PyGroup>) -> GroupRef {
 /// (``obj["Speed", "Engine"]`` or ``obj["Speed", 2]``) for disambiguating
 /// duplicate channel names.
 fn parse_lookup_key(key: &Bound<'_, PyAny>) -> PyResult<(String, Option<PyGroup>)> {
-    if let Ok((name, group)) = key.extract::<(String, PyGroup)>() {
-        Ok((name, Some(group)))
+    if let Ok((name, group)) = key.extract::<(String, Bound<'_, PyAny>)>() {
+        Ok((name, Some(group.extract::<PyGroup>()?)))
     } else if let Ok(name) = key.extract::<String>() {
         Ok((name, None))
     } else {
@@ -710,7 +715,7 @@ impl PyMDF {
     /// ``mdf["Speed"]`` — shorthand for :py:meth:`read`.
     ///
     /// Pass a ``(name, group)`` tuple to disambiguate a channel name shared by
-    /// several groups, e.g. ``mdf["Speed", "Engine"]``.
+    /// several groups, e.g. ``mdf["Speed", "Engine"]`` or, by position in ``groups``, ``mdf["Speed", 2]``.
     fn __getitem__(&self, py: Python, key: &Bound<'_, PyAny>) -> PyResult<PySignal> {
         let (name, group) = parse_lookup_key(key)?;
         self.read(py, &name, group, None, None, None, None, None)
@@ -1014,7 +1019,7 @@ impl PyMdfIndex {
     /// ``idx["Speed"]`` — shorthand for :py:meth:`read`.
     ///
     /// Pass a ``(name, group)`` tuple to disambiguate a channel name shared by
-    /// several groups, e.g. ``idx["Speed", "Engine"]``.
+    /// several groups, e.g. ``idx["Speed", "Engine"]`` or, by position in ``groups``, ``idx["Speed", 2]``.
     fn __getitem__(&self, py: Python, key: &Bound<'_, PyAny>) -> PyResult<PySignal> {
         let (name, group) = parse_lookup_key(key)?;
         self.read(py, &name, group, None, None, None, None, None)

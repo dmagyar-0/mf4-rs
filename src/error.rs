@@ -10,6 +10,8 @@ pub enum MdfError {
     #[error("{}", channel_not_found_message(.name, .group))]
     ChannelNotFound {
         name: String,
+        /// The group the lookup was restricted to: its name, or
+        /// `#<position>` for a [`GroupRef::Index`](crate::GroupRef::Index).
         group: Option<String>,
     },
 

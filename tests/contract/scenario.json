@@ -63,7 +63,8 @@
     { "names": ["Speed", "Nope"] },
     { "names": [] },
     { "names": ["Speed", "Time"], "group": 3 },
-    { "names": ["Speed", "Count"], "group": 3 }
+    { "names": ["Speed", "Count"], "group": 3 },
+    { "names": ["Speed"], "group": 4 }
   ],
   "channel_cases": [
     { "name": "Speed" },

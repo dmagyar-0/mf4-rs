@@ -419,7 +419,7 @@ class Mdf:
         ``mdf["Speed"]`` — shorthand for :py:meth:`read`.
         
         Pass a ``(name, group)`` tuple to disambiguate a channel name shared by
-        several groups, e.g. ``mdf["Speed", "Engine"]``.
+        several groups, e.g. ``mdf["Speed", "Engine"]`` or, by position in ``groups``, ``mdf["Speed", 2]``.
         """
         ...
 
@@ -651,7 +651,7 @@ class MdfIndex:
         ``idx["Speed"]`` — shorthand for :py:meth:`read`.
         
         Pass a ``(name, group)`` tuple to disambiguate a channel name shared by
-        several groups, e.g. ``idx["Speed", "Engine"]``.
+        several groups, e.g. ``idx["Speed", "Engine"]`` or, by position in ``groups``, ``idx["Speed", 2]``.
         """
         ...
 
