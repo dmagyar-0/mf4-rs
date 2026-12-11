@@ -1,3 +1,11 @@
+## v5.0.0 — 2026-12-11
+
+### BREAKING CHANGES
+- address a channel group by its position when group names repeat (#109)
+
+### Features
+- address a channel group by its position when group names repeat (#109)
+
 ## v4.6.0 — 2026-12-11
 
 ### Features
