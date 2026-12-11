@@ -1755,6 +1755,11 @@ impl MdfIndex {
 
         let (attachments, attachment_error) =
             crate::attachment::walk_lenient(reader, walk.header.first_attachment_addr, file_size);
+        // A failed read is not a property of the file: fail the build (a
+        // retry may succeed) instead of recording it in the index.
+        if let Some(MdfError::IOError(e)) = attachment_error {
+            return Err(MdfError::IOError(e));
+        }
         Ok(MdfIndex {
             file_size,
             start_time_ns,
