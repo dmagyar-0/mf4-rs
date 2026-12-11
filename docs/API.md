@@ -25,7 +25,7 @@ The only differences between languages are the ones the language forces:
 
 | | Rust | Python | TypeScript |
 |---|---|---|---|
-| Zero-argument accessors (`groups`, `channel_names`, `start_time_ns`, `file_size`, `source`) | method | property | method |
+| Zero-argument accessors (`groups`, `channel_names`, `start_time_ns`, `attachments`, `file_size`, `source`) | method | property | method |
 | Optional arguments | passed explicitly: `None`, `Some("group")`, or `&ReadOptions` | keyword arguments | a `ReadOptions` object |
 | "nothing" | `None` | `None` | `undefined` (`null` for `conversion`) |
 | Arrays | `Vec<f64>` | `numpy.ndarray` | `Float64Array` |
@@ -127,6 +127,19 @@ const lazySpeed = await index.read("Speed");               // range requests hap
 | `time_range(name, group?)` | `TimeRange` or nothing | First and last master (time) value of the channel's group; nothing for an empty group, an error for a non-empty group without a master. On `MdfIndex` this reads two records. |
 | `conversion(name, group?)` | `ConversionInfo` or nothing | The conversion `read` / `values` apply, fully resolved. |
 
+### Attachments
+
+Files embedded in (or referenced by) the MDF file — `##AT` blocks, e.g. a bus
+database or a configuration file.
+
+| Contract | Returns | |
+|---|---|---|
+| `attachments` | list of `AttachmentInfo` | Every attachment, in file order. Never reads attachment data. |
+| `attachment_data(index)` | bytes | The data of the attachment at that position in `attachments`: decompressed when stored compressed, and checked against its MD5 checksum when it has one (a mismatch is an error). Fails with an error (Rust: `MdfError::InvalidArgument`) for an index out of range and for an attachment that only references an external file. On `MdfIndex` this reads the attachment's bytes from the source. `Vec<u8>` in Rust, `bytes` in Python, `Uint8Array` in TypeScript (`async` on `MdfIndex`). |
+
+A channel that references attachments (`cn_at_reference`, as asammdf writes
+for a channel's database) is read like any other channel.
+
 `options` is a `ReadOptions`:
 
 | Field | |
@@ -204,7 +217,7 @@ without retries.
 
 ## Types
 
-All four are plain data with identical fields in every language.
+All of these are plain data with identical fields in every language.
 
 **`Signal`** — what `read` returns.
 
@@ -259,6 +272,13 @@ Rust (field `conversion_type`), a `dict` in Python, an object in TypeScript
 **`TimeRange`** — `start`, `end`. A struct in Rust, a `(start, end)` tuple in
 Python, an object in TypeScript.
 
+**`AttachmentInfo`** — `file_name`, `mime_type`, `comment` (each text or
+nothing; a `##MD` comment is its raw XML), `embedded` (the data is stored in
+the file; otherwise `file_name` names an external file), `compressed` (stored
+zlib-compressed), `original_size` (bytes of the original data),
+`embedded_size` (bytes stored in the file, 0 for an external attachment) and
+`md5` (lowercase hex MD5 of the original data, or nothing).
+
 ## Writing: `MdfWriter`
 
 Rust and Python write to a file: `MdfWriter::new(path)` / `MdfWriter(path)`,
@@ -280,6 +300,7 @@ and `finalize()` closes it. TypeScript runs in wasm without a filesystem:
 | | `set_time_channel(channel)` | Mark an existing channel as the master. |
 | | `add_linear_conversion(channel, offset, factor)` | `physical = offset + factor * raw`. |
 | | `add_value_to_text_conversion(channel, mapping, default_text)` | `mapping` is a list of `(raw integer, text)` pairs. |
+| | `add_attachment(file_name, data, mime_type?, comment?, compress?)` → index | Embed a file (with its MD5 checksum; zlib-compressed when `compress`, default `false`). Any time after `init_mdf_file` while no data block is open. Returns its index in `attachments`. Rust takes every argument explicitly (`mime_type` / `comment` as `Option<&str>`, `compress` as `bool`); TypeScript takes `{ mimeType, comment, compress }` as a third argument. |
 | 4 | `start_data_block(group)` | After all channels and conversions of the group. |
 | | `write_record(group, values)` | One value per channel, in the order the channels were added. |
 | | `write_columns(group, columns)` | Many records at once: one typed array per channel. The fast path. |
@@ -324,9 +345,9 @@ w.finalize()
 | Contract | Rust | Python | TypeScript | |
 |---|---|---|---|---|
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
-| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose time lies in `[start, end]` seconds. |
+| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose time lies in `[start, end]` seconds. Attachments are kept whole. |
 | `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). |
-| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined. |
+| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined. Both files' attachments are kept, an identical one once. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
 `to_column_oriented` options are `block_size`, `memory_budget`,

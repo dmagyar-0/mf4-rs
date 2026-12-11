@@ -36,6 +36,7 @@ fn create_test_channel(flags: u32, pos_invalidation_bit: u32) -> ChannelBlock {
         upper_limit: 0.0,
         lower_ext_limit: 0.0,
         upper_ext_limit: 0.0,
+        attachment_addrs: Vec::new(),
         name: None,
         conversion: None,
     }

@@ -21,7 +21,7 @@ use crate::parsing::decoder::DecodedValue;
 use crate::error::MdfError;
 use crate::block_layout::{BlockInfo, FileLayout, GapInfo, LinkInfo};
 use crate::signal::Signal;
-use crate::types::{ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
+use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
 
 // Base exception for every mf4_rs error.
 create_exception!(mf4_rs, MdfException, pyo3::exceptions::PyException);
@@ -136,6 +136,83 @@ impl From<ChannelInfo> for PyChannelInfo {
             is_master: c.is_master,
             is_vlsd: c.is_vlsd,
             has_conversion: c.has_conversion,
+        }
+    }
+}
+
+/// Metadata of one file attachment (``##AT`` block).
+///
+/// Returned by the ``attachments`` property of :class:`Mdf` and
+/// :class:`MdfIndex`; ``attachment_data(i)`` returns the data of the
+/// attachment at position ``i``.
+///
+/// Attributes
+/// ----------
+/// file_name : Optional[str]
+///     File name (path) of the attached file.
+/// mime_type : Optional[str]
+///     MIME content type, e.g. ``"text/plain"``.
+/// comment : Optional[str]
+///     Attachment comment (``##TX`` text, or the raw ``##MD`` XML).
+/// embedded : bool
+///     The data is stored in the MDF file; otherwise ``file_name`` names an
+///     external file and there is no data to read.
+/// compressed : bool
+///     The embedded data is zlib-compressed (``attachment_data`` decompresses it).
+/// original_size : int
+///     Size of the original data in bytes.
+/// embedded_size : int
+///     Number of bytes stored in the file (0 for an external attachment).
+/// md5 : Optional[str]
+///     MD5 checksum of the original data (lowercase hex), when the file has one.
+#[gen_stub_pyclass]
+#[pyclass(name = "AttachmentInfo")]
+#[derive(Clone)]
+pub struct PyAttachmentInfo {
+    #[pyo3(get)]
+    pub file_name: Option<String>,
+    #[pyo3(get)]
+    pub mime_type: Option<String>,
+    #[pyo3(get)]
+    pub comment: Option<String>,
+    #[pyo3(get)]
+    pub embedded: bool,
+    #[pyo3(get)]
+    pub compressed: bool,
+    #[pyo3(get)]
+    pub original_size: u64,
+    #[pyo3(get)]
+    pub embedded_size: u64,
+    #[pyo3(get)]
+    pub md5: Option<String>,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PyAttachmentInfo {
+    fn __repr__(&self) -> String {
+        format!(
+            "AttachmentInfo(file_name={}, mime_type={}, embedded={}, compressed={}, original_size={})",
+            repr_opt(&self.file_name),
+            repr_opt(&self.mime_type),
+            if self.embedded { "True" } else { "False" },
+            if self.compressed { "True" } else { "False" },
+            self.original_size
+        )
+    }
+}
+
+impl From<AttachmentInfo> for PyAttachmentInfo {
+    fn from(a: AttachmentInfo) -> Self {
+        PyAttachmentInfo {
+            file_name: a.file_name,
+            mime_type: a.mime_type,
+            comment: a.comment,
+            embedded: a.embedded,
+            compressed: a.compressed,
+            original_size: a.original_size,
+            embedded_size: a.embedded_size,
+            md5: a.md5,
         }
     }
 }
@@ -619,6 +696,27 @@ impl PyMDF {
         optional_conversion_to_py(py, self.mdf.conversion(name, group)?)
     }
 
+    /// Every file attachment (``##AT`` block), in file order. Reads no
+    /// attachment data.
+    #[getter]
+    fn attachments(&self) -> PyResult<Vec<PyAttachmentInfo>> {
+        Ok(self.mdf.attachments()?.into_iter().map(Into::into).collect())
+    }
+
+    /// The data of the attachment at position ``index`` of
+    /// :py:attr:`attachments` — decompressed when stored compressed, checked
+    /// against its MD5 checksum when it has one.
+    ///
+    /// Raises
+    /// ------
+    /// MdfException
+    ///     For an index out of range, an attachment that only references an
+    ///     external file, or corrupt data.
+    fn attachment_data<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let data = py.allow_threads(|| self.mdf.attachment_data(index))?;
+        Ok(pyo3::types::PyBytes::new_bound(py, &data))
+    }
+
     /// Build a :class:`FileLayout` describing every block in this file.
     fn file_layout(&self) -> PyResult<PyFileLayout> {
         Ok(PyFileLayout { inner: self.mdf.file_layout()? })
@@ -901,6 +999,27 @@ impl PyMdfIndex {
         optional_conversion_to_py(py, info)
     }
 
+    /// Every file attachment (``##AT`` block), in file order, as recorded
+    /// when the index was built.
+    #[getter]
+    fn attachments(&self) -> PyResult<Vec<PyAttachmentInfo>> {
+        Ok(self.index.attachments()?.into_iter().map(Into::into).collect())
+    }
+
+    /// The data of the attachment at position ``index`` of
+    /// :py:attr:`attachments`, read from the ``source`` — decompressed when
+    /// stored compressed, checked against its MD5 checksum when it has one.
+    ///
+    /// Raises
+    /// ------
+    /// MdfException
+    ///     For an index out of range, an attachment that only references an
+    ///     external file, a missing source, or corrupt data.
+    fn attachment_data<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let data = py.allow_threads(|| self.index.attachment_data(index))?;
+        Ok(pyo3::types::PyBytes::new_bound(py, &data))
+    }
+
     /// ``(offset, length)`` byte ranges of the file holding a channel's
     /// samples — for issuing range requests yourself.
     ///
@@ -1105,6 +1224,34 @@ impl PyMdfWriter {
     ) -> PyResult<()> {
         let pairs: Vec<(i64, &str)> = mapping.iter().map(|(v, t)| (*v, t.as_str())).collect();
         Ok(self.writer()?.add_value_to_text_conversion(channel_id, &pairs, default_text)?)
+    }
+
+    /// Embed a file as an attachment and return its index in the reader's
+    /// ``attachments`` list.
+    ///
+    /// Call after :py:meth:`init_mdf_file`, while no data block is open.
+    ///
+    /// Parameters
+    /// ----------
+    /// file_name : str
+    ///     Name (path) recorded for the attached file.
+    /// data : bytes
+    ///     The file's contents, stored with their MD5 checksum.
+    /// mime_type : Optional[str]
+    ///     MIME content type, e.g. ``"text/plain"``.
+    /// comment : Optional[str]
+    /// compress : Optional[bool]
+    ///     Store the data zlib-compressed (default ``False``).
+    fn add_attachment(
+        &mut self,
+        file_name: &str,
+        data: &Bound<'_, pyo3::types::PyBytes>,
+        mime_type: Option<&str>,
+        comment: Option<&str>,
+        compress: Option<bool>,
+    ) -> PyResult<usize> {
+        let data = data.as_bytes();
+        Ok(self.writer()?.add_attachment(file_name, data, mime_type, comment, compress.unwrap_or(false))?)
     }
 
     /// Open the data block of a channel group. Call after all of the group's
@@ -1765,6 +1912,7 @@ pub fn init_mf4_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySignal>()?;
     m.add_class::<PyGroupInfo>()?;
     m.add_class::<PyChannelInfo>()?;
+    m.add_class::<PyAttachmentInfo>()?;
     m.add_class::<PyFileLayout>()?;
     m.add_class::<PyBlockInfo>()?;
     m.add_class::<PyLinkInfo>()?;

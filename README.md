@@ -157,6 +157,11 @@ let window = mdf.read("Speed", &ReadOptions::new().group("Engine").time(Some(1.0
 
 mdf.time_range("Speed", None)?;          // first/last timestamp
 mdf.conversion("Speed", None)?;          // the conversion read/values apply
+
+for (i, att) in mdf.attachments()?.iter().enumerate() {   // ##AT blocks
+    let bytes = mdf.attachment_data(i)?;    // inflated + MD5-checked
+    println!("{:?} ({} bytes)", att.file_name, bytes.len());
+}
 ```
 
 ### Lazy and remote reads with `MdfIndex`

@@ -4,6 +4,46 @@
 import builtins
 import typing
 
+class AttachmentInfo:
+    r"""
+    Metadata of one file attachment (``##AT`` block).
+    
+    Returned by the ``attachments`` property of :class:`Mdf` and
+    :class:`MdfIndex`; ``attachment_data(i)`` returns the data of the
+    attachment at position ``i``.
+    
+    Attributes
+    ----------
+    file_name : Optional[str]
+        File name (path) of the attached file.
+    mime_type : Optional[str]
+        MIME content type, e.g. ``"text/plain"``.
+    comment : Optional[str]
+        Attachment comment (``##TX`` text, or the raw ``##MD`` XML).
+    embedded : bool
+        The data is stored in the MDF file; otherwise ``file_name`` names an
+        external file and there is no data to read.
+    compressed : bool
+        The embedded data is zlib-compressed (``attachment_data`` decompresses it).
+    original_size : int
+        Size of the original data in bytes.
+    embedded_size : int
+        Number of bytes stored in the file (0 for an external attachment).
+    md5 : Optional[str]
+        MD5 checksum of the original data (lowercase hex), when the file has one.
+    """
+    file_name: typing.Optional[builtins.str]
+    mime_type: typing.Optional[builtins.str]
+    comment: typing.Optional[builtins.str]
+    embedded: builtins.bool
+    compressed: builtins.bool
+    original_size: builtins.int
+    embedded_size: builtins.int
+    md5: typing.Optional[builtins.str]
+    def __repr__(self) -> builtins.str:
+        ...
+
+
 class BlockInfo:
     r"""
     A single MDF block discovered while walking the file's link graph.
@@ -268,6 +308,7 @@ class Mdf:
     groups: builtins.list[GroupInfo]
     channel_names: builtins.list[builtins.str]
     start_time_ns: typing.Optional[builtins.int]
+    attachments: builtins.list[AttachmentInfo]
     @staticmethod
     def from_file(path:builtins.str) -> Mdf:
         r"""
@@ -398,6 +439,20 @@ class Mdf:
         """
         ...
 
+    def attachment_data(self, index:builtins.int) -> bytes:
+        r"""
+        The data of the attachment at position ``index`` of
+        :py:attr:`attachments` — decompressed when stored compressed, checked
+        against its MD5 checksum when it has one.
+        
+        Raises
+        ------
+        MdfException
+            For an index out of range, an attachment that only references an
+            external file, or corrupt data.
+        """
+        ...
+
     def file_layout(self) -> FileLayout:
         r"""
         Build a :class:`FileLayout` describing every block in this file.
@@ -429,6 +484,7 @@ class MdfIndex:
     start_time_ns: typing.Optional[builtins.int]
     file_size: builtins.int
     source: typing.Optional[builtins.str]
+    attachments: builtins.list[AttachmentInfo]
     @staticmethod
     def from_file(path:builtins.str) -> MdfIndex:
         r"""
@@ -612,6 +668,20 @@ class MdfIndex:
         """
         ...
 
+    def attachment_data(self, index:builtins.int) -> bytes:
+        r"""
+        The data of the attachment at position ``index`` of
+        :py:attr:`attachments`, read from the ``source`` — decompressed when
+        stored compressed, checked against its MD5 checksum when it has one.
+        
+        Raises
+        ------
+        MdfException
+            For an index out of range, an attachment that only references an
+            external file, a missing source, or corrupt data.
+        """
+        ...
+
     def byte_ranges(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> builtins.list[tuple[builtins.int, builtins.int]]:
         r"""
         ``(offset, length)`` byte ranges of the file holding a channel's
@@ -757,6 +827,27 @@ class MdfWriter:
             ``(raw value, text)`` pairs.
         default_text : str
             Text for any raw value not in ``mapping``.
+        """
+        ...
+
+    def add_attachment(self, file_name:builtins.str, data:bytes, mime_type:typing.Optional[builtins.str] = None, comment:typing.Optional[builtins.str] = None, compress:typing.Optional[builtins.bool] = None) -> builtins.int:
+        r"""
+        Embed a file as an attachment and return its index in the reader's
+        ``attachments`` list.
+        
+        Call after :py:meth:`init_mdf_file`, while no data block is open.
+        
+        Parameters
+        ----------
+        file_name : str
+            Name (path) recorded for the attached file.
+        data : bytes
+            The file's contents, stored with their MD5 checksum.
+        mime_type : Optional[str]
+            MIME content type, e.g. ``"text/plain"``.
+        comment : Optional[str]
+        compress : Optional[bool]
+            Store the data zlib-compressed (default ``False``).
         """
         ...
 

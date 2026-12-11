@@ -82,6 +82,8 @@ function buildFile(): Uint8Array {
   const w = new MdfWriter();
   w.initMdfFile();
   w.setStartTime(1_700_000_000_000_000_000n);
+  w.addAttachment("a.txt", new TextEncoder().encode("first"), { mimeType: "text/plain" });
+  w.addAttachment("b.bin", new Uint8Array(300).fill(7), { comment: "zipped", compress: true });
   for (const [group, base] of [["Engine", 0], ["Body", 100]] as const) {
     const g = w.addChannelGroup(group);
     w.setChannelGroupComment(g, "a comment");
@@ -139,6 +141,9 @@ test("type fields match the contract and every reader gives the same answers", a
   assert.deepEqual(sorted(Object.keys(groups[0]!.channels[0]!)), fields("ChannelInfo"));
   assert.deepEqual(sorted(Object.keys(mdf.read("Speed"))), fields("Signal"));
   assert.deepEqual(sorted(Object.keys(mdf.timeRange("Speed")!)), fields("TimeRange"));
+  for (const key of Object.keys(mdf.attachments()[0]!)) {
+    assert.ok(fields("AttachmentInfo").includes(key), `AttachmentInfo.${key}`);
+  }
   for (const key of Object.keys(mdf.conversion("Gear")!)) {
     assert.ok(fields("ConversionInfo").includes(key), `ConversionInfo.${key}`);
   }
@@ -159,6 +164,11 @@ test("type fields match the contract and every reader gives the same answers", a
     assert.equal(reader.startTimeNs(), 1_700_000_000_000_000_000n);
     assert.equal(mdf.startTimeNs(), 1_700_000_000_000_000_000n);
     assert.equal(reader.fileSize(), bytes.length);
+    assert.deepEqual(reader.attachments(), mdf.attachments(), `${label}: attachments`);
+    for (const i of [0, 1]) {
+      assert.deepEqual(await reader.attachmentData(i), mdf.attachmentData(i), `${label}: attachmentData(${i})`);
+    }
+    await assert.rejects(reader.attachmentData(2));
     for (const name of ["Time", "Speed", "Gear", "Label", "Raw"]) {
       for (const group of [undefined, "Body"]) {
         assert.deepEqual(reader.channel(name, group), mdf.channel(name, group), `${label}: channel ${name}`);
@@ -196,6 +206,10 @@ test("type fields match the contract and every reader gives the same answers", a
   assert.throws(() => mdf.timeRange("Nope"), ChannelNotFoundError);
   assert.throws(() => mdf.conversion("Nope"), ChannelNotFoundError);
   assert.throws(() => mdf.read("Speed", { startTime: 0, startRecord: 0 }));
+  assert.throws(() => mdf.attachmentData(2));
+  assert.equal(new TextDecoder().decode(mdf.attachmentData(0)), "first");
+  assert.deepEqual(mdf.attachmentData(1), new Uint8Array(300).fill(7));
+  assert.equal(mdf.attachments()[1]!.compressed, true);
 
   const window = mdf.read("Speed", { startTime: 2, endTime: 3 });
   assert.deepEqual(Array.from(window.timestamps), [2, 2.5, 3]);
@@ -270,6 +284,7 @@ const scenario = JSON.parse(readFileSync(join(contractDir, "scenario.json"), "ut
   read_cases: Case[];
   read_many_cases: ManyCase[];
   channel_cases: Case[];
+  attachment_cases: number[];
   write_cases: {
     channels: Record<string, string>;
     cases: { channel: string; value: Record<string, Json>; ok: boolean }[];
@@ -281,6 +296,10 @@ function buildScenarioFile(): Uint8Array {
   const w = new MdfWriter();
   w.initMdfFile();
   w.setStartTime(1_700_000_000_123_456_789n);
+  w.addAttachment("notes.txt", new TextEncoder().encode("mf4-rs attachment"), {
+    mimeType: "text/plain",
+    comment: "plain text",
+  });
 
   let g = w.addChannelGroup("Engine");
   w.setChannelGroupComment(g, "engine data");
@@ -312,6 +331,8 @@ function buildScenarioFile(): Uint8Array {
   w.addFloatChannel(g, "Value");
   w.startDataBlock(g);
   w.finishDataBlock(g);
+
+  w.addAttachment("data.bin", Uint8Array.from({ length: 200 }, (_, i) => i % 10), { compress: true });
 
   const bytes = w.finalize();
   w.dispose();
@@ -387,6 +408,8 @@ type AnyReader = {
   values(name: string, options?: ReadOptions): Float64Array | Promise<Float64Array>;
   timeRange(name: string, group?: string | null): unknown;
   conversion(name: string, group?: string | null): unknown;
+  attachments(): unknown;
+  attachmentData(index: number): Uint8Array | Promise<Uint8Array>;
 };
 
 async function dump(reader: AnyReader): Promise<Json> {
@@ -415,8 +438,16 @@ async function dump(reader: AnyReader): Promise<Json> {
       conversion: await guarded(() => reader.conversion(c.name, c.group)),
     };
   }
+  const attachmentData: Record<string, unknown> = {};
+  for (const index of scenario.attachment_cases) {
+    attachmentData[String(index)] = await guarded(async () =>
+      Array.from(await reader.attachmentData(index), (b) => b.toString(16).padStart(2, "0")).join(""),
+    );
+  }
   return canonical({
     startTimeNs: reader.startTimeNs()?.toString(),
+    attachments: reader.attachments(),
+    attachmentData,
     channelNames: reader.channelNames(),
     groups: reader.groups(),
     reads,

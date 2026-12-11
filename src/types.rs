@@ -35,6 +35,32 @@ pub struct ChannelInfo {
     pub has_conversion: bool,
 }
 
+/// Metadata of one file attachment (`##AT` block, MDF 4.1 §6.11).
+///
+/// Attachments are listed in file order; `attachment_data(index)` returns the
+/// bytes of the attachment at that position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentInfo {
+    /// File name (path) of the attached file.
+    pub file_name: Option<String>,
+    /// MIME content type, e.g. `"text/plain"`.
+    pub mime_type: Option<String>,
+    /// Attachment comment (`##TX` text, or the raw `##MD` XML).
+    pub comment: Option<String>,
+    /// The data is stored inside the MDF file (otherwise `file_name` refers to
+    /// an external file and there is no data to read).
+    pub embedded: bool,
+    /// The embedded data is zlib-compressed (decompressed by `attachment_data`).
+    pub compressed: bool,
+    /// Size of the original (uncompressed) data in bytes.
+    pub original_size: u64,
+    /// Number of bytes stored in the file (0 for an external attachment).
+    pub embedded_size: u64,
+    /// MD5 checksum of the original data (lowercase hex), when the file has one.
+    pub md5: Option<String>,
+}
+
 /// Metadata of one channel group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

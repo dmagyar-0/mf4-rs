@@ -53,6 +53,8 @@ export type {
   ReadWindow,
   TimeRange,
   ByteRange,
+  AttachmentInfo,
+  AttachmentOptions,
 } from "./types";
 
 export { loadWasmModule } from "./wasm-module-node";

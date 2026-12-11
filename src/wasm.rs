@@ -398,6 +398,18 @@ impl WasmMdf {
             None => Ok(JsValue::NULL),
         }
     }
+
+    /// Every file attachment (`AttachmentInfo[]`), in file order.
+    #[wasm_bindgen(js_name = attachments)]
+    pub fn attachments(&self) -> Result<JsValue, JsError> {
+        to_js(&self.mdf.attachments().map_err(err_to_js)?)
+    }
+
+    /// The data of attachment `index` (decompressed, MD5-checked).
+    #[wasm_bindgen(js_name = attachmentData)]
+    pub fn attachment_data(&self, index: usize) -> Result<Vec<u8>, JsError> {
+        self.mdf.attachment_data(index).map_err(err_to_js)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +882,36 @@ impl WasmMdfIndex {
         self.index.channel_names().unwrap_or_default()
     }
 
+    /// Every file attachment (`AttachmentInfo[]`), in file order.
+    #[wasm_bindgen(js_name = attachments)]
+    pub fn attachments(&self) -> Result<JsValue, JsError> {
+        to_js(&self.index.attachments().map_err(err_to_js)?)
+    }
+
+    /// `[offset, length]` of attachment `index`'s stored data — fetch it and
+    /// pass it to `attachmentFromBytes`. Errors for an index out of range or
+    /// an external (not embedded) attachment.
+    #[wasm_bindgen(js_name = attachmentRange)]
+    pub fn attachment_range(&self, index: usize) -> Result<Vec<f64>, JsError> {
+        let entry = crate::attachment::embedded(&self.index.attachments, index).map_err(err_to_js)?;
+        let (offset, length) = (entry.data_offset, entry.info.embedded_size);
+        if offset.checked_add(length).is_none_or(|end| end > self.index.file_size) {
+            return Err(JsError::new(&format!("attachment {index} lies outside the indexed file")));
+        }
+        if offset + length > MAX_SAFE_INTEGER {
+            return Err(JsError::new("attachment offset exceeds Number.MAX_SAFE_INTEGER (2^53-1)"));
+        }
+        Ok(vec![offset as f64, length as f64])
+    }
+
+    /// The original data of attachment `index` from its stored bytes (the
+    /// `attachmentRange` span): decompressed and MD5-checked.
+    #[wasm_bindgen(js_name = attachmentFromBytes)]
+    pub fn attachment_from_bytes(&self, index: usize, bytes: Vec<u8>) -> Result<Vec<u8>, JsError> {
+        let entry = crate::attachment::embedded(&self.index.attachments, index).map_err(err_to_js)?;
+        crate::attachment::decode(&entry.info, bytes).map_err(err_to_js)
+    }
+
     /// Total size of the source MDF file (bytes) when the index was built.
     #[wasm_bindgen(js_name = fileSize)]
     pub fn file_size(&self) -> Result<f64, JsError> {
@@ -1255,6 +1297,21 @@ impl WasmMdfWriter {
         }
         self.writer_mut()?
             .add_value_to_text_conversion(channel_id, &ints, default_text)
+            .map_err(err_to_js)
+    }
+
+    /// Embed a file as an attachment; returns its index in `attachments()`.
+    #[wasm_bindgen(js_name = addAttachment)]
+    pub fn add_attachment(
+        &mut self,
+        file_name: &str,
+        data: &[u8],
+        mime_type: Option<String>,
+        comment: Option<String>,
+        compress: bool,
+    ) -> Result<usize, JsError> {
+        self.writer_mut()?
+            .add_attachment(file_name, data, mime_type.as_deref(), comment.as_deref(), compress)
             .map_err(err_to_js)
     }
 

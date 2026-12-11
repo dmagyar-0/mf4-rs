@@ -121,5 +121,34 @@ export interface TimeRange {
   end: number;
 }
 
+/** Metadata of one file attachment (`##AT` block). */
+export interface AttachmentInfo {
+  /** File name (path) of the attached file. */
+  fileName?: string;
+  /** MIME content type, e.g. `"text/plain"`. */
+  mimeType?: string;
+  /** Attachment comment (`##TX` text, or the raw `##MD` XML). */
+  comment?: string;
+  /** The data is stored in the file; otherwise `fileName` names an external file. */
+  embedded: boolean;
+  /** The embedded data is zlib-compressed (`attachmentData` decompresses it). */
+  compressed: boolean;
+  /** Size of the original data in bytes. */
+  originalSize: number;
+  /** Number of bytes stored in the file (0 for an external attachment). */
+  embeddedSize: number;
+  /** MD5 checksum of the original data (lowercase hex), when the file has one. */
+  md5?: string;
+}
+
+/** Options of `MdfWriter.addAttachment`. */
+export interface AttachmentOptions {
+  /** MIME content type, e.g. `"text/plain"`. */
+  mimeType?: string;
+  comment?: string;
+  /** Store the data zlib-compressed (default `false`). */
+  compress?: boolean;
+}
+
 /** A `[offset, length]` byte span into the source MDF file. */
 export type ByteRange = [number, number];

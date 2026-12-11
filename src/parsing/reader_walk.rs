@@ -128,6 +128,8 @@ const HD_BLOCK_LEN: u64 = 104;
 const DG_BLOCK_LEN: u64 = 64;
 const CG_BLOCK_LEN: u64 = 104;
 const CN_BLOCK_LEN: u64 = 160;
+/// Most links a `##CN` can have: eight fixed, 65535 attachments, three default-X.
+const MAX_CN_LINKS: u64 = 8 + 65_535 + 3;
 
 /// `file_size` bounds the `##CA` reads of array channels (see
 /// [`read_array_elements`]).
@@ -228,6 +230,25 @@ where
                         }
                         return Err(e);
                     }
+                };
+                // A ##CN with attachment (or default-X) links is longer than
+                // 160 bytes and its data section moves back: fetch all of it.
+                let cn_header = ChannelBlock::parse_header(&cn_bytes)?;
+                let cn_bytes = if cn_header.links_nr > 8 {
+                    let len = cn_header.links_nr.min(MAX_CN_LINKS) * 8 + 24 + 72;
+                    if ch_addr.checked_add(len).is_none_or(|end| end > file_size) {
+                        return Err(MdfError::BlockSerializationError(format!(
+                            "##CN block at {ch_addr:#x} reaches past the end of the file"
+                        )));
+                    }
+                    match reader.read_range(ch_addr, len) {
+                        Ok(b) => b,
+                        // A probing miss, handled like the first ##CN read.
+                        Err(_) if reader.is_probing() => break,
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    cn_bytes
                 };
                 let cn = ChannelBlock::from_bytes(&cn_bytes)?;
                 let next_ch_addr = cn.next_ch_addr;

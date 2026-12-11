@@ -7,6 +7,12 @@ use crate::blocks::text_block::TextBlock;
 use crate::blocks::conversion::ConversionBlock;
 use crate::parsing::decoder::DecodedValue;
 
+/// Length of a `##CN` data section (format and range fields).
+const CN_DATA_LEN: usize = 72;
+
+/// `cn_flags` bit 12: three `cn_default_x` links follow the attachment links.
+pub const CN_FLAG_DEFAULT_X: u32 = 1 << 12;
+
 #[derive(Debug, Clone)]
 pub struct ChannelBlock {
     pub header: BlockHeader, // Common header
@@ -36,6 +42,10 @@ pub struct ChannelBlock {
     pub upper_limit: f64,      // 8 bytes
     pub lower_ext_limit: f64,  // 8 bytes
     pub upper_ext_limit: f64,  // 8 bytes
+    /// `cn_at_reference`: links to the `##AT` blocks this channel refers to
+    /// (e.g. a bus database). Written as extra links after the fixed eight;
+    /// `to_bytes` writes `attachment_nr` as their count.
+    pub attachment_addrs: Vec<u64>,
 
     pub name: Option<String>,
     pub conversion: Option<ConversionBlock>,
@@ -49,7 +59,18 @@ impl BlockParse<'_> for ChannelBlock {
 
         let header = Self::parse_header(bytes)?;
 
-        let expected_bytes = 160;
+        // Eight fixed links, then `cn_attachment_count` attachment links and,
+        // with flag bit 12, three default-X links: the data section starts
+        // after all of them.
+        if header.links_nr < 8 {
+            return Err(MdfError::BlockSerializationError(format!(
+                "##CN block declares {} links; at least 8 are required",
+                header.links_nr
+            )));
+        }
+        let links = usize::try_from(header.links_nr).unwrap_or(usize::MAX);
+        let d = links.saturating_mul(8).saturating_add(24);
+        let expected_bytes = d.saturating_add(CN_DATA_LEN);
         if bytes.len() < expected_bytes {
             return Err(MdfError::TooShortBuffer {
                 actual:   bytes.len(),
@@ -58,34 +79,38 @@ impl BlockParse<'_> for ChannelBlock {
                 line:     line!(),
             });
         }
+        let link = |i: usize| LittleEndian::read_u64(&bytes[24 + i * 8..32 + i * 8]);
+        let attachment_nr = LittleEndian::read_u16(&bytes[d + 22..d + 24]);
+        let attachment_addrs = (8..links.min(8 + attachment_nr as usize)).map(link).collect();
 
         Ok(Self {
             header,
-            next_ch_addr: LittleEndian::read_u64(&bytes[24..32]),
-            component_addr: LittleEndian::read_u64(&bytes[32..40]),
-            name_addr: LittleEndian::read_u64(&bytes[40..48]),
-            source_addr: LittleEndian::read_u64(&bytes[48..56]),
-            conversion_addr: LittleEndian::read_u64(&bytes[56..64]),
-            data: LittleEndian::read_u64(&bytes[64..72]),
-            unit_addr: LittleEndian::read_u64(&bytes[72..80]),
-            comment_addr: LittleEndian::read_u64(&bytes[80..88]),
-            channel_type: bytes[88],
-            sync_type: bytes[89],
-            data_type: DataType::from_u8(bytes[90]),
-            bit_offset: bytes[91],
-            byte_offset: LittleEndian::read_u32(&bytes[92..96]),
-            bit_count: LittleEndian::read_u32(&bytes[96..100]),
-            flags: LittleEndian::read_u32(&bytes[100..104]),
-            pos_invalidation_bit: LittleEndian::read_u32(&bytes[104..108]),
-            precision: bytes[108],
-            reserved1: bytes[109],
-            attachment_nr: LittleEndian::read_u16(&bytes[110..112]),
-            min_raw_value: LittleEndian::read_f64(&bytes[112..120]),
-            max_raw_value: LittleEndian::read_f64(&bytes[120..128]),
-            lower_limit: LittleEndian::read_f64(&bytes[128..136]),
-            upper_limit: LittleEndian::read_f64(&bytes[136..144]),
-            lower_ext_limit: LittleEndian::read_f64(&bytes[144..152]),
-            upper_ext_limit: LittleEndian::read_f64(&bytes[152..160]),
+            next_ch_addr: link(0),
+            component_addr: link(1),
+            name_addr: link(2),
+            source_addr: link(3),
+            conversion_addr: link(4),
+            data: link(5),
+            unit_addr: link(6),
+            comment_addr: link(7),
+            channel_type: bytes[d],
+            sync_type: bytes[d + 1],
+            data_type: DataType::from_u8(bytes[d + 2]),
+            bit_offset: bytes[d + 3],
+            byte_offset: LittleEndian::read_u32(&bytes[d + 4..d + 8]),
+            bit_count: LittleEndian::read_u32(&bytes[d + 8..d + 12]),
+            flags: LittleEndian::read_u32(&bytes[d + 12..d + 16]),
+            pos_invalidation_bit: LittleEndian::read_u32(&bytes[d + 16..d + 20]),
+            precision: bytes[d + 20],
+            reserved1: bytes[d + 21],
+            attachment_nr,
+            min_raw_value: LittleEndian::read_f64(&bytes[d + 24..d + 32]),
+            max_raw_value: LittleEndian::read_f64(&bytes[d + 32..d + 40]),
+            lower_limit: LittleEndian::read_f64(&bytes[d + 40..d + 48]),
+            upper_limit: LittleEndian::read_f64(&bytes[d + 48..d + 56]),
+            lower_ext_limit: LittleEndian::read_f64(&bytes[d + 56..d + 64]),
+            upper_ext_limit: LittleEndian::read_f64(&bytes[d + 64..d + 72]),
+            attachment_addrs,
             name: None,
             conversion: None,
         })
@@ -142,17 +167,18 @@ impl ChannelBlock {
             ));
         }
         
-        if self.header.block_len != 160 {
-            return Err(MdfError::BlockSerializationError(
-                format!("ChannelBlock must have block_len=160, found {}", self.header.block_len)
-            ));
-        }
-        
+        let attachment_nr = u16::try_from(self.attachment_addrs.len()).map_err(|_| {
+            MdfError::BlockSerializationError("a channel can reference at most 65535 attachments".to_string())
+        })?;
+        let links_nr = 8 + self.attachment_addrs.len() as u64;
+        let block_len = 24 + links_nr * 8 + CN_DATA_LEN as u64;
+        let header = BlockHeader { block_len, links_nr, ..self.header.clone() };
+
         // Create a buffer with exact capacity for efficiency
-        let mut buffer = Vec::with_capacity(160);
-        
+        let mut buffer = Vec::with_capacity(block_len as usize);
+
         // 1. Write the block header (24 bytes)
-        buffer.extend_from_slice(&self.header.to_bytes()?);
+        buffer.extend_from_slice(&header.to_bytes()?);
         
         // 2. Write the link addresses (64 bytes total, 8 links at 8 bytes each)
         buffer.extend_from_slice(&self.next_ch_addr.to_le_bytes());     // Next channel block
@@ -163,6 +189,9 @@ impl ChannelBlock {
         buffer.extend_from_slice(&self.data.to_le_bytes());            // Signal data
         buffer.extend_from_slice(&self.unit_addr.to_le_bytes());        // Unit text block
         buffer.extend_from_slice(&self.comment_addr.to_le_bytes());     // Comment text block
+        for addr in &self.attachment_addrs {
+            buffer.extend_from_slice(&addr.to_le_bytes());              // cn_at_reference
+        }
         
         // 3. Write the format section (24 bytes)
         buffer.push(self.channel_type);                               // Channel type (1 byte)
@@ -172,11 +201,12 @@ impl ChannelBlock {
         buffer.push(self.bit_offset);                                // Bit offset (1 byte)
         buffer.extend_from_slice(&self.byte_offset.to_le_bytes());     // Byte offset (4 bytes)
         buffer.extend_from_slice(&self.bit_count.to_le_bytes());       // Bit count (4 bytes)
-        buffer.extend_from_slice(&self.flags.to_le_bytes());           // Flags (4 bytes)
+        // The cn_default_x links are not written, so neither is their flag.
+        buffer.extend_from_slice(&(self.flags & !CN_FLAG_DEFAULT_X).to_le_bytes()); // Flags (4 bytes)
         buffer.extend_from_slice(&self.pos_invalidation_bit.to_le_bytes()); // Invalidation bit pos (4 bytes)
         buffer.push(self.precision);                                 // Precision (1 byte)
         buffer.push(self.reserved1);                                 // Reserved (1 byte)
-        buffer.extend_from_slice(&self.attachment_nr.to_le_bytes());   // Attachment number (2 bytes)
+        buffer.extend_from_slice(&attachment_nr.to_le_bytes());        // Attachment count (2 bytes)
         
         // 4. Write the range section (48 bytes, 6 doubles at 8 bytes each)
         buffer.extend_from_slice(&self.min_raw_value.to_le_bytes());    // Minimum raw value (f64)
@@ -186,15 +216,7 @@ impl ChannelBlock {
         buffer.extend_from_slice(&self.lower_ext_limit.to_le_bytes());  // Lower extended limit (f64)
         buffer.extend_from_slice(&self.upper_ext_limit.to_le_bytes());  // Upper extended limit (f64)
         
-        // Verify the buffer is exactly 160 bytes
-        if buffer.len() != 160 {
-            return Err(MdfError::BlockSerializationError(
-                format!("ChannelBlock must be exactly 160 bytes, got {}", buffer.len())
-            ));
-        }
-        
-        // Ensure 8-byte alignment (should always be true since 160 is divisible by 8)
-        debug_assert_eq!(buffer.len() % 8, 0, "ChannelBlock size is not 8-byte aligned");
+        debug_assert_eq!(buffer.len() as u64, block_len);
         
         Ok(buffer)
     }
@@ -312,6 +334,7 @@ impl Default for ChannelBlock {
             upper_limit: 0.0,
             lower_ext_limit: 0.0,
             upper_ext_limit: 0.0,
+            attachment_addrs: Vec::new(),
             name: None,
             conversion: None,
         }
