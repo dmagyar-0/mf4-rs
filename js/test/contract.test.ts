@@ -481,9 +481,10 @@ test("group takes a name or a position in groups()", async () => {
   for (const reader of [Mdf.fromBytes(bytes), MdfIndex.fromBytes(bytes)]) {
     // Position 3 is the second group named "Engine".
     assert.deepEqual(Array.from(await reader.values("Speed", { group: 3 })), [100, 101]);
-    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]) {
-      await assert.rejects(async () => reader.values("Speed", { group: bad }), /group must be/, `group=${bad}`);
+    for (const bad of [-1, 1.5, Number.NaN, 2 ** 32]) {
+      await assert.rejects(async () => reader.values("Speed", { group: bad }), /between 0 and 4294967295, got/, `group=${bad}`);
     }
+    await assert.rejects(async () => reader.values("Speed", { group: Number.POSITIVE_INFINITY }), /got Infinity/);
     await assert.rejects(
       async () => reader.values("Speed", { group: 4 }),
       (e: unknown) => e instanceof ChannelNotFoundError && e.group === "#4",

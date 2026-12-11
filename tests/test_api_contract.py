@@ -482,7 +482,7 @@ def test_group_positions():
                 assert list(reader.values("Speed", group=np.int64(3))) == [100.0, 101.0]
             except ImportError:
                 pass
-            for bad, error in ((True, TypeError), (1.0, TypeError), (-1, ValueError)):
+            for bad, error in ((True, TypeError), (1.0, TypeError), (-1, ValueError), (-2**70, ValueError), (2**70, ValueError)):
                 for call in (lambda: reader.values("Speed", group=bad), lambda: reader["Speed", bad]):
                     try:
                         call()

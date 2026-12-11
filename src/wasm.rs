@@ -270,7 +270,10 @@ fn group_ref(group: &JsValue) -> Result<GroupRef, JsError> {
             u32::MAX
         )));
     }
-    Err(JsError::new("group must be a group name or a non-negative integer position"))
+    Err(JsError::new(&format!(
+        "group must be a group name or an integer position in groups() between 0 and {}",
+        u32::MAX
+    )))
 }
 
 /// Build [`ReadOptions`] from a JS `group` and a JS `ReadWindow` object.

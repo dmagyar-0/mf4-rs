@@ -123,6 +123,8 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
     assert_eq!(GroupRef::from(Some("CAN")), GroupRef::Name("CAN".into()));
     assert_eq!(GroupRef::from(&"CAN".to_string()), GroupRef::Name("CAN".into()));
     assert_eq!(GroupRef::from(2usize), GroupRef::Index(2));
+    assert_eq!(GroupRef::from(std::borrow::Cow::Borrowed("CAN")), GroupRef::Name("CAN".into()));
+    assert_eq!(GroupRef::from(Box::<str>::from("CAN")), GroupRef::Name("CAN".into()));
     Ok(())
 }
 

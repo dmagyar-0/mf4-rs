@@ -485,10 +485,14 @@ impl<'py> FromPyObject<'py> for PyGroup {
             if let Ok(index) = ob.extract::<usize>() {
                 return Ok(PyGroup(GroupRef::Index(index)));
             }
-            if ob.extract::<i64>().is_ok_and(|i| i < 0) {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "a group position must not be negative",
-                ));
+            // An integer (or numpy integer) that does not fit a position.
+            if let Ok(int) = ob.call_method0("__index__") {
+                let message = if int.lt(0)? {
+                    "a group position must not be negative"
+                } else {
+                    "a group position is out of range"
+                };
+                return Err(pyo3::exceptions::PyValueError::new_err(message));
             }
         }
         Err(pyo3::exceptions::PyTypeError::new_err(
