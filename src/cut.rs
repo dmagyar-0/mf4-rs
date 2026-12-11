@@ -133,6 +133,83 @@ pub(crate) fn clone_block_to_writer(
     Ok(dst)
 }
 
+/// What makes two attachments the same (for de-duplicating merged files):
+/// their texts, flags, sizes, checksum and the MD5 of the stored payload.
+pub(crate) type AttachmentKey = (Option<String>, Option<String>, Option<String>, u16, u64, [u8; 16], [u8; 16]);
+
+/// Copy the `##AT` chain starting at `first` from `mmap` into `writer` —
+/// file name, MIME type and comment blocks cloned, the payload copied
+/// verbatim (never recompressed). Returns a map from each source `##AT`
+/// address to its address in the output, for remapping the channels'
+/// attachment links, and the attachments written (for [`reuse`] by a later
+/// call).
+///
+/// `reuse` lists attachments already in the output: an identical attachment
+/// is mapped to one of them instead of being written again, and each is used
+/// at most once — merging two files cut from one recording keeps one copy of
+/// each attachment, while a file's own duplicates are all kept. A broken
+/// block ends the chain (what was read before it is copied), so a corrupt
+/// attachment never stops the signals from being copied. Call while no data
+/// block is open.
+pub(crate) fn copy_attachments_to_writer(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    first: u64,
+    cache: &mut HashMap<u64, u64>,
+    reuse: &mut Vec<(AttachmentKey, u64)>,
+) -> Result<(HashMap<u64, u64>, Vec<(AttachmentKey, u64)>), MdfError> {
+    use crate::blocks::attachment_block::AttachmentBlock;
+    use crate::blocks::common::read_string_block;
+    use md5::{Digest, Md5};
+
+    struct Source<'m> {
+        block: AttachmentBlock,
+        payload: &'m [u8],
+        key: AttachmentKey,
+    }
+    let read = |addr: u64| -> Option<Source<'_>> {
+        let bytes = mmap.get(usize::try_from(addr).ok()?..)?;
+        let block = AttachmentBlock::from_bytes(bytes).ok()?;
+        let payload_start = usize::try_from(block.payload_offset()).ok()?;
+        let len = usize::try_from(block.embedded_size).ok()?;
+        let payload = bytes.get(payload_start..payload_start.checked_add(len)?)?;
+        let key: AttachmentKey = (
+            read_string_block(mmap, block.file_name_addr).ok()?,
+            read_string_block(mmap, block.mime_type_addr).ok()?,
+            read_string_block(mmap, block.comment_addr).ok()?,
+            block.flags,
+            block.original_size,
+            block.md5,
+            Md5::digest(payload).into(),
+        );
+        Some(Source { block, payload, key })
+    };
+
+    let mut map = HashMap::new();
+    let mut written = Vec::new();
+    let mut addr = first;
+    while addr != 0 && !map.contains_key(&addr) {
+        let Some(Source { block, payload, key }) = read(addr) else { break };
+        let out = match reuse.iter().position(|(k, _)| *k == key) {
+            Some(i) => reuse.swap_remove(i).1,
+            None => {
+                let copy = AttachmentBlock {
+                    file_name_addr: clone_block_to_writer(writer, mmap, block.file_name_addr, cache)?,
+                    mime_type_addr: clone_block_to_writer(writer, mmap, block.mime_type_addr, cache)?,
+                    comment_addr: clone_block_to_writer(writer, mmap, block.comment_addr, cache)?,
+                    ..block.clone()
+                };
+                let (_, out) = writer.write_attachment_block(&copy, payload)?;
+                written.push((key, out));
+                out
+            }
+        };
+        map.insert(addr, out);
+        addr = block.next_at_addr;
+    }
+    Ok((map, written))
+}
+
 /// Cut a segment of an MDF file using **absolute** UNIX-epoch timestamps.
 ///
 /// Unlike [`cut_mdf_by_time`], which interprets its bounds as seconds
@@ -230,6 +307,16 @@ pub fn cut_mdf_by_time(
     // emitted once.
     let mut block_cache: HashMap<u64, u64> = HashMap::new();
 
+    // Attachments are kept whole (they are not time-based); copied first so
+    // channels referencing one can be linked to the copy.
+    let (attachment_map, _) = copy_attachments_to_writer(
+        &mut writer,
+        &mdf.mmap,
+        mdf.header.first_attachment_addr,
+        &mut block_cache,
+        &mut Vec::new(),
+    )?;
+
     for dg in &mdf.data_groups {
         let record_id_len = dg.block.record_id_len;
 
@@ -317,6 +404,8 @@ pub fn cut_mdf_by_time(
                 block.comment_addr = 0;
                 block.component_addr = 0;
                 block.data = 0;
+                block.attachment_addrs =
+                    block.attachment_addrs.iter().filter_map(|a| attachment_map.get(a).copied()).collect();
 
                 // Preserve the source record layout exactly — records are
                 // copied verbatim, so a cloned channel legitimately at byte

@@ -84,4 +84,6 @@ export type {
   ReadWindow,
   TimeRange,
   ByteRange,
+  AttachmentInfo,
+  AttachmentOptions,
 } from "./types";

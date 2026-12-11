@@ -2,10 +2,11 @@ use crate::api::channel::{Channel, PreparedChannel};
 use crate::api::channel_group::ChannelGroup;
 use crate::block_layout::FileLayout;
 use crate::error::MdfError;
+use crate::index::{BorrowedSliceReader, ByteRangeReader, IndexedAttachment};
 use crate::parsing::mdf_file::MdfFile;
 use crate::signal::Signal;
 use crate::types::{
-    logical_group_members, merge_group_infos, resolve_records, search_time_window, ChannelInfo, ConversionInfo,
+    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo, ConversionInfo,
     GroupInfo, ReadOptions, TimeRange, Window,
 };
 use std::collections::HashMap;
@@ -427,6 +428,40 @@ impl Mdf {
     pub fn conversion(&self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError> {
         let (g, ci) = self.locate(name, group)?;
         Ok(g.channels()[ci].conversion()?.as_ref().map(ConversionInfo::from))
+    }
+
+    /// The file's attachments (`##AT` blocks), in file order. No attachment
+    /// data is read.
+    pub fn attachments(&self) -> Result<Vec<AttachmentInfo>, MdfError> {
+        Ok(self.attachment_entries()?.into_iter().map(|a| a.info).collect())
+    }
+
+    /// The original data of attachment `index` (a position in
+    /// [`attachments`](Self::attachments)): decompressed when stored
+    /// compressed and checked against its MD5 checksum. Fails with
+    /// `InvalidArgument` for an index out of range or an attachment that only
+    /// references an external file.
+    pub fn attachment_data(&self, index: usize) -> Result<Vec<u8>, MdfError> {
+        let entries = self.attachment_entries()?;
+        let entry = crate::attachment::embedded(&entries, index)?;
+        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let stored = reader.read_range(entry.data_offset, entry.info.embedded_size)?;
+        crate::attachment::decode(&entry.info, stored)
+    }
+
+    /// Every attachment with the location of its data.
+    pub(crate) fn attachment_entries(&self) -> Result<Vec<IndexedAttachment>, MdfError> {
+        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let file_size = self.raw.mmap.len() as u64;
+        crate::attachment::walk(&mut reader, self.raw.header.first_attachment_addr, file_size)
+    }
+
+    /// [`attachment_entries`](Self::attachment_entries), keeping what was
+    /// read before a broken block (for index builds).
+    pub(crate) fn attachment_entries_lenient(&self) -> (Vec<IndexedAttachment>, Option<MdfError>) {
+        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let file_size = self.raw.mmap.len() as u64;
+        crate::attachment::walk_lenient(&mut reader, self.raw.header.first_attachment_addr, file_size)
     }
 
     /// Build a [`FileLayout`] describing every block in this file.

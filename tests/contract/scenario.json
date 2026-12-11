@@ -64,6 +64,7 @@
     { "name": "Speed", "group": "NoMaster" },
     { "name": "Nope" }
   ],
+  "attachment_cases": [0, 1, 2],
   "write_cases": {
     "$comment": "Python and TypeScript: write_record of one plain value into a one-channel group. int values are strings so 64-bit values survive JSON; TypeScript passes them as a number when safe, else a bigint.",
     "channels": {

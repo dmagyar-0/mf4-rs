@@ -30,6 +30,8 @@ export interface WasmMdf {
   values(name: string, group: string | null | undefined, window: unknown): Float64Array;
   timeRange(name: string, group?: string | null): unknown;
   conversion(name: string, group?: string | null): unknown;
+  attachments(): unknown;
+  attachmentData(index: number): Uint8Array;
 }
 
 export interface WasmMdfConstructor {
@@ -39,6 +41,9 @@ export interface WasmMdfConstructor {
 
 export interface WasmMdfIndex {
   free(): void;
+  attachments(): unknown;
+  attachmentRange(index: number): Float64Array;
+  attachmentFromBytes(index: number, bytes: Uint8Array): Uint8Array;
   byteRanges(name: string, group?: string | null): unknown;
   byteRangesForRecords(
     name: string,
@@ -190,6 +195,13 @@ export interface WasmMdfWriter {
   setTimeChannel(channel_id: string): void;
   addLinearConversion(channel_id: string, offset: number, factor: number): void;
   addValueToTextConversion(channel_id: string, mapping: unknown, default_text: string): void;
+  addAttachment(
+    file_name: string,
+    data: Uint8Array,
+    mime_type: string | undefined,
+    comment: string | undefined,
+    compress: boolean,
+  ): number;
   startDataBlock(group_id: string): void;
   writeRecord(group_id: string, values: unknown): void;
   writeColumns(group_id: string, columns: unknown): void;

@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use mf4_rs::{
-    ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, Mdf, MdfError, MdfIndex, MdfWriter,
+    AttachmentInfo, ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, Mdf, MdfError, MdfIndex, MdfWriter,
     ReadOptions, Signal, TimeRange,
 };
 use serde_json::Value;
@@ -150,6 +150,7 @@ fn type_fields_match_the_contract() {
         ("ConversionInfo", "src/types.rs"),
         ("ReadOptions", "src/types.rs"),
         ("TimeRange", "src/types.rs"),
+        ("AttachmentInfo", "src/types.rs"),
     ];
     for (name, file) in files {
         let mut actual = public_fields(file, name);
@@ -189,6 +190,8 @@ fn write_fixture(path: &Path) -> Result<(), MdfError> {
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     w.set_start_time(1_700_000_000_000_000_000)?;
+    w.add_attachment("a.txt", b"first", Some("text/plain"), None, false)?;
+    w.add_attachment("b.bin", &[7u8; 300], None, Some("zipped"), true)?;
     for (group, base) in [("Engine", 0.0), ("Body", 100.0)] {
         let g = w.add_channel_group(Some(group))?;
         w.set_channel_group_comment(&g, "a comment")?;
@@ -229,6 +232,8 @@ trait Reader {
     fn values(&mut self, name: &str, options: &ReadOptions) -> Result<Vec<f64>, MdfError>;
     fn time_range(&mut self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError>;
     fn conversion(&mut self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError>;
+    fn attachments(&mut self) -> Vec<AttachmentInfo>;
+    fn attachment_data(&mut self, index: usize) -> Result<Vec<u8>, MdfError>;
 }
 
 macro_rules! impl_reader {
@@ -263,6 +268,12 @@ macro_rules! impl_reader {
             }
             fn conversion(&mut self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError> {
                 self.$meta().conversion(name, group)
+            }
+            fn attachments(&mut self) -> Vec<AttachmentInfo> {
+                self.$meta().attachments().unwrap()
+            }
+            fn attachment_data(&mut self, index: usize) -> Result<Vec<u8>, MdfError> {
+                <$ty>::attachment_data(self, index)
             }
         }
     };
@@ -330,6 +341,14 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         assert_eq!(reader.channel_names(), Reader::channel_names(&mut mdf), "{label}: channel_names");
         assert_eq!(reader.start_time_ns(), Some(1_700_000_000_000_000_000), "{label}: start time");
         assert_eq!(reader.channel("Nope", None), None, "{label}: missing channel");
+        assert_eq!(reader.attachments(), Reader::attachments(&mut mdf), "{label}: attachments");
+        for i in 0..3 {
+            match (reader.attachment_data(i), Reader::attachment_data(&mut mdf, i)) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{label}: attachment_data({i})"),
+                (Err(_), Err(_)) => {}
+                (a, b) => panic!("{label}: attachment_data({i}) differs: {a:?} vs {b:?}"),
+            }
+        }
 
         for name in ["Time", "Speed", "Gear", "Label", "Raw"] {
             for group in [None, Some("Body")] {
@@ -422,6 +441,8 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
     w.init_mdf_file()?;
     w.set_start_time(1_700_000_000_123_456_789)?;
 
+    w.add_attachment("notes.txt", b"mf4-rs attachment", Some("text/plain"), Some("plain text"), false)?;
+
     let g = w.add_channel_group(Some("Engine"))?;
     w.set_channel_group_comment(&g, "engine data")?;
     w.add_time_channel(&g, "Time")?;
@@ -467,6 +488,9 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
     w.add_float_channel(&g, "Value")?;
     w.start_data_block(&g)?;
     w.finish_data_block(&g)?;
+
+    let data: Vec<u8> = (0..200u32).map(|i| (i % 10) as u8).collect();
+    w.add_attachment("data.bin", &data, None, None, true)?;
 
     w.finalize()
 }
@@ -610,8 +634,19 @@ fn dump(reader: &mut dyn Reader, scenario: &Value) -> Value {
             }),
         );
     }
+    let mut attachment_data = serde_json::Map::new();
+    for index in scenario["attachment_cases"].as_array().unwrap() {
+        let index = index.as_u64().unwrap();
+        let data = match reader.attachment_data(index as usize) {
+            Ok(bytes) => Value::from(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            Err(e) => error_kind(&e),
+        };
+        attachment_data.insert(index.to_string(), data);
+    }
     canonical(serde_json::json!({
         "start_time_ns": reader.start_time_ns().map(|ns| ns.to_string()),
+        "attachments": serde_json::to_value(reader.attachments()).unwrap(),
+        "attachment_data": attachment_data,
         "channel_names": reader.channel_names(),
         "groups": serde_json::to_value(reader.groups()).unwrap(),
         "reads": reads,

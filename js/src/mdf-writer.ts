@@ -1,4 +1,5 @@
 import { getWasmModule, type WasmMdfWriter } from "./wasm-module";
+import type { AttachmentOptions } from "./types";
 
 /**
  * A single record value: `number` for numeric channels, `string` for string
@@ -117,6 +118,15 @@ export class MdfWriter {
     defaultText: string,
   ): void {
     this.inner.addValueToTextConversion(channelId, mapping, defaultText);
+  }
+
+  /**
+   * Embed a file as an attachment (with its MD5 checksum; zlib-compressed
+   * when `options.compress`) and return its index in the reader's
+   * `attachments()`. Call after `initMdfFile`, while no data block is open.
+   */
+  addAttachment(fileName: string, data: Uint8Array, options: AttachmentOptions = {}): number {
+    return this.inner.addAttachment(fileName, data, options.mimeType, options.comment, options.compress ?? false);
   }
 
   /** Open a fresh `##DT` data block for a channel group. */

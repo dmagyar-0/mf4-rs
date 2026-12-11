@@ -392,10 +392,16 @@ impl MdfWriter {
 
     /// Mark an existing channel as the time (master) channel.
     pub fn set_time_channel(&mut self, cn_id: &str) -> Result<(), MdfError> {
-        const CHANNEL_TYPE_OFFSET: u64 = 88;
-        const SYNC_TYPE_OFFSET: u64 = 89;
-        self.update_block_u8(cn_id, CHANNEL_TYPE_OFFSET, 2)?;
-        self.update_block_u8(cn_id, SYNC_TYPE_OFFSET, 1)?;
+        // cn_type / cn_sync_type are the first data bytes, after the 8 fixed
+        // links and one link per attachment reference (`ChannelBlock::to_bytes`).
+        let attachment_links = self
+            .channel_map
+            .get(cn_id)
+            .and_then(|(cg, idx)| self.cg_channels.get(cg)?.get(*idx))
+            .map_or(0, |ch| ch.attachment_addrs.len() as u64);
+        let channel_type_offset = 24 + 8 * (8 + attachment_links);
+        self.update_block_u8(cn_id, channel_type_offset, 2)?;
+        self.update_block_u8(cn_id, channel_type_offset + 1, 1)?;
 
         if let Some((cg, idx)) = self.channel_map.get(cn_id).cloned()
             && let Some(chs) = self.cg_channels.get_mut(&cg)

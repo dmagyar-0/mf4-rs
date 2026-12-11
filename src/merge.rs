@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use byteorder::{ByteOrder, BigEndian, LittleEndian};
 
-use crate::cut::clone_block_to_writer;
+use crate::cut::{clone_block_to_writer, copy_attachments_to_writer};
 use crate::error::MdfError;
 use crate::writer::MdfWriter;
 use crate::parsing::mdf_file::MdfFile;
@@ -34,6 +34,8 @@ struct ChannelMeta {
     unit_addr: u64,
     comment_addr: u64,
     source_addr: u64,
+    /// Source `##AT` addresses the channel references (`cn_at_reference`).
+    attachment_addrs: Vec<u64>,
 }
 
 impl ChannelMeta {
@@ -193,6 +195,7 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
                     unit_addr: ch.block.unit_addr,
                     comment_addr: ch.block.comment_addr,
                     source_addr: ch.block.source_addr,
+                    attachment_addrs: ch.block.attachment_addrs.clone(),
                 });
             }
             let mut data: Vec<Vec<DecodedValue>> = metas.iter().map(|_| Vec::new()).collect();
@@ -284,6 +287,25 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
     // a single input file.
     let mut caches: [HashMap<u64, u64>; 2] = [HashMap::new(), HashMap::new()];
 
+    // Both files' attachments, before any data block is opened (an
+    // attachment of the second file identical to one of the first is written
+    // once); per file, source ##AT address -> output address.
+    let mut first_written = Vec::new();
+    let mut attachment_maps = Vec::with_capacity(2);
+    for (i, mdf) in [&mdf1, &mdf2].into_iter().enumerate() {
+        let (map, written) = copy_attachments_to_writer(
+            &mut writer,
+            mmaps[i],
+            mdf.header.first_attachment_addr,
+            &mut caches[i],
+            &mut first_written,
+        )?;
+        if i == 0 {
+            first_written = written;
+        }
+        attachment_maps.push(map);
+    }
+
     for group in groups {
         let cg_id = writer.add_channel_group_with(None, |_| {})?;
         // Groups are addressed by name; keep the source group's.
@@ -292,6 +314,7 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
         }
         let src_mmap = mmaps[group.src_file];
         let cache = &mut caches[group.src_file];
+        let attachment_map = &attachment_maps[group.src_file];
         let mut last_cn: Option<String> = None;
         for ch in &group.meta.channels {
             // Offsets are copied from the source layout; a channel at byte 0
@@ -302,6 +325,8 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
                     cn.name = Some(n.clone());
                 }
                 cn.sync_type = ch.sync_type;
+                cn.attachment_addrs =
+                    ch.attachment_addrs.iter().filter_map(|a| attachment_map.get(a).copied()).collect();
                 if ch.is_vlsd {
                     cn.channel_type = 1;
                     // Non-zero placeholder so `start_data_block` recognises this

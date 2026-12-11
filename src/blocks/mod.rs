@@ -1,5 +1,6 @@
 // src/blocks/mod.rs
 pub mod common;
+pub mod attachment_block;
 pub mod channel_block;
 pub mod channel_array_block;
 pub mod channel_group_block;

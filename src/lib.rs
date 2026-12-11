@@ -14,6 +14,7 @@ pub mod cut;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod merge;
 pub mod index;
+pub(crate) mod attachment;
 pub(crate) mod fragments;
 pub mod signal;
 pub mod types;
@@ -57,7 +58,7 @@ pub use index::{ByteRangeReader, MdfIndex, MdfReader, Source};
 pub use merge::merge_files;
 pub use parsing::decoder::DecodedValue;
 pub use signal::Signal;
-pub use types::{ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
+pub use types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
 pub use writer::{ColumnData, MdfWriter};
 
 // Python bindings module

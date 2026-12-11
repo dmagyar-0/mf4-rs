@@ -11,8 +11,11 @@
   "classes": {
     "Mdf": {
       "constructors": ["from_file", "from_bytes", "from_url"],
-      "accessors": ["groups", "channel_names", "start_time_ns"],
-      "methods": ["group", "channel", "read", "read_many", "values", "time_range", "conversion", "file_layout"],
+      "accessors": ["groups", "channel_names", "start_time_ns", "attachments"],
+      "methods": [
+        "group", "channel", "read", "read_many", "values", "time_range", "conversion", "attachment_data",
+        "file_layout"
+      ],
       "only": { "file_layout": ["rust", "python"] },
       "extra": {
         "rust": ["channel_groups", "find_channel"],
@@ -22,10 +25,10 @@
     },
     "MdfIndex": {
       "constructors": ["from_file", "from_bytes", "from_url", "from_json", "load"],
-      "accessors": ["groups", "channel_names", "start_time_ns", "file_size", "source"],
+      "accessors": ["groups", "channel_names", "start_time_ns", "attachments", "file_size", "source"],
       "methods": [
         "to_json", "save", "validate", "set_source",
-        "group", "channel", "read", "read_many", "values", "time_range", "conversion",
+        "group", "channel", "read", "read_many", "values", "time_range", "conversion", "attachment_data",
         "byte_ranges", "byte_ranges_for_records"
       ],
       "only": {},
@@ -50,7 +53,8 @@
         "add_channel", "add_time_channel", "add_float_channel", "add_float32_channel",
         "add_int_channel", "add_sint_channel", "add_string_channel", "set_time_channel",
         "add_linear_conversion", "add_value_to_text_conversion",
-        "start_data_block", "write_record", "write_columns", "finish_data_block", "finalize"
+        "add_attachment", "start_data_block", "write_record", "write_columns", "finish_data_block",
+        "finalize"
       ],
       "only": {},
       "extra": {
@@ -96,6 +100,10 @@
     "TimeRange": {
       "fields": ["start", "end"],
       "methods": { "rust": [], "python": [], "typescript": [] }
+    },
+    "AttachmentInfo": {
+      "fields": ["file_name", "mime_type", "comment", "embedded", "compressed", "original_size", "embedded_size", "md5"],
+      "methods": { "rust": [], "python": [], "typescript": [] }
     }
   },
   "functions": {
@@ -114,7 +122,7 @@
   },
   "module_exports": {
     "python": [
-      "Mdf", "MdfIndex", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo",
+      "Mdf", "MdfIndex", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo",
       "ColumnReport", "FileLayout", "BlockInfo", "LinkInfo", "GapInfo",
       "MdfException", "ChannelNotFoundError",
       "to_column_oriented", "cut_mdf_by_time", "cut_mdf_by_utc", "merge_files"
@@ -133,7 +141,7 @@
     ],
     "rust": [
       "Mdf", "MdfIndex", "MdfReader", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo",
-      "ConversionInfo", "ReadOptions", "TimeRange", "ColumnOptions", "ColumnReport",
+      "ConversionInfo", "ReadOptions", "TimeRange", "AttachmentInfo", "ColumnOptions", "ColumnReport",
       "ColumnData", "FileLayout", "MdfError", "DataType", "DecodedValue", "Source",
       "ByteRangeReader", "to_column_oriented", "cut_mdf_by_time", "cut_mdf_by_utc", "merge_files"
     ]

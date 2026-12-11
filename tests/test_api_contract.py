@@ -70,7 +70,7 @@ def test_class_members():
 
 
 def test_type_fields():
-    for name in ("Signal", "GroupInfo", "ChannelInfo"):
+    for name in ("Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo"):
         spec = CONTRACT["types"][name]
         expected = set(spec["fields"]) | set(spec["methods"][LANG])
         assert public(getattr(mf4_rs, name)) == expected, name
@@ -292,6 +292,7 @@ def build_scenario_file(path):
     w = mf4_rs.MdfWriter(path)
     w.init_mdf_file()
     w.set_start_time(1_700_000_000_123_456_789)
+    w.add_attachment("notes.txt", b"mf4-rs attachment", "text/plain", "plain text")
 
     g = w.add_channel_group("Engine")
     w.set_channel_group_comment(g, "engine data")
@@ -323,6 +324,8 @@ def build_scenario_file(path):
     w.add_float_channel(g, "Value")
     w.start_data_block(g)
     w.finish_data_block(g)
+
+    w.add_attachment("data.bin", bytes(i % 10 for i in range(200)), compress=True)
 
     w.finalize()
 
@@ -410,9 +413,15 @@ def dump(reader):
             "time_range": guarded(lambda: reader.time_range(name, group)),
             "conversion": guarded(lambda: reader.conversion(name, group)),
         }
+    attachment_data = {
+        str(index): guarded(lambda: reader.attachment_data(index).hex())
+        for index in SCENARIO["attachment_cases"]
+    }
     start = reader.start_time_ns
     return canonical({
         "start_time_ns": None if start is None else str(start),
+        "attachments": [info(a, "AttachmentInfo") for a in reader.attachments],
+        "attachment_data": attachment_data,
         "channel_names": reader.channel_names,
         "groups": [info(g, "GroupInfo") for g in reader.groups],
         "reads": reads,

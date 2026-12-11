@@ -16,8 +16,8 @@ use crate::parsing::decoder::{check_value_validity, decode_channel_value, decode
 use crate::parsing::record_stream::RecordCarry;
 use crate::signal::Signal;
 use crate::types::{
-    logical_group_members, merge_group_infos, resolve_records, search_time_window, ChannelInfo, ConversionInfo,
-    GroupInfo, ReadOptions, TimeRange, Window,
+    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo,
+    ConversionInfo, GroupInfo, ReadOptions, TimeRange, Window,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -219,6 +219,7 @@ impl IndexedChannel {
             upper_limit: 0.0,
             lower_ext_limit: 0.0,
             upper_ext_limit: 0.0,
+            attachment_addrs: Vec::new(),
             name,
             conversion,
         }
@@ -509,11 +510,30 @@ pub struct MdfIndex {
     pub start_time_ns: Option<u64>,
     /// Channel groups in the file
     pub channel_groups: Vec<IndexedChannelGroup>,
+    /// File attachments (`##AT` blocks), in file order. Indexes saved before
+    /// attachments were indexed load with an empty list.
+    #[serde(default)]
+    pub attachments: Vec<IndexedAttachment>,
+    /// Why the attachment chain could not be read to its end, if it could
+    /// not: the build keeps going (a corrupt `##AT` chain must not make the
+    /// signals unreadable), and `attachments` / `attachment_data` report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_error: Option<String>,
     /// The data source for lazy value reads. Populated by `from_file` /
     /// `from_url`, re-attachable after load via `set_source`. Never
     /// serialized — an index file is portable; the source is environment-local.
     #[serde(skip)]
     pub source: Option<Source>,
+}
+
+/// One file attachment of an index: its metadata and where its embedded
+/// data starts in the file (`info.embedded_size` bytes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexedAttachment {
+    /// The attachment's contract metadata.
+    pub info: AttachmentInfo,
+    /// File offset of the embedded data (meaningless for an external file).
+    pub data_offset: u64,
 }
 
 /// Trait for reading byte ranges from different sources (files, HTTP, etc.)
@@ -691,8 +711,8 @@ impl ByteRangeReader for SliceRangeReader {
 /// Borrowing counterpart to [`SliceRangeReader`] — a [`ByteRangeReader`] over a
 /// borrowed `&[u8]` (e.g. a memory map), so the mmap-based index paths can
 /// reuse the generic reader logic without cloning the whole file into a `Vec`.
-struct BorrowedSliceReader<'a> {
-    data: &'a [u8],
+pub(crate) struct BorrowedSliceReader<'a> {
+    pub(crate) data: &'a [u8],
 }
 
 impl<'a> ByteRangeReader for BorrowedSliceReader<'a> {
@@ -1589,7 +1609,15 @@ impl MdfIndex {
         }
         Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
-        Ok(MdfIndex { file_size, start_time_ns, channel_groups: indexed_groups, source: None })
+        let (attachments, attachment_error) = mdf.attachment_entries_lenient();
+        Ok(MdfIndex {
+            file_size,
+            start_time_ns,
+            channel_groups: indexed_groups,
+            attachments,
+            attachment_error: attachment_error.map(|e| e.to_string()),
+            source: None,
+        })
     }
 
     /// Fill [`IndexedChannelGroup::master_group`] for groups without a local
@@ -1725,10 +1753,19 @@ impl MdfIndex {
         }
         Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
+        let (attachments, attachment_error) =
+            crate::attachment::walk_lenient(reader, walk.header.first_attachment_addr, file_size);
+        // A failed read is not a property of the file: fail the build (a
+        // retry may succeed) instead of recording it in the index.
+        if let Some(MdfError::IOError(e)) = attachment_error {
+            return Err(MdfError::IOError(e));
+        }
         Ok(MdfIndex {
             file_size,
             start_time_ns,
             channel_groups: indexed_groups,
+            attachments,
+            attachment_error: attachment_error.map(|e| e.to_string()),
             source: None,
         })
     }
@@ -3913,6 +3950,58 @@ impl MdfIndex {
         Ok(self.conversion_block(name, group)?.as_ref().map(ConversionInfo::from))
     }
 
+    /// The file's attachments (`##AT` blocks), in file order. Recorded when
+    /// the index is built; no data is read.
+    pub fn attachments(&self) -> Result<Vec<AttachmentInfo>, MdfError> {
+        Ok(self.attachment_entries()?.iter().map(|a| a.info.clone()).collect())
+    }
+
+    /// The recorded attachments, or the error that stopped the build's
+    /// attachment walk.
+    pub(crate) fn attachment_entries(&self) -> Result<&[IndexedAttachment], MdfError> {
+        match &self.attachment_error {
+            Some(error) => Err(MdfError::BlockSerializationError(error.clone())),
+            None => Ok(&self.attachments),
+        }
+    }
+
+    /// The original data of attachment `index` (a position in
+    /// [`attachments`](Self::attachments)), read through the attached source:
+    /// decompressed when stored compressed and checked against its MD5
+    /// checksum. Fails with `InvalidArgument` for an index out of range or an
+    /// attachment that only references an external file.
+    pub fn attachment_data(&self, index: usize) -> Result<Vec<u8>, MdfError> {
+        let entry = crate::attachment::embedded(self.attachment_entries()?, index)?;
+        let (offset, length) = (entry.data_offset, entry.info.embedded_size);
+        if offset.checked_add(length).is_none_or(|end| end > self.file_size) {
+            return Err(MdfError::BlockSerializationError(format!(
+                "attachment {index} lies outside the indexed file"
+            )));
+        }
+        let stored = match self.require_source()? {
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::File(path) => {
+                let mmap = self.map_source_file(path)?;
+                BorrowedSliceReader { data: &mmap }.read_range(offset, length)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            Source::File(_) => {
+                return Err(MdfError::BlockSerializationError(
+                    "file sources are not available on wasm32".to_string(),
+                ));
+            }
+            #[cfg(feature = "http")]
+            Source::Url(url) => {
+                if length == 0 {
+                    Vec::new()
+                } else {
+                    self.http_source(url)?.read_range(offset, length)?
+                }
+            }
+        };
+        crate::attachment::decode(&entry.info, stored)
+    }
+
     /// Locate every name (in the group(s) named `group`, when given), failing
     /// with `ChannelNotFound` on the first unknown one.
     pub(crate) fn locate_all<S: AsRef<str>>(&self, names: &[S], group: Option<&str>) -> Result<Vec<(usize, usize)>, MdfError> {
@@ -4920,6 +5009,17 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
     /// Consume the reader, returning the underlying byte-range source.
     pub fn into_inner(self) -> R {
         self.reader
+    }
+
+    /// The data of attachment `index` — see [`MdfIndex::attachment_data`].
+    pub fn attachment_data(&mut self, index: usize) -> Result<Vec<u8>, MdfError> {
+        let entry = crate::attachment::embedded(self.index.attachment_entries()?, index)?;
+        let stored = if entry.info.embedded_size == 0 {
+            Vec::new()
+        } else {
+            self.reader.read_range(entry.data_offset, entry.info.embedded_size)?
+        };
+        crate::attachment::decode(&entry.info, stored)
     }
 
     /// Read a channel as a [`Signal`] — see [`MdfIndex::read`].

@@ -11,6 +11,7 @@ import { ChannelNotFoundError, guard } from "./errors";
 import { hasWindow, wasmWindow } from "./signal-util";
 import { mergeByteRanges } from "./byte-ranges";
 import type {
+  AttachmentInfo,
   ByteRange,
   ChannelInfo,
   ConversionInfo,
@@ -713,6 +714,29 @@ export class MdfIndex {
       });
     }
     throw new Error("MdfIndex: conversion resolution did not converge; the index or source may be inconsistent.");
+  }
+
+  /** Every file attachment (`##AT` block), in file order, as recorded when the index was built. */
+  attachments(): AttachmentInfo[] {
+    return guard(() => this.inner.attachments() as AttachmentInfo[]);
+  }
+
+  /**
+   * The data of the attachment at position `index` of `attachments()`, read
+   * from the source (or `options.source`): decompressed when stored
+   * compressed, checked against its MD5 checksum when it has one. Rejects
+   * for an index out of range or an attachment that only references an
+   * external file.
+   */
+  async attachmentData(index: number, options: { source?: RangeSource } = {}): Promise<Uint8Array> {
+    const range = guard(() => this.inner.attachmentRange(index));
+    const offset = range[0]!;
+    const length = range[1]!;
+    const stored =
+      length === 0
+        ? new Uint8Array(0)
+        : (await this.#fetchAll(this.#requireSource(options), [[offset, length]]))[0]!;
+    return guard(() => this.inner.attachmentFromBytes(index, stored));
   }
 
   /** The channel's metadata, or a `ChannelNotFoundError`. */

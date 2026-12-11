@@ -13,6 +13,7 @@ import { getWasmModule, type WasmMdf } from "./wasm-module";
 import { readFileNodeOnly } from "./platform";
 import { wasmWindow } from "./signal-util";
 import type {
+  AttachmentInfo,
   ChannelInfo,
   ConversionInfo,
   GroupInfo,
@@ -138,6 +139,21 @@ export class Mdf {
    */
   conversion(name: string, group?: string | null): ConversionInfo | null {
     return guard(() => this.inner.conversion(name, group) as ConversionInfo | null);
+  }
+
+  /** Every file attachment (`##AT` block), in file order. Reads no attachment data. */
+  attachments(): AttachmentInfo[] {
+    return guard(() => this.inner.attachments() as AttachmentInfo[]);
+  }
+
+  /**
+   * The data of the attachment at position `index` of `attachments()`:
+   * decompressed when stored compressed, checked against its MD5 checksum
+   * when it has one. Throws for an index out of range or an attachment that
+   * only references an external file.
+   */
+  attachmentData(index: number): Uint8Array {
+    return guard(() => this.inner.attachmentData(index));
   }
 
   /** Free the underlying wasm memory. Safe to call multiple times. */

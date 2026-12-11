@@ -13,6 +13,7 @@ use std::fs;
 use byteorder::{ByteOrder, LittleEndian};
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
@@ -324,6 +325,7 @@ struct Walker<'a> {
     dg_counter: usize,
     cg_counter: usize,
     cn_counter: usize,
+    at_counter: usize,
 }
 
 impl<'a> Walker<'a> {
@@ -335,6 +337,7 @@ impl<'a> Walker<'a> {
             dg_counter: 0,
             cg_counter: 0,
             cn_counter: 0,
+            at_counter: 0,
         }
     }
 
@@ -428,7 +431,60 @@ impl<'a> Walker<'a> {
             let next = self.walk_data_group(dg_addr)?;
             dg_addr = next;
         }
+
+        // A broken attachment ends the chain instead of failing the layout:
+        // the layout is the tool for looking at exactly such files.
+        let mut at_addr = hd.first_attachment_addr;
+        while at_addr != 0 {
+            at_addr = self.walk_attachment(at_addr).unwrap_or(0);
+        }
         Ok(())
+    }
+
+    fn walk_attachment(&mut self, offset: u64) -> Result<u64, MdfError> {
+        if !self.visited.insert(offset) {
+            return Ok(0);
+        }
+        let o = offset as usize;
+        let at = AttachmentBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let size = at.header.block_len;
+        if offset.checked_add(size).is_none_or(|end| end > self.data.len() as u64) {
+            return Err(MdfError::TooShortBuffer {
+                actual: self.data.len(),
+                expected: offset.saturating_add(size) as usize,
+                file: file!(),
+                line: line!(),
+            });
+        }
+        let links = vec![
+            self.make_link("next_at_addr", at.next_at_addr),
+            self.make_link("file_name_addr", at.file_name_addr),
+            self.make_link("mime_type_addr", at.mime_type_addr),
+            self.make_link("comment_addr", at.comment_addr),
+        ];
+        let name = read_text_at(self.data, at.file_name_addr).unwrap_or_default();
+        let index = self.at_counter;
+        self.at_counter += 1;
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset + size,
+            size,
+            block_type: "##AT".to_string(),
+            description: format!(
+                "Attachment #{} '{}' ({}{}, {} bytes)",
+                index,
+                name,
+                if at.is_embedded() { "embedded" } else { "external" },
+                if at.is_compressed() { ", compressed" } else { "" },
+                at.original_size
+            ),
+            links,
+            extra: Some(format!("flags=0x{:04x}, embedded_size={}", at.flags, at.embedded_size)),
+        });
+        self.walk_text_like(at.file_name_addr)?;
+        self.walk_text_like(at.mime_type_addr)?;
+        self.walk_text_like(at.comment_addr)?;
+        Ok(at.next_at_addr)
     }
 
     fn walk_data_group(&mut self, offset: u64) -> Result<u64, MdfError> {
@@ -569,6 +625,10 @@ impl<'a> Walker<'a> {
             self.make_link("unit_addr", cn.unit_addr),
             self.make_link("comment_addr", cn.comment_addr),
         ];
+        let mut links = links;
+        for (i, &addr) in cn.attachment_addrs.iter().enumerate() {
+            links.push(self.make_link(&format!("attachment_addr[{i}]"), addr));
+        }
 
         let index = self.cn_counter;
         self.cn_counter += 1;

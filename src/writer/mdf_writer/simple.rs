@@ -6,9 +6,14 @@
 //! that needs full control over the written blocks.
 
 use super::MdfWriter;
+use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::common::DataType;
+use crate::blocks::text_block::TextBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
+
+/// Writer block-id prefix of `##AT` blocks (`at_0`, `at_1`, …).
+const ATTACHMENT_ID_PREFIX: &str = "at_";
 
 /// A record value as a dynamically typed binding (Python, JavaScript) hands
 /// it over, before it is matched against its channel's data type.
@@ -183,6 +188,72 @@ impl MdfWriter {
     /// channels (and conversions) are added, before writing records.
     pub fn start_data_block(&mut self, group_id: &str) -> Result<(), MdfError> {
         self.start_data_block_for_cg(group_id, 0)
+    }
+
+    /// Embed a file as an attachment (`##AT` block) and return its index in
+    /// the reader's `attachments()` list.
+    ///
+    /// `data` is stored inside the MDF file — zlib-compressed when `compress`
+    /// — with its MD5 checksum; `mime_type` (e.g. `"text/plain"`) and
+    /// `comment` are optional. Call after `init_mdf_file` and while no data
+    /// block is open.
+    pub fn add_attachment(
+        &mut self,
+        file_name: &str,
+        data: &[u8],
+        mime_type: Option<&str>,
+        comment: Option<&str>,
+        compress: bool,
+    ) -> Result<usize, MdfError> {
+        self.check_attachment_allowed()?;
+        let (mut block, payload) = crate::attachment::encode(data, compress);
+        block.file_name_addr = self.write_block(&TextBlock::new(file_name).to_bytes()?)?;
+        if let Some(mime_type) = mime_type {
+            block.mime_type_addr = self.write_block(&TextBlock::new(mime_type).to_bytes()?)?;
+        }
+        if let Some(comment) = comment {
+            block.comment_addr = self.write_block(&TextBlock::new(comment).to_bytes()?)?;
+        }
+        Ok(self.write_attachment_block(&block, &payload)?.0)
+    }
+
+    /// Refuse attachments before `init_mdf_file` or while a data block is
+    /// open (its records are streamed to the file, so no other block may be
+    /// written in between).
+    pub(crate) fn check_attachment_allowed(&self) -> Result<(), MdfError> {
+        if self.get_block_position("hd_block").is_none() {
+            return Err(MdfError::InvalidArgument(
+                "add_attachment: call init_mdf_file first".to_string(),
+            ));
+        }
+        if !self.open_dts.is_empty() {
+            return Err(MdfError::InvalidArgument(
+                "add_attachment: a data block is open; call finish_data_block first".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write an `##AT` block (its `next` link is ignored) with `payload` and
+    /// append it to the file's attachment chain. Returns its index and file
+    /// offset.
+    pub(crate) fn write_attachment_block(
+        &mut self,
+        block: &AttachmentBlock,
+        payload: &[u8],
+    ) -> Result<(usize, u64), MdfError> {
+        self.check_attachment_allowed()?;
+        let index = self.block_positions.keys().filter(|k| k.starts_with(ATTACHMENT_ID_PREFIX)).count();
+        let at_id = format!("{ATTACHMENT_ID_PREFIX}{index}");
+        let block = AttachmentBlock { next_at_addr: 0, ..block.clone() };
+        let position = self.write_block_with_id(&block.to_bytes(payload)?, &at_id)?;
+        match index {
+            // ##HD link 3 (hd_at_first) is at offset 24 + 3 * 8.
+            0 => self.update_block_link("hd_block", 48, &at_id)?,
+            // ##AT link 0 (at_at_next).
+            _ => self.update_block_link(&format!("{ATTACHMENT_ID_PREFIX}{}", index - 1), 24, &at_id)?,
+        }
+        Ok((index, position))
     }
 
     /// Data types of a group's channels, in record order.
