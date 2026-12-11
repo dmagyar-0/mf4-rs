@@ -1,3 +1,8 @@
+## v4.6.0 — 2026-12-11
+
+### Features
+- write an ##FH file history entry naming mf4-rs and its version (#108)
+
 ## v4.5.1 — 2026-12-11
 
 ### Fixes

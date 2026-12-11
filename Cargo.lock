@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "mf4-rs"
-version = "4.5.1"
+version = "4.6.0"
 dependencies = [
  "byteorder",
  "js-sys",
