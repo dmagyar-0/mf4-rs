@@ -73,8 +73,12 @@ export interface ReadWindow {
 
 /** Options accepted by `read` / `values`. */
 export interface ReadOptions extends ReadWindow {
-  /** Group name, to disambiguate a channel name used by several groups. */
-  group?: string | null;
+  /**
+   * The group to search, to disambiguate a channel name used by several
+   * groups: a group name, or a position in `groups()` (0-based), which picks
+   * one group when several share a name (or have none).
+   */
+  group?: string | number | null;
   /**
    * Return the values as stored in the file, without the channel's
    * conversion. `timestamps` (and a time window) stay physical.

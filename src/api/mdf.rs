@@ -7,7 +7,7 @@ use crate::parsing::mdf_file::MdfFile;
 use crate::signal::Signal;
 use crate::types::{
     logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo, ConversionInfo,
-    GroupInfo, ReadOptions, TimeRange, Window,
+    GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
 };
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -125,8 +125,10 @@ impl Lookup {
 /// | data | [`read`](Self::read) → [`Signal`], [`read_many`](Self::read_many) → `Vec<Signal>`, [`values`](Self::values) → `Vec<f64>` |
 /// | inspection | [`time_range`](Self::time_range), [`conversion`](Self::conversion), [`file_layout`](Self::file_layout) |
 ///
-/// Everything is addressed by **name**. Only metadata is parsed up front;
-/// samples are decoded when `read` / `values` is called.
+/// Everything is addressed by **name**; a `group` argument narrows a lookup
+/// to the group(s) with a name or to the group at a position in
+/// [`groups`](Self::groups) (see [`GroupRef`]). Only metadata is parsed up
+/// front; samples are decoded when `read` / `values` is called.
 ///
 /// ```no_run
 /// use mf4_rs::{Mdf, ReadOptions};
@@ -202,9 +204,10 @@ impl Mdf {
     }
 
     /// Metadata of the first channel named `name`, or `None`. Pass `group` to
-    /// look only in the group(s) with that name.
-    pub fn channel(&self, name: &str, group: Option<&str>) -> Result<Option<ChannelInfo>, MdfError> {
-        match self.find(name, group)? {
+    /// look only in the group(s) with that name, or in the group at that
+    /// position in [`groups`](Self::groups) (see [`GroupRef`]).
+    pub fn channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ChannelInfo>, MdfError> {
+        match self.find(name, &group.into())? {
             Some((g, ci)) => Ok(Some(g.channels()[ci].info()?)),
             None => Ok(None),
         }
@@ -279,7 +282,7 @@ impl Mdf {
         let window = options.window()?;
         let located = names
             .iter()
-            .map(|name| self.locate(name.as_ref(), options.group_name()))
+            .map(|name| self.locate(name.as_ref(), options.group_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         let mut axes = AxisCache::new();
         located
@@ -290,7 +293,7 @@ impl Mdf {
 
     fn read_impl(&self, name: &str, options: &ReadOptions) -> Result<Signal, MdfError> {
         let window = options.window()?;
-        let (g, ci) = self.locate(name, options.group_name())?;
+        let (g, ci) = self.locate(name, options.group_ref())?;
         self.read_located(&g, ci, options.raw, window, &mut AxisCache::new())
     }
 
@@ -383,7 +386,7 @@ impl Mdf {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let (g, ci) = self.locate(name, options.group_name())?;
+        let (g, ci) = self.locate(name, options.group_ref())?;
         let channels = g.channels();
         let channel = &channels[ci];
         let prepared = channel.prepare(options.raw)?;
@@ -402,8 +405,8 @@ impl Mdf {
 
     /// First and last master (time) value of the group holding `name`, or
     /// `None` for an empty group. Errors if the group has no master channel.
-    pub fn time_range(&self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError> {
-        let (g, ci) = self.locate(name, group)?;
+    pub fn time_range(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<TimeRange>, MdfError> {
+        let (g, ci) = self.locate(name, &group.into())?;
         let channel = &g.channels()[ci];
         // Only the first and last record of the time axis are decoded.
         let axis = match g.master_channel() {
@@ -425,8 +428,8 @@ impl Mdf {
 
     /// The conversion `read` / `values` apply to channel `name`, fully
     /// resolved, or `None` when the channel has none.
-    pub fn conversion(&self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError> {
-        let (g, ci) = self.locate(name, group)?;
+    pub fn conversion(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ConversionInfo>, MdfError> {
+        let (g, ci) = self.locate(name, &group.into())?;
         Ok(g.channels()[ci].conversion()?.as_ref().map(ConversionInfo::from))
     }
 
@@ -495,9 +498,10 @@ impl Mdf {
     }
 
     /// The first channel named `name` as a borrowed [`Channel`] wrapper. Pass
-    /// `group` to look only in the group(s) with that name.
-    pub fn find_channel(&self, name: &str, group: Option<&str>) -> Result<Option<Channel<'_>>, MdfError> {
-        Ok(self.find(name, group)?.map(|(g, ci)| g.channels().swap_remove(ci)))
+    /// `group` to look only in the group(s) with that name, or in the group at
+    /// that position (see [`GroupRef`]).
+    pub fn find_channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<Channel<'_>>, MdfError> {
+        Ok(self.find(name, &group.into())?.map(|(g, ci)| g.channels().swap_remove(ci)))
     }
 
     /// First `(group, channel position)` matching `name`. With `group`, every
@@ -505,26 +509,26 @@ impl Mdf {
     /// channel group per signal, all sharing the source group's name), then
     /// the time groups they reference under another name — so the shared time
     /// channel is found in every source group it serves, as in the source file.
-    fn find(&self, name: &str, group: Option<&str>) -> Result<Option<(ChannelGroup<'_>, usize)>, MdfError> {
+    /// With a position, that one group is searched, then the time group it
+    /// references.
+    fn find(&self, name: &str, group: &GroupRef) -> Result<Option<(ChannelGroup<'_>, usize)>, MdfError> {
         let lookup = self.lookup();
-        let Some(wanted) = group else {
-            // First match in file order — unless an unreadable name comes
-            // first, whose read error a scan in file order reports.
-            let hit = lookup.first_channel.get(name).copied();
-            return match (hit, lookup.unreadable_channel) {
-                (Some((g, c)), unreadable) if unreadable.is_none_or(|u| (g, c) < u) => {
-                    Ok(Some((self.group_at(g), c)))
+        let wanted = match group {
+            GroupRef::Name(wanted) => wanted.as_str(),
+            GroupRef::Index(g) => {
+                let g = *g;
+                if g >= lookup.locations.len() {
+                    return Ok(None);
                 }
-                (None, None) => Ok(None),
-                _ => {
-                    for g in 0..lookup.locations.len() {
-                        if let Some(c) = self.position(g, name)? {
-                            return Ok(Some((self.group_at(g), c)));
-                        }
+                let remote = lookup.time_groups[g].filter(|&t| t != g);
+                for g in std::iter::once(g).chain(remote) {
+                    if let Some(c) = self.position(g, name)? {
+                        return Ok(Some((self.group_at(g), c)));
                     }
-                    Ok(None)
                 }
-            };
+                return Ok(None);
+            }
+            GroupRef::Any => return self.find_any(name),
         };
         if let Some(g) = lookup.unreadable_group {
             self.group_at(g).name()?;
@@ -540,6 +544,26 @@ impl Mdf {
             }
         }
         Ok(None)
+    }
+
+    /// First `(group, channel position)` named `name` in file order — unless
+    /// an unreadable name comes first, whose read error a scan in file order
+    /// reports.
+    fn find_any(&self, name: &str) -> Result<Option<(ChannelGroup<'_>, usize)>, MdfError> {
+        let lookup = self.lookup();
+        let hit = lookup.first_channel.get(name).copied();
+        match (hit, lookup.unreadable_channel) {
+            (Some((g, c)), unreadable) if unreadable.is_none_or(|u| (g, c) < u) => Ok(Some((self.group_at(g), c))),
+            (None, None) => Ok(None),
+            _ => {
+                for g in 0..lookup.locations.len() {
+                    if let Some(c) = self.position(g, name)? {
+                        return Ok(Some((self.group_at(g), c)));
+                    }
+                }
+                Ok(None)
+            }
+        }
     }
 
     fn lookup(&self) -> &Lookup {
@@ -588,8 +612,8 @@ impl Mdf {
         Ok(names)
     }
 
-    fn locate(&self, name: &str, group: Option<&str>) -> Result<(ChannelGroup<'_>, usize), MdfError> {
+    fn locate(&self, name: &str, group: &GroupRef) -> Result<(ChannelGroup<'_>, usize), MdfError> {
         self.find(name, group)?
-            .ok_or_else(|| MdfError::channel_not_found(name, group))
+            .ok_or_else(|| MdfError::channel_not_found_in(name, group))
     }
 }

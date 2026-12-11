@@ -17,7 +17,7 @@ use crate::parsing::record_stream::RecordCarry;
 use crate::signal::Signal;
 use crate::types::{
     logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo,
-    ConversionInfo, GroupInfo, ReadOptions, TimeRange, Window,
+    ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -3555,7 +3555,7 @@ impl MdfIndex {
 
     /// Metadata of the first channel named `name`, or `None`. Pass `group` to
     /// look only in the group(s) with that name.
-    pub fn channel(&self, name: &str, group: Option<&str>) -> Result<Option<ChannelInfo>, MdfError> {
+    pub fn channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ChannelInfo>, MdfError> {
         Ok(self.indexed_channel(name, group).map(IndexedChannel::info))
     }
 
@@ -3583,8 +3583,8 @@ impl MdfIndex {
     /// The raw [`IndexedChannel`] of the first channel named `name` (in the
     /// group(s) named `group`, when given). Rust-only access to the record
     /// layout behind [`channel`](Self::channel).
-    pub fn indexed_channel(&self, name: &str, group: Option<&str>) -> Option<&IndexedChannel> {
-        let (g, c) = self.locate_opt(name, group)?;
+    pub fn indexed_channel(&self, name: &str, group: impl Into<GroupRef>) -> Option<&IndexedChannel> {
+        let (g, c) = self.locate_opt(name, &group.into())?;
         self.channel_groups.get(g)?.channels.get(c)
     }
 
@@ -3610,18 +3610,36 @@ impl MdfIndex {
         }
     }
 
-    /// Position of a channel by name, optionally restricted to a group name.
-    pub(crate) fn locate_opt(&self, name: &str, group: Option<&str>) -> Option<(usize, usize)> {
+    /// Position of a channel by name, optionally restricted to a group (by
+    /// name or position).
+    pub(crate) fn locate_opt(&self, name: &str, group: &GroupRef) -> Option<(usize, usize)> {
         match group {
-            Some(group) => self.locate_in(group, name),
-            None => self.locate(name),
+            GroupRef::Any => self.locate(name),
+            GroupRef::Name(group) => self.locate_in(group, name),
+            GroupRef::Index(g) => self.locate_at(*g, name),
         }
     }
 
     /// [`locate_opt`](Self::locate_opt), erroring with `ChannelNotFound`.
-    pub(crate) fn locate_checked(&self, name: &str, group: Option<&str>) -> Result<(usize, usize), MdfError> {
+    pub(crate) fn locate_checked(&self, name: &str, group: &GroupRef) -> Result<(usize, usize), MdfError> {
         self.locate_opt(name, group)
-            .ok_or_else(|| MdfError::channel_not_found(name, group))
+            .ok_or_else(|| MdfError::channel_not_found_in(name, group))
+    }
+
+    /// Resolve a channel name in the group at position `g`, then in the time
+    /// group it references (MDF 4.2 remote master).
+    pub(crate) fn locate_at(&self, g: usize, name: &str) -> Option<(usize, usize)> {
+        if g >= self.channel_groups.len() {
+            return None;
+        }
+        let remote = self.time_group(g).filter(|&t| t != g);
+        std::iter::once(g).chain(remote).find_map(|g| {
+            self.channel_groups[g]
+                .channels
+                .iter()
+                .position(|ch| ch.name.as_deref() == Some(name))
+                .map(|c| (g, c))
+        })
     }
 
     /// Resolve a channel name to its `(group_index, channel_index)` position.
@@ -3730,7 +3748,7 @@ impl MdfIndex {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let (g, c) = self.locate_checked(name, options.group_name())?;
+        let (g, c) = self.locate_checked(name, options.group_ref())?;
         // Over a URL the channel and its time axis are fetched concurrently.
         #[cfg(feature = "http")]
         if let Source::Url(url) = self.require_source()? {
@@ -3763,7 +3781,7 @@ impl MdfIndex {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let targets = self.locate_all(names, options.group_name())?;
+        let targets = self.locate_all(names, options.group_ref())?;
         if targets.is_empty() {
             return Ok(Vec::new());
         }
@@ -3794,7 +3812,7 @@ impl MdfIndex {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let (g, c) = self.locate_checked(name, options.group_name())?;
+        let (g, c) = self.locate_checked(name, options.group_ref())?;
         if window == Window::All {
             return self.read_values_f64_via_source(g, c, options.raw);
         }
@@ -3863,8 +3881,8 @@ impl MdfIndex {
     /// First and last master (time) value of the group holding `name`, or
     /// `None` for an empty group. Reads just two records. Errors if the group
     /// has no master channel.
-    pub fn time_range(&self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError> {
-        let (g, c) = self.locate_checked(name, group)?;
+    pub fn time_range(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<TimeRange>, MdfError> {
+        let (g, c) = self.locate_checked(name, &group.into())?;
         // Over a URL only the master is read (in batched rounds), so skip
         // `source_reader`, which would also fetch channel `c`'s conversion.
         #[cfg(feature = "http")]
@@ -3946,7 +3964,7 @@ impl MdfIndex {
     ///
     /// Indexes built over the network record only a conversion's location;
     /// it is then fetched through the attached source on demand.
-    pub fn conversion(&self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError> {
+    pub fn conversion(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ConversionInfo>, MdfError> {
         Ok(self.conversion_block(name, group)?.as_ref().map(ConversionInfo::from))
     }
 
@@ -4004,7 +4022,7 @@ impl MdfIndex {
 
     /// Locate every name (in the group(s) named `group`, when given), failing
     /// with `ChannelNotFound` on the first unknown one.
-    pub(crate) fn locate_all<S: AsRef<str>>(&self, names: &[S], group: Option<&str>) -> Result<Vec<(usize, usize)>, MdfError> {
+    pub(crate) fn locate_all<S: AsRef<str>>(&self, names: &[S], group: &GroupRef) -> Result<Vec<(usize, usize)>, MdfError> {
         names.iter().map(|name| self.locate_checked(name.as_ref(), group)).collect()
     }
 
@@ -4552,8 +4570,8 @@ impl MdfIndex {
     ///
     /// This returns the raw [`ConversionBlock`]; [`conversion`](Self::conversion)
     /// is the contract method returning a plain [`ConversionInfo`].
-    pub fn conversion_block(&self, name: &str, group: Option<&str>) -> Result<Option<ConversionBlock>, MdfError> {
-        let (g, c) = self.locate_checked(name, group)?;
+    pub fn conversion_block(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ConversionBlock>, MdfError> {
+        let (g, c) = self.locate_checked(name, &group.into())?;
         let channel = &self.channel_groups[g].channels[c];
         if let Some(conv) = &channel.conversion {
             return Ok(Some(conv.clone()));
@@ -4781,8 +4799,8 @@ impl MdfIndex {
     ///
     /// Pass `group` to resolve the channel in the group(s) with that name.
     /// Refused for VLSD channels (use `read` / `values`).
-    pub fn byte_ranges(&self, name: &str, group: Option<&str>) -> Result<Vec<(u64, u64)>, MdfError> {
-        let (g, c) = self.locate_checked(name, group)?;
+    pub fn byte_ranges(&self, name: &str, group: impl Into<GroupRef>) -> Result<Vec<(u64, u64)>, MdfError> {
+        let (g, c) = self.locate_checked(name, &group.into())?;
         self.get_channel_byte_ranges(g, c)
     }
 
@@ -4797,9 +4815,9 @@ impl MdfIndex {
         name: &str,
         start_record: u64,
         record_count: u64,
-        group: Option<&str>,
+        group: impl Into<GroupRef>,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let (g, c) = self.locate_checked(name, group)?;
+        let (g, c) = self.locate_checked(name, &group.into())?;
         self.get_channel_byte_ranges_for_records(g, c, start_record, record_count)
     }
 
@@ -5027,7 +5045,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let (g, c) = self.index.locate_checked(name, options.group_name())?;
+        let (g, c) = self.index.locate_checked(name, options.group_ref())?;
         if window == Window::All {
             return self.read_signal(g, c, options.raw);
         }
@@ -5044,7 +5062,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let targets = self.index.locate_all(names, options.group_name())?;
+        let targets = self.index.locate_all(names, options.group_ref())?;
         self.index.read_many_at(&targets, window, options.raw, &mut self.reader)
     }
 
@@ -5053,7 +5071,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
-        let (g, c) = self.index.locate_checked(name, options.group_name())?;
+        let (g, c) = self.index.locate_checked(name, options.group_ref())?;
         if window == Window::All {
             return self.index.read_channel_values_as_f64(g, c, options.raw, &mut self.reader);
         }
@@ -5063,15 +5081,15 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
 
     /// Rust-only: all samples of a channel as decoded values (no time axis),
     /// keeping text and byte values that `values` would turn into `NaN`.
-    pub fn decoded_values(&mut self, name: &str, group: Option<&str>) -> Result<Vec<Option<DecodedValue>>, MdfError> {
-        let (g, c) = self.index.locate_checked(name, group)?;
+    pub fn decoded_values(&mut self, name: &str, group: impl Into<GroupRef>) -> Result<Vec<Option<DecodedValue>>, MdfError> {
+        let (g, c) = self.index.locate_checked(name, &group.into())?;
         self.index.read_channel_values(g, c, false, &mut self.reader)
     }
 
     /// First and last master (time) value of the group holding `name` — see
     /// [`MdfIndex::time_range`].
-    pub fn time_range(&mut self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError> {
-        let (g, c) = self.index.locate_checked(name, group)?;
+    pub fn time_range(&mut self, name: &str, group: impl Into<GroupRef>) -> Result<Option<TimeRange>, MdfError> {
+        let (g, c) = self.index.locate_checked(name, &group.into())?;
         self.index.time_range_at(g, c, &mut self.reader)
     }
 
@@ -5280,7 +5298,7 @@ mod url_read_tests {
             assert!(index.channel_groups.iter().any(|g| g.data_blocks.len() > 1), "several data blocks");
             let url = serve(std::fs::read(path).unwrap());
             let names = ["A", "t", "B", "A"];
-            let targets = index.locate_all(&names, None).unwrap();
+            let targets = index.locate_all(&names, &crate::GroupRef::Any).unwrap();
             let option_sets = [
                 ReadOptions::new(),
                 ReadOptions::new().raw(true),

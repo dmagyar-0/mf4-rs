@@ -325,6 +325,16 @@ def build_scenario_file(path):
     w.start_data_block(g)
     w.finish_data_block(g)
 
+    # A second group named "Engine", repeating channel names of the first:
+    # reachable only by its position in `groups` (3).
+    g = w.add_channel_group("Engine")
+    w.add_time_channel(g, "Time")
+    w.add_float_channel(g, "Speed")
+    w.start_data_block(g)
+    for i in range(2):
+        w.write_record(g, [float(i), 100.0 + i])
+    w.finish_data_block(g)
+
     w.add_attachment("data.bin", bytes(i % 10 for i in range(200)), compress=True)
 
     w.finalize()

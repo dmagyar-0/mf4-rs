@@ -23,13 +23,13 @@ export interface WasmMdf {
   channelNames(): string[];
   groups(): unknown;
   group(name: string): unknown;
-  channel(name: string, group?: string | null): unknown;
-  read(name: string, group: string | null | undefined, window: unknown): unknown;
-  readMany(names: string[], group: string | null | undefined, window: unknown): unknown;
+  channel(name: string, group?: string | number | null): unknown;
+  read(name: string, group: string | number | null | undefined, window: unknown): unknown;
+  readMany(names: string[], group: string | number | null | undefined, window: unknown): unknown;
   startTimeNs(): bigint | undefined;
-  values(name: string, group: string | null | undefined, window: unknown): Float64Array;
-  timeRange(name: string, group?: string | null): unknown;
-  conversion(name: string, group?: string | null): unknown;
+  values(name: string, group: string | number | null | undefined, window: unknown): Float64Array;
+  timeRange(name: string, group?: string | number | null): unknown;
+  conversion(name: string, group?: string | number | null): unknown;
   attachments(): unknown;
   attachmentData(index: number): Uint8Array;
 }
@@ -44,21 +44,21 @@ export interface WasmMdfIndex {
   attachments(): unknown;
   attachmentRange(index: number): Float64Array;
   attachmentFromBytes(index: number, bytes: Uint8Array): Uint8Array;
-  byteRanges(name: string, group?: string | null): unknown;
+  byteRanges(name: string, group?: string | number | null): unknown;
   byteRangesForRecords(
     name: string,
     start_record: bigint,
     record_count: bigint,
-    group?: string | null,
+    group?: string | number | null,
   ): unknown;
   channelNames(): string[];
   fileSize(): number;
   groups(): unknown;
   group(name: string): unknown;
-  channel(name: string, group?: string | null): unknown;
+  channel(name: string, group?: string | number | null): unknown;
   conversionRangesStep(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     with_master: boolean,
     ranges: unknown,
     fragments: unknown,
@@ -66,7 +66,7 @@ export interface WasmMdfIndex {
   ): WasmBuildStep;
   conversionRangesManyStep(
     names: string[],
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     with_master: boolean,
     ranges: unknown,
     fragments: unknown,
@@ -74,43 +74,43 @@ export interface WasmMdfIndex {
   ): WasmBuildStep;
   readFromFragments(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: unknown,
     fragments: unknown,
     raw?: boolean | null,
   ): unknown;
-  signalByteRanges(name: string, group?: string | null, withMaster?: boolean | null): unknown;
+  signalByteRanges(name: string, group?: string | number | null, withMaster?: boolean | null): unknown;
   startTimeNs(): bigint | undefined;
   conversionStep(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: unknown,
     fragments: unknown,
   ): { done: boolean; needed?: [number, number][]; conversion?: unknown };
   readWindowStep(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     window: unknown,
     ranges: unknown,
     fragments: unknown,
   ): WasmWindowStep;
   readManyStep(
     names: string[],
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     window: unknown,
     ranges: unknown,
     fragments: unknown,
   ): { done: boolean; needed?: [number, number][]; signals?: unknown };
   valuesWindowStep(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     window: unknown,
     ranges: unknown,
     fragments: unknown,
   ): { done: boolean; needed?: [number, number][]; values?: Float64Array };
   timeRangeStep(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: unknown,
     fragments: unknown,
   ): { done: boolean; needed?: [number, number][]; range?: unknown };
@@ -118,7 +118,7 @@ export interface WasmMdfIndex {
   validate(): void;
   valuesFromFragments(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: unknown,
     fragments: unknown,
     raw?: boolean | null,

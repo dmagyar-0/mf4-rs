@@ -21,7 +21,7 @@ use crate::parsing::decoder::DecodedValue;
 use crate::error::MdfError;
 use crate::block_layout::{BlockInfo, FileLayout, GapInfo, LinkInfo};
 use crate::signal::Signal;
-use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
+use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange};
 
 // Base exception for every mf4_rs error.
 create_exception!(mf4_rs, MdfException, pyo3::exceptions::PyException);
@@ -470,12 +470,46 @@ fn time_range_to_py(range: Option<TimeRange>) -> Option<(f64, f64)> {
     range.map(|r| (r.start, r.end))
 }
 
-/// Parse a ``__getitem__`` key into ``(channel_name, optional_group_name)``.
+/// The ``group`` argument: a group name (``str``) or a position in
+/// ``groups`` (``int``). A position picks one group when several share a
+/// name (or have none).
+#[derive(Debug, Clone)]
+pub struct PyGroup(GroupRef);
+
+impl<'py> FromPyObject<'py> for PyGroup {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if let Ok(name) = ob.extract::<String>() {
+            return Ok(PyGroup(GroupRef::Name(name)));
+        }
+        if !ob.is_instance_of::<pyo3::types::PyBool>() {
+            if let Ok(index) = ob.extract::<usize>() {
+                return Ok(PyGroup(GroupRef::Index(index)));
+            }
+        }
+        Err(pyo3::exceptions::PyTypeError::new_err(
+            "group must be a group name (str) or a non-negative position in groups (int)",
+        ))
+    }
+}
+
+impl pyo3_stub_gen::PyStubType for PyGroup {
+    fn type_output() -> pyo3_stub_gen::TypeInfo {
+        pyo3_stub_gen::TypeInfo { name: "typing.Union[builtins.str, builtins.int]".to_string(), import: Default::default() }
+    }
+}
+
+/// An optional ``group`` argument as a [`GroupRef`].
+fn group_ref(group: Option<PyGroup>) -> GroupRef {
+    group.map_or(GroupRef::Any, |g| g.0)
+}
+
+/// Parse a ``__getitem__`` key into ``(channel_name, group)``.
 ///
 /// Accepts a plain ``str`` (``obj["Speed"]``) or a ``(name, group)`` tuple
-/// (``obj["Speed", "Engine"]``) for disambiguating duplicate channel names.
-fn parse_lookup_key(key: &Bound<'_, PyAny>) -> PyResult<(String, Option<String>)> {
-    if let Ok((name, group)) = key.extract::<(String, String)>() {
+/// (``obj["Speed", "Engine"]`` or ``obj["Speed", 2]``) for disambiguating
+/// duplicate channel names.
+fn parse_lookup_key(key: &Bound<'_, PyAny>) -> PyResult<(String, Option<PyGroup>)> {
+    if let Ok((name, group)) = key.extract::<(String, PyGroup)>() {
         Ok((name, Some(group)))
     } else if let Ok(name) = key.extract::<String>() {
         Ok((name, None))
@@ -566,10 +600,11 @@ impl PyMDF {
     /// Parameters
     /// ----------
     /// name : str
-    /// group : Optional[str]
-    ///     Look only in the group(s) with this name.
-    fn channel(&self, name: &str, group: Option<&str>) -> PyResult<Option<PyChannelInfo>> {
-        Ok(self.mdf.channel(name, group)?.map(Into::into))
+    /// group : Optional[str | int]
+    ///     Look only in the group(s) with this name, or in the group at this
+    ///     position in ``groups``.
+    fn channel(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<PyChannelInfo>> {
+        Ok(self.mdf.channel(name, group_ref(group))?.map(Into::into))
     }
 
     /// Read a channel as a :class:`Signal`: its values (conversions applied)
@@ -579,9 +614,11 @@ impl PyMDF {
     /// ----------
     /// name : str
     ///     Channel name (case-sensitive).
-    /// group : Optional[str]
-    ///     Look only in the group(s) with this name. Use it when the same
-    ///     channel name (e.g. ``"Time"``) appears in several groups.
+    /// group : Optional[str | int]
+    ///     Look only in the group(s) with this name, or in the group at this
+    ///     position in ``groups``. Use it when the same channel name (e.g.
+    ///     ``"Time"``) appears in several groups; a position picks one group
+    ///     when several share a name (or have none).
     /// start_time, end_time : Optional[float]
     ///     Inclusive time window, in the master channel's unit (seconds
     ///     relative to the measurement start). Omitted bounds are open.
@@ -600,14 +637,14 @@ impl PyMDF {
         &self,
         py: Python,
         name: &str,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<PySignal> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         // Decode without holding the GIL so other Python threads can run.
         let signal = py.allow_threads(|| self.mdf.read(name, &options))?;
@@ -636,14 +673,14 @@ impl PyMDF {
         &self,
         py: Python,
         names: Vec<String>,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<Vec<PySignal>> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         let signals = py.allow_threads(|| self.mdf.read_many(&names, &options))?;
         let start = self.mdf.start_time_ns();
@@ -657,14 +694,14 @@ impl PyMDF {
         &self,
         py: Python,
         name: &str,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<PyObject> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         let values = py.allow_threads(|| self.mdf.values(name, &options))?;
         Ok(PyArray1::from_vec_bound(py, values).into())
@@ -676,13 +713,13 @@ impl PyMDF {
     /// several groups, e.g. ``mdf["Speed", "Engine"]``.
     fn __getitem__(&self, py: Python, key: &Bound<'_, PyAny>) -> PyResult<PySignal> {
         let (name, group) = parse_lookup_key(key)?;
-        self.read(py, &name, group.as_deref(), None, None, None, None, None)
+        self.read(py, &name, group, None, None, None, None, None)
     }
 
     /// First and last master (time) value of the group holding ``name`` as a
     /// ``(start, end)`` tuple, or ``None`` for an empty group.
-    fn time_range(&self, name: &str, group: Option<&str>) -> PyResult<Option<(f64, f64)>> {
-        Ok(time_range_to_py(self.mdf.time_range(name, group)?))
+    fn time_range(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<(f64, f64)>> {
+        Ok(time_range_to_py(self.mdf.time_range(name, group_ref(group))?))
     }
 
     /// The conversion ``read`` / ``values`` apply to channel ``name``, fully
@@ -693,8 +730,8 @@ impl PyMDF {
     /// ``physical_range`` (only when ``flags`` bit 1 marks it valid),
     /// ``formula``, ``texts`` (``{ref index: text}``),
     /// ``refs`` (``{ref index: nested conversion}``) and ``default``.
-    fn conversion(&self, py: Python, name: &str, group: Option<&str>) -> PyResult<PyObject> {
-        optional_conversion_to_py(py, self.mdf.conversion(name, group)?)
+    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<PyObject> {
+        optional_conversion_to_py(py, self.mdf.conversion(name, group_ref(group))?)
     }
 
     /// Every file attachment (``##AT`` block), in file order. Reads no
@@ -861,10 +898,11 @@ impl PyMdfIndex {
     /// Parameters
     /// ----------
     /// name : str
-    /// group : Optional[str]
-    ///     Look only in the group(s) with this name.
-    fn channel(&self, name: &str, group: Option<&str>) -> PyResult<Option<PyChannelInfo>> {
-        Ok(self.index.channel(name, group)?.map(Into::into))
+    /// group : Optional[str | int]
+    ///     Look only in the group(s) with this name, or in the group at this
+    ///     position in ``groups``.
+    fn channel(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<PyChannelInfo>> {
+        Ok(self.index.channel(name, group_ref(group))?.map(Into::into))
     }
 
     /// Read a channel as a :class:`Signal`, fetching only the bytes it needs
@@ -878,8 +916,9 @@ impl PyMdfIndex {
     /// ----------
     /// name : str
     ///     Channel name (case-sensitive).
-    /// group : Optional[str]
-    ///     Look only in the group(s) with this name.
+    /// group : Optional[str | int]
+    ///     Look only in the group(s) with this name, or in the group at this
+    ///     position in ``groups``.
     /// start_time, end_time : Optional[float]
     ///     Inclusive time window, in the master channel's unit (seconds
     ///     relative to the measurement start). Omitted bounds are open.
@@ -900,14 +939,14 @@ impl PyMdfIndex {
         &self,
         py: Python,
         name: &str,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<PySignal> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         // Release the GIL during the (potentially blocking, e.g. HTTP) read.
         let signal = py.allow_threads(|| self.index.read(name, &options))?;
@@ -938,14 +977,14 @@ impl PyMdfIndex {
         &self,
         py: Python,
         names: Vec<String>,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<Vec<PySignal>> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         let signals = py.allow_threads(|| self.index.read_many(&names, &options))?;
         let start = self.index.start_time_ns();
@@ -959,14 +998,14 @@ impl PyMdfIndex {
         &self,
         py: Python,
         name: &str,
-        group: Option<&str>,
+        group: Option<PyGroup>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
     ) -> PyResult<PyObject> {
-        let options = ReadOptions::from_parts(group, start_time, end_time, start_record, record_count)
+        let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         let values = py.allow_threads(|| self.index.values(name, &options))?;
         Ok(PyArray1::from_vec_bound(py, values).into())
@@ -978,14 +1017,14 @@ impl PyMdfIndex {
     /// several groups, e.g. ``idx["Speed", "Engine"]``.
     fn __getitem__(&self, py: Python, key: &Bound<'_, PyAny>) -> PyResult<PySignal> {
         let (name, group) = parse_lookup_key(key)?;
-        self.read(py, &name, group.as_deref(), None, None, None, None, None)
+        self.read(py, &name, group, None, None, None, None, None)
     }
 
     /// First and last master (time) value of the group holding ``name`` as a
     /// ``(start, end)`` tuple, or ``None`` for an empty group. Reads just two
     /// records from the ``source``.
-    fn time_range(&self, py: Python, name: &str, group: Option<&str>) -> PyResult<Option<(f64, f64)>> {
-        let range = py.allow_threads(|| self.index.time_range(name, group))?;
+    fn time_range(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Option<(f64, f64)>> {
+        let range = { let group = group_ref(group); py.allow_threads(|| self.index.time_range(name, group)) }?;
         Ok(time_range_to_py(range))
     }
 
@@ -995,8 +1034,8 @@ impl PyMdfIndex {
     ///
     /// Indexes built from a URL fetch the conversion from the ``source`` on
     /// demand.
-    fn conversion(&self, py: Python, name: &str, group: Option<&str>) -> PyResult<PyObject> {
-        let info = py.allow_threads(|| self.index.conversion(name, group))?;
+    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<PyObject> {
+        let info = { let group = group_ref(group); py.allow_threads(|| self.index.conversion(name, group)) }?;
         optional_conversion_to_py(py, info)
     }
 
@@ -1027,8 +1066,8 @@ impl PyMdfIndex {
     /// Each range is one span per data block and includes the bytes of the
     /// group's other channels lying between this channel's samples. Refused
     /// for variable-length (VLSD) channels: use ``read`` / ``values``.
-    fn byte_ranges(&self, name: &str, group: Option<&str>) -> PyResult<Vec<(u64, u64)>> {
-        Ok(self.index.byte_ranges(name, group)?)
+    fn byte_ranges(&self, name: &str, group: Option<PyGroup>) -> PyResult<Vec<(u64, u64)>> {
+        Ok(self.index.byte_ranges(name, group_ref(group))?)
     }
 
     /// :py:meth:`byte_ranges` for the record window
@@ -1038,9 +1077,9 @@ impl PyMdfIndex {
         name: &str,
         start_record: u64,
         record_count: u64,
-        group: Option<&str>,
+        group: Option<PyGroup>,
     ) -> PyResult<Vec<(u64, u64)>> {
-        Ok(self.index.byte_ranges_for_records(name, start_record, record_count, group)?)
+        Ok(self.index.byte_ranges_for_records(name, start_record, record_count, group_ref(group))?)
     }
 }
 

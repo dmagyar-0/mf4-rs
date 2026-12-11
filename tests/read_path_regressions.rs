@@ -498,7 +498,7 @@ fn scan(axis: &[f64], t0: Option<f64>, t1: Option<f64>) -> (usize, usize) {
 }
 
 fn check_windows(mdf: &Mdf, name: &str, group: Option<&str>, raw: bool) -> Result<(), MdfError> {
-    let base = ReadOptions { group: group.map(str::to_string), raw, ..Default::default() };
+    let base = ReadOptions { group: group.into(), raw, ..Default::default() };
     let whole = mdf.read(name, &base)?;
     let n = whole.values.len();
     let axis = if whole.timestamps.is_empty() { mdf.values(name, &ReadOptions { raw: false, ..base.clone() })? } else { whole.timestamps.clone() };
@@ -607,7 +607,7 @@ fn mdf_lookups_keep_their_error_behaviour() -> Result<(), MdfError> {
         Err(MdfError::TooShortBuffer { .. }) => {}
         other => panic!("{what}: expected the name read error, got {other:?}"),
     };
-    let in_group = |g: Option<&str>| ReadOptions { group: g.map(str::to_string), ..Default::default() };
+    let in_group = |g: Option<&str>| ReadOptions { group: g.into(), ..Default::default() };
 
     // `Val`'s name link points past the end of the file.
     let (path, mut b) = three_channels("broken_channel_name.mf4")?;

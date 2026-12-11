@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use mf4_rs::{
-    AttachmentInfo, ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, Mdf, MdfError, MdfIndex, MdfWriter,
+    AttachmentInfo, ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, GroupRef, Mdf, MdfError, MdfIndex, MdfWriter,
     ReadOptions, Signal, TimeRange,
 };
 use serde_json::Value;
@@ -224,14 +224,14 @@ fn write_fixture(path: &Path) -> Result<(), MdfError> {
 trait Reader {
     fn groups(&mut self) -> Vec<GroupInfo>;
     fn group(&mut self, name: &str) -> Option<GroupInfo>;
-    fn channel(&mut self, name: &str, group: Option<&str>) -> Option<ChannelInfo>;
+    fn channel(&mut self, name: &str, group: GroupRef) -> Option<ChannelInfo>;
     fn channel_names(&mut self) -> Vec<String>;
     fn start_time_ns(&mut self) -> Option<u64>;
     fn read(&mut self, name: &str, options: &ReadOptions) -> Result<Signal, MdfError>;
     fn read_many(&mut self, names: &[&str], options: &ReadOptions) -> Result<Vec<Signal>, MdfError>;
     fn values(&mut self, name: &str, options: &ReadOptions) -> Result<Vec<f64>, MdfError>;
-    fn time_range(&mut self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError>;
-    fn conversion(&mut self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError>;
+    fn time_range(&mut self, name: &str, group: GroupRef) -> Result<Option<TimeRange>, MdfError>;
+    fn conversion(&mut self, name: &str, group: GroupRef) -> Result<Option<ConversionInfo>, MdfError>;
     fn attachments(&mut self) -> Vec<AttachmentInfo>;
     fn attachment_data(&mut self, index: usize) -> Result<Vec<u8>, MdfError>;
 }
@@ -245,7 +245,7 @@ macro_rules! impl_reader {
             fn group(&mut self, name: &str) -> Option<GroupInfo> {
                 self.$meta().group(name).unwrap()
             }
-            fn channel(&mut self, name: &str, group: Option<&str>) -> Option<ChannelInfo> {
+            fn channel(&mut self, name: &str, group: GroupRef) -> Option<ChannelInfo> {
                 self.$meta().channel(name, group).unwrap()
             }
             fn channel_names(&mut self) -> Vec<String> {
@@ -263,10 +263,10 @@ macro_rules! impl_reader {
             fn values(&mut self, name: &str, options: &ReadOptions) -> Result<Vec<f64>, MdfError> {
                 <$ty>::values(self, name, options)
             }
-            fn time_range(&mut self, name: &str, group: Option<&str>) -> Result<Option<TimeRange>, MdfError> {
+            fn time_range(&mut self, name: &str, group: GroupRef) -> Result<Option<TimeRange>, MdfError> {
                 <$ty>::time_range(self, name, group)
             }
-            fn conversion(&mut self, name: &str, group: Option<&str>) -> Result<Option<ConversionInfo>, MdfError> {
+            fn conversion(&mut self, name: &str, group: GroupRef) -> Result<Option<ConversionInfo>, MdfError> {
                 self.$meta().conversion(name, group)
             }
             fn attachments(&mut self) -> Vec<AttachmentInfo> {
@@ -340,7 +340,7 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         assert_eq!(reader.group("Nope"), None, "{label}: missing group");
         assert_eq!(reader.channel_names(), Reader::channel_names(&mut mdf), "{label}: channel_names");
         assert_eq!(reader.start_time_ns(), Some(1_700_000_000_000_000_000), "{label}: start time");
-        assert_eq!(reader.channel("Nope", None), None, "{label}: missing channel");
+        assert_eq!(reader.channel("Nope", GroupRef::Any), None, "{label}: missing channel");
         assert_eq!(reader.attachments(), Reader::attachments(&mut mdf), "{label}: attachments");
         for i in 0..3 {
             match (reader.attachment_data(i), Reader::attachment_data(&mut mdf, i)) {
@@ -351,20 +351,20 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         }
 
         for name in ["Time", "Speed", "Gear", "Label", "Raw"] {
-            for group in [None, Some("Body")] {
+            for group in [GroupRef::Any, GroupRef::from("Body"), GroupRef::Index(1)] {
                 assert_eq!(
-                    reader.channel(name, group),
-                    Reader::channel(&mut mdf, name, group),
+                    reader.channel(name, group.clone()),
+                    Reader::channel(&mut mdf, name, group.clone()),
                     "{label}: channel {name}"
                 );
                 assert_eq!(
-                    reader.time_range(name, group)?,
-                    Reader::time_range(&mut mdf, name, group)?,
+                    reader.time_range(name, group.clone())?,
+                    Reader::time_range(&mut mdf, name, group.clone())?,
                     "{label}: time_range {name}"
                 );
                 assert_eq!(
-                    reader.conversion(name, group)?,
-                    Reader::conversion(&mut mdf, name, group)?,
+                    reader.conversion(name, group.clone())?,
+                    Reader::conversion(&mut mdf, name, group.clone())?,
                     "{label}: conversion {name}"
                 );
             }
@@ -404,8 +404,8 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         let missing = ReadOptions::new().group("Engine");
         assert!(matches!(reader.read("Nope", &missing), Err(MdfError::ChannelNotFound { .. })), "{label}");
         assert!(matches!(reader.values("Nope", &missing), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        assert!(matches!(reader.time_range("Nope", None), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        assert!(matches!(reader.conversion("Nope", None), Err(MdfError::ChannelNotFound { .. })), "{label}");
+        assert!(matches!(reader.time_range("Nope", GroupRef::Any), Err(MdfError::ChannelNotFound { .. })), "{label}");
+        assert!(matches!(reader.conversion("Nope", GroupRef::Any), Err(MdfError::ChannelNotFound { .. })), "{label}");
         let both = ReadOptions { start_time: Some(0.0), start_record: Some(0), ..ReadOptions::default() };
         assert!(matches!(reader.read("Speed", &both), Err(MdfError::InvalidArgument(_))), "{label}");
         let past_end = ReadOptions::new().records(15, 10);
@@ -489,6 +489,17 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
     w.start_data_block(&g)?;
     w.finish_data_block(&g)?;
 
+    // A second group named "Engine", repeating channel names of the first:
+    // reachable only by its position in `groups()` (3).
+    let g = w.add_channel_group(Some("Engine"))?;
+    w.add_time_channel(&g, "Time")?;
+    w.add_float_channel(&g, "Speed")?;
+    w.start_data_block(&g)?;
+    for i in 0..2u32 {
+        w.write_record(&g, &[DecodedValue::Float(i as f64), DecodedValue::Float(100.0 + i as f64)])?;
+    }
+    w.finish_data_block(&g)?;
+
     let data: Vec<u8> = (0..200u32).map(|i| (i % 10) as u8).collect();
     w.add_attachment("data.bin", &data, None, None, true)?;
 
@@ -497,12 +508,21 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
 
 fn case_options(case: &Value) -> ReadOptions {
     ReadOptions {
-        group: case["group"].as_str().map(str::to_string),
+        group: case_group(case),
         start_time: case["start_time"].as_f64(),
         end_time: case["end_time"].as_f64(),
         start_record: case["start_record"].as_u64(),
         record_count: case["record_count"].as_u64(),
         raw: case["raw"].as_bool().unwrap_or(false),
+    }
+}
+
+/// A case's `group`: a name (string) or a position in `groups()` (number).
+fn case_group(case: &Value) -> GroupRef {
+    match &case["group"] {
+        Value::String(name) => GroupRef::Name(name.clone()),
+        Value::Number(n) => GroupRef::Index(n.as_u64().unwrap() as usize),
+        _ => GroupRef::Any,
     }
 }
 
@@ -616,12 +636,12 @@ fn dump(reader: &mut dyn Reader, scenario: &Value) -> Value {
     }
     let mut channels = serde_json::Map::new();
     for case in scenario["channel_cases"].as_array().unwrap() {
-        let (name, group) = (case["name"].as_str().unwrap(), case["group"].as_str());
-        let time_range = match reader.time_range(name, group) {
+        let (name, group) = (case["name"].as_str().unwrap(), case_group(case));
+        let time_range = match reader.time_range(name, group.clone()) {
             Ok(range) => serde_json::to_value(range.map(|r| [r.start, r.end])).unwrap(),
             Err(e) => error_kind(&e),
         };
-        let conversion = match reader.conversion(name, group) {
+        let conversion = match reader.conversion(name, group.clone()) {
             Ok(info) => serde_json::to_value(info).unwrap(),
             Err(e) => error_kind(&e),
         };

@@ -339,19 +339,20 @@ class Mdf:
         """
         ...
 
-    def channel(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Optional[ChannelInfo]:
+    def channel(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Optional[ChannelInfo]:
         r"""
         Metadata of the first channel named ``name``, or ``None``.
         
         Parameters
         ----------
         name : str
-        group : Optional[str]
-            Look only in the group(s) with this name.
+        group : Optional[str | int]
+            Look only in the group(s) with this name, or in the group at this
+            position in ``groups``.
         """
         ...
 
-    def read(self, name:builtins.str, group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> Signal:
+    def read(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> Signal:
         r"""
         Read a channel as a :class:`Signal`: its values (conversions applied)
         paired with the group's time axis.
@@ -360,9 +361,11 @@ class Mdf:
         ----------
         name : str
             Channel name (case-sensitive).
-        group : Optional[str]
-            Look only in the group(s) with this name. Use it when the same
-            channel name (e.g. ``"Time"``) appears in several groups.
+        group : Optional[str | int]
+            Look only in the group(s) with this name, or in the group at this
+            position in ``groups``. Use it when the same channel name (e.g.
+            ``"Time"``) appears in several groups; a position picks one group
+            when several share a name (or have none).
         start_time, end_time : Optional[float]
             Inclusive time window, in the master channel's unit (seconds
             relative to the measurement start). Omitted bounds are open.
@@ -380,7 +383,7 @@ class Mdf:
         """
         ...
 
-    def read_many(self, names:typing.Sequence[builtins.str], group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> builtins.list[Signal]:
+    def read_many(self, names:typing.Sequence[builtins.str], group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> builtins.list[Signal]:
         r"""
         Read several channels at once, with the same options for all of
         them: a list with one :py:class:`Signal` per name, in order.
@@ -403,7 +406,7 @@ class Mdf:
         """
         ...
 
-    def values(self, name:builtins.str, group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> typing.Any:
+    def values(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> typing.Any:
         r"""
         Read a numeric channel as a plain numpy ``float64`` array (no
         timestamps). Conversions are applied unless ``raw=True``; invalid and
@@ -420,14 +423,14 @@ class Mdf:
         """
         ...
 
-    def time_range(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Optional[tuple[builtins.float, builtins.float]]:
+    def time_range(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Optional[tuple[builtins.float, builtins.float]]:
         r"""
         First and last master (time) value of the group holding ``name`` as a
         ``(start, end)`` tuple, or ``None`` for an empty group.
         """
         ...
 
-    def conversion(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Any:
+    def conversion(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Any:
         r"""
         The conversion ``read`` / ``values`` apply to channel ``name``, fully
         resolved, or ``None`` when the channel has none.
@@ -562,19 +565,20 @@ class MdfIndex:
         """
         ...
 
-    def channel(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Optional[ChannelInfo]:
+    def channel(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Optional[ChannelInfo]:
         r"""
         Metadata of the first channel named ``name``, or ``None``.
         
         Parameters
         ----------
         name : str
-        group : Optional[str]
-            Look only in the group(s) with this name.
+        group : Optional[str | int]
+            Look only in the group(s) with this name, or in the group at this
+            position in ``groups``.
         """
         ...
 
-    def read(self, name:builtins.str, group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> Signal:
+    def read(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> Signal:
         r"""
         Read a channel as a :class:`Signal`, fetching only the bytes it needs
         from the ``source``.
@@ -587,8 +591,9 @@ class MdfIndex:
         ----------
         name : str
             Channel name (case-sensitive).
-        group : Optional[str]
-            Look only in the group(s) with this name.
+        group : Optional[str | int]
+            Look only in the group(s) with this name, or in the group at this
+            position in ``groups``.
         start_time, end_time : Optional[float]
             Inclusive time window, in the master channel's unit (seconds
             relative to the measurement start). Omitted bounds are open.
@@ -608,7 +613,7 @@ class MdfIndex:
         """
         ...
 
-    def read_many(self, names:typing.Sequence[builtins.str], group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> builtins.list[Signal]:
+    def read_many(self, names:typing.Sequence[builtins.str], group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> builtins.list[Signal]:
         r"""
         Read several channels at once, with the same options for all of
         them: a list with one :py:class:`Signal` per name, in order.
@@ -633,7 +638,7 @@ class MdfIndex:
         """
         ...
 
-    def values(self, name:builtins.str, group:typing.Optional[builtins.str] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> typing.Any:
+    def values(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None, start_time:typing.Optional[builtins.float] = None, end_time:typing.Optional[builtins.float] = None, start_record:typing.Optional[builtins.int] = None, record_count:typing.Optional[builtins.int] = None, raw:typing.Optional[builtins.bool] = None) -> typing.Any:
         r"""
         Read a numeric channel as a plain numpy ``float64`` array (no
         timestamps). Conversions are applied unless ``raw=True``; invalid and
@@ -650,7 +655,7 @@ class MdfIndex:
         """
         ...
 
-    def time_range(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Optional[tuple[builtins.float, builtins.float]]:
+    def time_range(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Optional[tuple[builtins.float, builtins.float]]:
         r"""
         First and last master (time) value of the group holding ``name`` as a
         ``(start, end)`` tuple, or ``None`` for an empty group. Reads just two
@@ -658,7 +663,7 @@ class MdfIndex:
         """
         ...
 
-    def conversion(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> typing.Any:
+    def conversion(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> typing.Any:
         r"""
         The conversion ``read`` / ``values`` apply to channel ``name``, fully
         resolved, or ``None`` when the channel has none. See
@@ -683,7 +688,7 @@ class MdfIndex:
         """
         ...
 
-    def byte_ranges(self, name:builtins.str, group:typing.Optional[builtins.str] = None) -> builtins.list[tuple[builtins.int, builtins.int]]:
+    def byte_ranges(self, name:builtins.str, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> builtins.list[tuple[builtins.int, builtins.int]]:
         r"""
         ``(offset, length)`` byte ranges of the file holding a channel's
         samples — for issuing range requests yourself.
@@ -694,7 +699,7 @@ class MdfIndex:
         """
         ...
 
-    def byte_ranges_for_records(self, name:builtins.str, start_record:builtins.int, record_count:builtins.int, group:typing.Optional[builtins.str] = None) -> builtins.list[tuple[builtins.int, builtins.int]]:
+    def byte_ranges_for_records(self, name:builtins.str, start_record:builtins.int, record_count:builtins.int, group:typing.Optional[typing.Union[builtins.str, builtins.int]] = None) -> builtins.list[tuple[builtins.int, builtins.int]]:
         r"""
         :py:meth:`byte_ranges` for the record window
         ``[start_record, start_record + record_count)``.

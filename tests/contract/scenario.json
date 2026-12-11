@@ -4,6 +4,8 @@
     "file with its own MdfWriter (see `build_scenario_file` in tests/api_contract.rs,",
     "tests/test_api_contract.py and js/test/contract.test.ts), answers the calls listed",
     "here with both Mdf and MdfIndex, and must reproduce tests/contract/golden.json.",
+    "A `group` is a group name (string) or a position in groups() (number): the file",
+    "has two groups named \"Engine\" (positions 0 and 3) with the same channel names.",
     "Regenerate the golden file with: UPDATE_GOLDEN=1 cargo test --test api_contract"
   ],
   "read_cases": [
@@ -42,7 +44,15 @@
     { "name": "Label", "raw": true },
     { "name": "Blob", "raw": true },
     { "name": "Count", "group": "NoMaster", "raw": true },
-    { "name": "Nope", "raw": true }
+    { "name": "Nope", "raw": true },
+    { "name": "Speed", "group": 3 },
+    { "name": "Speed", "group": 3, "start_time": 1.0 },
+    { "name": "Speed", "group": 3, "raw": true },
+    { "name": "Time", "group": 3 },
+    { "name": "Speed", "group": 0, "start_record": 4, "record_count": 1 },
+    { "name": "Count", "group": 1 },
+    { "name": "Speed", "group": 1 },
+    { "name": "Speed", "group": 4 }
   ],
   "read_many_cases": [
     { "names": ["Speed", "Gear", "Time", "Label"] },
@@ -51,7 +61,9 @@
     { "names": ["Speed", "Gear"], "raw": true },
     { "names": ["Value"], "group": "Empty", "start_time": 0.0 },
     { "names": ["Speed", "Nope"] },
-    { "names": [] }
+    { "names": [] },
+    { "names": ["Speed", "Time"], "group": 3 },
+    { "names": ["Speed", "Count"], "group": 3 }
   ],
   "channel_cases": [
     { "name": "Speed" },
@@ -62,7 +74,11 @@
     { "name": "Count" },
     { "name": "Value", "group": "Empty" },
     { "name": "Speed", "group": "NoMaster" },
-    { "name": "Nope" }
+    { "name": "Nope" },
+    { "name": "Speed", "group": 3 },
+    { "name": "Speed", "group": 0 },
+    { "name": "Count", "group": 1 },
+    { "name": "Speed", "group": 4 }
   ],
   "attachment_cases": [0, 1, 2],
   "write_cases": {
