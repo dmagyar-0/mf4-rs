@@ -5,7 +5,7 @@
 //!   * the output has the same number of `##DG`, `##CG`, and `##CN` blocks
 //!   * each output `##DG` carries exactly one `##CG` (same as the source)
 //!   * the cut window's records read back correctly from both groups
-//!   * the file is smaller than the source (less data, same skeleton)
+//!   * the data blocks are smaller than the source's (same skeleton)
 //!
 //! Note: the high-level writer API (`add_channel_group`) always creates a
 //! fresh `##DG` per channel group, so we can't easily author a 1-DG / N-CG
@@ -159,8 +159,15 @@ fn cut_preserves_multi_dg_topology() -> Result<(), MdfError> {
     assert_eq!(in_cg, out_cg, "CG count differs");
     assert_eq!(in_cn, out_cn, "CN count differs");
     assert_eq!(in_dt, out_dt, "DT count differs");
-    // File must shrink (less data, same skeleton).
-    assert!(out_size < in_size, "cut file ({}) not smaller than input ({})", out_size, in_size);
+    // Less data, same skeleton. (Whole-file size is not compared: the cut
+    // adds a file-history entry, which outweighs this tiny file's data.)
+    let data_bytes = |path: &std::path::Path| -> Result<u64, MdfError> {
+        let layout = FileLayout::from_file(path.to_str().unwrap())?;
+        Ok(layout.blocks.iter().filter(|b| b.block_type == "##DT").map(|b| b.size).sum())
+    };
+    let (in_data, out_data) = (data_bytes(&inp)?, data_bytes(&out)?);
+    assert!(out_data < in_data, "cut data ({out_data} B) not smaller than input ({in_data} B)");
+    println!("file sizes: input {in_size} B, cut {out_size} B");
 
     // Each output DG still has exactly one CG (no re-shaping).
     let layout = FileLayout::from_file(out.to_str().unwrap())?;

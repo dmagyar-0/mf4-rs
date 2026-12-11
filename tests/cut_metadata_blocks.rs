@@ -283,18 +283,18 @@ fn cut_preserves_all_metadata_blocks() -> Result<(), MdfError> {
             );
         }
     }
-    // ##MD: source has none; just confirm output didn't sprout invalid ones.
-    assert_eq!(
-        in_hist.get("##MD").copied().unwrap_or(0),
-        0,
-        "test assumption broken: source unexpectedly grew ##MD blocks"
-    );
+    // ##MD: the source's only one is its ##FH comment; the cut keeps that
+    // entry and adds its own (one ##FH + ##MD each).
+    assert_eq!(in_hist.get("##MD").copied().unwrap_or(0), 1, "source ##MD = its history comment");
+    assert_eq!(in_hist.get("##FH").copied().unwrap_or(0), 1, "source history entries");
+    assert_eq!(out_hist.get("##FH").copied().unwrap_or(0), 2, "cut keeps the history and adds an entry");
+    assert_eq!(out_hist.get("##MD").copied().unwrap_or(0), 2);
 
     // No surprise block types: every block type in the output must already
     // be a known MDF block (or have existed in the source).
     let known = [
-        "##ID", "##HD", "##DG", "##CG", "##CN", "##DT", "##DL", "##TX", "##MD", "##SI", "##CC",
-        "##SD", "##DV",
+        "##ID", "##HD", "##FH", "##DG", "##CG", "##CN", "##DT", "##DL", "##TX", "##MD", "##SI",
+        "##CC", "##SD", "##DV",
     ];
     for k in out_hist.keys() {
         assert!(

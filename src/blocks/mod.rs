@@ -7,6 +7,7 @@ pub mod channel_group_block;
 pub mod data_group_block;
 pub mod identification_block;
 pub mod header_block;
+pub mod file_history_block;
 pub mod text_block;
 pub mod data_block;
 pub mod conversion;

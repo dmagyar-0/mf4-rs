@@ -22,6 +22,7 @@ use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::file_history_block::FileHistoryBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::metadata_block::MetadataBlock;
@@ -388,11 +389,9 @@ impl<'a> Walker<'a> {
         if offset == 0 {
             return None;
         }
-        let o = offset as usize;
-        if o + 4 > self.data.len() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&self.data[o..o + 4]).to_string())
+        let o = usize::try_from(offset).ok()?;
+        let bytes = self.data.get(o..o.checked_add(4)?)?;
+        Some(String::from_utf8_lossy(bytes).to_string())
     }
 
     fn walk_header(&mut self, offset: u64) -> Result<(), MdfError> {
@@ -423,8 +422,13 @@ impl<'a> Walker<'a> {
             )),
         });
 
-        // Comment before data groups, so text blocks appear in file order.
+        // Comment and history before data groups, so blocks appear in file order.
         self.walk_text_like(hd.comment_addr)?;
+        // A broken history entry ends the chain instead of failing the layout.
+        let mut fh_addr = hd.file_history_addr;
+        while fh_addr != 0 {
+            fh_addr = self.walk_file_history(fh_addr).unwrap_or(0);
+        }
 
         let mut dg_addr = hd.first_dg_addr;
         while dg_addr != 0 {
@@ -439,6 +443,40 @@ impl<'a> Walker<'a> {
             at_addr = self.walk_attachment(at_addr).unwrap_or(0);
         }
         Ok(())
+    }
+
+    fn walk_file_history(&mut self, offset: u64) -> Result<u64, MdfError> {
+        // Parse before marking the address visited: a history link that points
+        // at another block (e.g. a ##DG) must not hide that block from its own
+        // walk.
+        if self.visited.contains(&offset) {
+            return Ok(0);
+        }
+        let o = usize::try_from(offset).map_err(|_| MdfError::BlockLinkError("##FH link out of range".into()))?;
+        let fh = FileHistoryBlock::from_bytes(self.bytes_at(o, 56)?)?;
+        let size = fh.header.block_len;
+        if size < 56 {
+            return Err(MdfError::BlockLinkError(format!("##FH block_len {size} < 56")));
+        }
+        self.bytes_at(o, usize::try_from(size).unwrap_or(usize::MAX))?;
+        self.visited.insert(offset);
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset.saturating_add(size),
+            size,
+            block_type: "##FH".to_string(),
+            description: format!("File History (time={} ns)", fh.time_ns),
+            links: vec![
+                self.make_link("next_fh_addr", fh.next_fh_addr),
+                self.make_link("comment_addr", fh.comment_addr),
+            ],
+            extra: Some(format!(
+                "tz={} min, dst={} min, time_flags=0x{:02x}",
+                fh.tz_offset_min, fh.dst_offset_min, fh.time_flags
+            )),
+        });
+        self.walk_text_like(fh.comment_addr)?;
+        Ok(fh.next_fh_addr)
     }
 
     fn walk_attachment(&mut self, offset: u64) -> Result<u64, MdfError> {
@@ -813,18 +851,20 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        if o + 24 > self.data.len() {
+        let Some((o, header_bytes)) = usize::try_from(offset)
+            .ok()
+            .and_then(|o| Some((o, self.data.get(o..o.checked_add(24)?)?)))
+        else {
             return Ok(());
-        }
-        let header = BlockHeader::from_bytes(&self.data[o..o + 24])?;
+        };
+        let header = BlockHeader::from_bytes(header_bytes)?;
         match header.id.as_str() {
             "##TX" => {
                 let tx = TextBlock::from_bytes(&self.data[o..])?;
                 let preview = preview_string(&tx.text, 48);
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: "##TX".to_string(),
                     description: format!("Text: \"{}\" ({} chars)", preview, tx.text.chars().count()),
@@ -837,7 +877,7 @@ impl<'a> Walker<'a> {
                 let preview = preview_string(&md.xml.replace('\n', " "), 48);
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: "##MD".to_string(),
                     description: format!("Metadata (XML, {} chars): {}", md.xml.len(), preview),
@@ -850,7 +890,7 @@ impl<'a> Walker<'a> {
                 // isn't there.
                 self.blocks.push(BlockInfo {
                     offset,
-                    end_offset: offset + header.block_len,
+                    end_offset: offset.saturating_add(header.block_len),
                     size: header.block_len,
                     block_type: header.id.clone(),
                     description: "Unknown block (not walked further)".to_string(),

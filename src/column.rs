@@ -79,6 +79,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
 use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
+use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -448,14 +450,6 @@ fn assemble(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(data);
     out
-}
-
-/// A `##TX`/`##MD` block holding `text` (NUL-terminated, 8-byte padded).
-fn text_block(id: &[u8; 4], text: &str) -> Vec<u8> {
-    let mut data = text.as_bytes().to_vec();
-    data.push(0);
-    data.resize(align8(HDR + data.len() as u64) as usize - HDR as usize, 0);
-    assemble(id, &[], &data)
 }
 
 fn block_header_bytes(id: &[u8; 4], block_len: u64, links_nr: u64) -> [u8; 24] {
@@ -1679,19 +1673,14 @@ where
     // File-level metadata: header comment, file history (+ our own entry).
     let hd_comment = copier.copy(reader, &mut meta, src.hd.links[5])?;
     let (mut fh_first, fh_last) = copier.copy_chain(reader, &mut meta, src.hd.links[1])?;
-    let fh_md = meta.alloc(&text_block(
-        b"##MD",
-        &format!(
-            "<FHcomment xmlns=\"http://www.asam.net/mdf/v4\"><TX>Converted to column-oriented MDF 4.20 \
-             (one signal per channel group, shared time channels)</TX><tool_id>mf4-rs</tool_id>\
-             <tool_vendor>mf4-rs</tool_vendor><tool_version>{}</tool_version></FHcomment>",
-            env!("CARGO_PKG_VERSION")
-        ),
-    ));
-    let mut fh_data = Vec::with_capacity(16);
-    fh_data.extend_from_slice(&now_ns().to_le_bytes());
-    fh_data.extend_from_slice(&[0u8; 8]); // tz/dst offsets, time flags (UTC), reserved
-    let our_fh = meta.alloc(&assemble(b"##FH", &[0, fh_md], &fh_data));
+    let fh_md = meta.alloc(
+        &MetadataBlock::new(&file_history_comment(
+            "Converted to column-oriented MDF 4.20 (one signal per channel group, shared time channels)",
+        ))
+        .to_bytes()?,
+    );
+    let fh = FileHistoryBlock { comment_addr: fh_md, time_ns: now_ns(), ..Default::default() };
+    let our_fh = meta.alloc(&fh.to_bytes()?);
     if fh_last != 0 {
         meta.put(fh_last + HDR, &our_fh.to_le_bytes());
     } else {
@@ -1933,25 +1922,6 @@ where
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
-}
-
-/// Current time in ns since the Unix epoch (for the `##FH` entry).
-fn now_ns() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
-    {
-        (js_sys::Date::now() * 1e6) as u64
-    }
-    #[cfg(all(target_arch = "wasm32", not(feature = "wasm")))]
-    {
-        0
-    }
 }
 
 // ---------------------------------------------------------------------------

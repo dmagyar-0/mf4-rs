@@ -4,10 +4,15 @@ use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
 use crate::blocks::data_group_block::DataGroupBlock;
+use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
 use crate::blocks::header_block::HeaderBlock;
+use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::text_block::TextBlock;
 use crate::blocks::common::BlockHeader;
+
+/// Block id of the writer's own `##FH` entry.
+const FILE_HISTORY_ID: &str = "fh_block";
 
 impl MdfWriter {
     /// Initializes a new MDF 4.1 file with identification and header blocks.
@@ -16,25 +21,56 @@ impl MdfWriter {
     /// system time in nanoseconds since the Unix epoch. Use
     /// [`MdfWriter::set_start_time`] afterwards to overwrite it with a
     /// specific timestamp.
+    ///
+    /// A `##FH` file history entry is written too (MDF 4 requires at least
+    /// one), whose `<FHcomment>` names the tool (`mf4-rs`) and its version.
+    /// Together with `##ID` and `##HD` this takes about 430 bytes; size a
+    /// [`MdfWriter::new_mmap`] file accordingly.
     pub fn init_mdf_file(&mut self) -> Result<(u64, u64), MdfError> {
+        self.init_mdf_file_with_history("created")
+    }
+
+    /// [`MdfWriter::init_mdf_file`], describing the file's creation as
+    /// `history_text` in the `##FH` entry's `<TX>` element.
+    pub(crate) fn init_mdf_file_with_history(
+        &mut self,
+        history_text: &str,
+    ) -> Result<(u64, u64), MdfError> {
         let id_block = IdentificationBlock::default();
         let id_bytes = id_block.to_bytes()?;
         let id_pos = self.write_block_with_id(&id_bytes, "id_block")?;
 
-        let mut hd_block = HeaderBlock::default();
-        // `SystemTime::now()` is unsupported (and panics) on
-        // `wasm32-unknown-unknown`; leave `abs_time` at 0 there and let the
-        // caller set it explicitly via [`MdfWriter::set_start_time`].
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            hd_block.abs_time = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-        }
+        // `now_ns` is 0 where no clock is available (wasm32 without the
+        // `wasm` feature); set the time with [`MdfWriter::set_start_time`].
+        let now = now_ns();
+        let hd_block = HeaderBlock { abs_time: now, ..HeaderBlock::default() };
         let hd_bytes = hd_block.to_bytes()?;
         let hd_pos = self.write_block_with_id(&hd_bytes, "hd_block")?;
+
+        let md_pos = self.write_block(&MetadataBlock::new(&file_history_comment(history_text)).to_bytes()?)?;
+        let fh = FileHistoryBlock { comment_addr: md_pos, time_ns: now, ..Default::default() };
+        self.write_block_with_id(&fh.to_bytes()?, FILE_HISTORY_ID)?;
+        // ##HD link 1 (hd_fh_first) is at offset 24 + 1 * 8.
+        self.update_block_link("hd_block", 32, FILE_HISTORY_ID)?;
         Ok((id_pos, hd_pos))
+    }
+
+    /// Put the `##FH` chain starting at `first` (ending at `last`) in front
+    /// of this file's own history entry, e.g. a source file's history copied
+    /// by cut or merge.
+    pub(crate) fn prepend_file_history(&mut self, first: u64, last: u64) -> Result<(), MdfError> {
+        if first == 0 || last == 0 {
+            return Ok(());
+        }
+        let own = self.get_block_position(FILE_HISTORY_ID).ok_or_else(|| {
+            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
+        })?;
+        let hd = self.get_block_position("hd_block").ok_or_else(|| {
+            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
+        })?;
+        // fh_fh_next of the chain's last entry, then hd_fh_first.
+        self.update_link(last + 24, own)?;
+        self.update_link(hd + 32, first)
     }
 
     /// Overwrite the start-time fields of the file's `##HD` block.
