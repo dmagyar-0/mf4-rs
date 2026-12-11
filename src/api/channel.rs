@@ -48,6 +48,10 @@ impl<'a> Channel<'a> {
     }
     /// Retrieve the channel name if present.
     pub fn name(&self) -> Result<Option<String>, MdfError> {
+        // Array elements carry their own name (`Name[i]`).
+        if let Some(name) = &self.block.name {
+            return Ok(Some(name.clone()));
+        }
         read_string_block(self.mmap, self.block.name_addr)
     }
 

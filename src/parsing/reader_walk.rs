@@ -25,9 +25,10 @@
 //! HTTP, `CachingRangeReader`) are completely unaffected — every read stays
 //! fatal, exactly as before this was added.
 
+use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{read_string_block_via_reader, BlockParse};
+use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -45,6 +46,48 @@ fn check_new(visited: &mut HashSet<u64>, addr: u64, list: &str) -> Result<(), Md
             "cycle detected in {list} linked list at address {addr:#x}"
         )))
     }
+}
+
+/// The element channels of `cn` when it is an array channel the element
+/// mapping describes ([`ChannelArrayBlock::element_channels`]), else `None`.
+///
+/// Mirrors `mdf_file::array_elements`, so `Mdf` and every index see the same
+/// channels: a `##CA` that cannot be used (link outside the file, truncated or
+/// malformed block, longer than [`channel_array_block::MAX_BLOCK_LEN`]) leaves
+/// the channel unexpanded instead of failing the build. Only a read error
+/// other than "outside the data" (I/O, network, a probing miss) is returned.
+///
+/// A block that does not lie inside `file_size` is never requested: an HTTP
+/// source refuses such a range outright, and a probing build would ask for it
+/// on every pass without ever converging.
+fn read_array_elements<R>(
+    reader: &mut R,
+    cn: &ChannelBlock,
+    name: Option<&str>,
+    record_bytes: u32,
+    file_size: u64,
+) -> Result<Option<Vec<ChannelBlock>>, MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let inside = |length: u64| cn.component_addr.checked_add(length).is_some_and(|end| end <= file_size);
+    if cn.component_addr == 0 || !inside(24) {
+        return Ok(None);
+    }
+    let read = |reader: &mut R, length: u64| match reader.read_range(cn.component_addr, length) {
+        Ok(bytes) => Ok(Some(bytes)),
+        // Local readers report a range past the end of the data this way.
+        Err(MdfError::TooShortBuffer { .. }) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(head) = read(reader, 24)? else { return Ok(None) };
+    let Ok(header) = BlockHeader::from_bytes(&head) else { return Ok(None) };
+    if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN || !inside(header.block_len) {
+        return Ok(None);
+    }
+    let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
+    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else { return Ok(None) };
+    Ok(ca.element_channels(cn, name.unwrap_or_default(), record_bytes))
 }
 
 pub(crate) struct WalkedChannel {
@@ -86,7 +129,9 @@ const DG_BLOCK_LEN: u64 = 64;
 const CG_BLOCK_LEN: u64 = 104;
 const CN_BLOCK_LEN: u64 = 160;
 
-pub(crate) fn walk<R>(reader: &mut R) -> Result<ReaderWalkResult, MdfError>
+/// `file_size` bounds the `##CA` reads of array channels (see
+/// [`read_array_elements`]).
+pub(crate) fn walk<R>(reader: &mut R, file_size: u64) -> Result<ReaderWalkResult, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
@@ -195,13 +240,34 @@ where
                 // it now — that happens lazily on the first value read.
                 let conversion_addr = cn.conversion_addr;
 
-                channels.push(WalkedChannel {
-                    block: cn,
-                    name,
-                    unit,
-                    comment,
-                    conversion_addr,
-                });
+                // An array channel becomes one scalar channel per element.
+                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size) {
+                    Ok(elements) => elements,
+                    // A probing miss: the reader recorded it, the next pass
+                    // (fed the fetched bytes) expands the array.
+                    Err(_) if reader.is_probing() => None,
+                    Err(e) => return Err(e),
+                };
+                match elements {
+                    Some(elements) => {
+                        for element in elements {
+                            channels.push(WalkedChannel {
+                                name: element.name.clone(),
+                                block: element,
+                                unit: unit.clone(),
+                                comment: comment.clone(),
+                                conversion_addr,
+                            });
+                        }
+                    }
+                    None => channels.push(WalkedChannel {
+                        block: cn,
+                        name,
+                        unit,
+                        comment,
+                        conversion_addr,
+                    }),
+                }
 
                 ch_addr = next_ch_addr;
             }

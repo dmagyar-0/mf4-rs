@@ -13,6 +13,7 @@ use std::fs;
 use byteorder::{ByteOrder, LittleEndian};
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::common::{BlockHeader, BlockParse};
@@ -595,6 +596,9 @@ impl<'a> Walker<'a> {
         });
 
         self.walk_text_like(cn.name_addr)?;
+        if self.peek_id(cn.component_addr).as_deref() == Some("##CA") {
+            self.walk_array(cn.component_addr)?;
+        }
         self.walk_source(cn.source_addr)?;
         self.walk_conversion(cn.conversion_addr)?;
         self.walk_text_like(cn.unit_addr)?;
@@ -654,6 +658,54 @@ impl<'a> Walker<'a> {
                 Some("##TX") | Some("##MD") => self.walk_text_like(*l)?,
                 Some("##CC") => self.walk_conversion(*l)?,
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A `##CA` channel array block (and a nested `##CA` composition).
+    fn walk_array(&mut self, offset: u64) -> Result<(), MdfError> {
+        if offset == 0 || !self.visited.insert(offset) {
+            return Ok(());
+        }
+        // A `##CA` the readers cannot parse leaves its channel unexpanded
+        // there; here it stays unlisted (its bytes show up as a gap) rather
+        // than failing the whole layout.
+        let Some(ca) = self.bytes_at(offset as usize, 24).ok().and_then(|b| ChannelArrayBlock::from_bytes(b).ok()) else {
+            return Ok(());
+        };
+        let size = ca.header.block_len;
+        let mut links = vec![self.make_link("ca_composition", ca.composition_addr)];
+        for (i, l) in ca.links.iter().enumerate() {
+            links.push(self.make_link(&format!("ca_link[{}]", i + 1), *l));
+        }
+        let dims: Vec<String> = ca.dim_sizes.iter().map(|d| d.to_string()).collect();
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset + size,
+            size,
+            block_type: "##CA".to_string(),
+            description: format!(
+                "Channel array [{}] (ca_type={}, storage={})",
+                dims.join("x"),
+                ca.array_type,
+                ca.storage
+            ),
+            links,
+            extra: Some(format!(
+                "ca_flags=0x{:08x}, byte_offset_base={}, inval_bit_pos_base={}",
+                ca.flags, ca.byte_offset_base, ca.inval_bit_pos_base
+            )),
+        });
+        if self.peek_id(ca.composition_addr).as_deref() == Some("##CA") {
+            self.walk_array(ca.composition_addr)?;
+        }
+        // Axis conversions (`ca_cc_axis_conversion`) are only reachable from
+        // here; the other links point at ##DG/##CG/##CN blocks walked
+        // elsewhere, or at DG-template data.
+        for &l in &ca.links {
+            if self.peek_id(l).as_deref() == Some("##CC") {
+                self.walk_conversion(l)?;
             }
         }
         Ok(())

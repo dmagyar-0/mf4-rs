@@ -180,7 +180,8 @@ The codebase is organized into distinct layers. The module structure is defined 
   - `HeaderBlock` (104 bytes) - File header with absolute timestamp, timezone, links to data groups
   - `DataGroupBlock` (64 bytes) - Container linking to channel groups and data blocks
   - `ChannelGroupBlock` (104 bytes; 112 with the MDF 4.2 `cg_cg_master` link) - Group metadata, record layout, invalidation byte count, `master_cg_addr` (remote master, set when flag bit 3 `CG_FLAG_REMOTE_MASTER` is present)
-  - `ChannelBlock` (160 bytes) - Channel metadata, conversion link, name resolution, invalidation bit position
+  - `ChannelBlock` (160 bytes) - Channel metadata, conversion link, name resolution, invalidation bit position. `name` is `Some` only for an array element (`Name[i]`); `Channel::name()` and `merge` prefer it over `name_addr`
+  - `ChannelArrayBlock` (`channel_array_block.rs`, variable) - `##CA` array composition (MDF 4.1 §6.20): dims, `ca_byte_offset_base` (signed), `ca_inval_bit_pos_base`, flags (inverse layout = column-major), axis values / cycle counts. `element_channels(cn, name, record_bytes)` expands a **CN-template, fixed-size, non-nested** array on a fixed-length data channel into one scalar `ChannelBlock` per element (`Name[i][j]`, row-major order, asammdf's naming; offset `cn_byte_offset + Σ i_k·f_k`, invalidation bit `cn_inval_bit_pos + Σ i_k·g_k`; base 0 = packed elements); anything else returns `None` and the channel stays a single (first-element) channel. A `##CA` that cannot be read (link outside the file, truncated or malformed, over `MAX_BLOCK_LEN`) also leaves the channel unexpanded — never an error — identically in `mdf_file::array_elements` and `reader_walk::read_array_elements`
   - `TextBlock` (variable, 8-byte aligned) - Null-terminated strings with padding
   - `MetadataBlock` (variable) - XML metadata
   - `DataBlock` (variable) - Raw record data, borrows from mmap (`&'a [u8]`)
@@ -203,7 +204,7 @@ The codebase is organized into distinct layers. The module structure is defined 
 - Dependency resolution: `resolve_all_dependencies_recursive()` follows `cc_ref` links with cycle detection (max depth 20), populating `resolved_texts`, `resolved_conversions`, and `default_conversion` fields for self-contained operation
 
 ### 4. Parsing Layer (`src/parsing/`)
-- `MdfFile` (`mdf_file.rs`) - Opens file with `memmap2::Mmap`, parses identification block (64 bytes), header block, then walks data group → channel group → channel linked lists
+- `MdfFile` (`mdf_file.rs`) - Opens file with `memmap2::Mmap`, parses identification block (64 bytes), header block, then walks data group → channel group → channel linked lists. Array channels are replaced by their element channels here (`expand_array_channels`) (which local `MdfIndex::from_file` / `from_bytes` builds go through via `Mdf`) and in `reader_walk.rs` (`read_array_elements`) for range-reader / URL / wasm index builds — so `Mdf`, `MdfIndex`, cut and merge all see the elements as ordinary channels. `to_column_oriented` has its own walk and still skips arrays
 - `RawDataGroup` (`raw_data_group.rs`) - Wraps `DataGroupBlock` + `Vec<RawChannelGroup>`; `data_blocks()` method transparently follows `##DT`/`##DV`/`##DL` chains and `##LD` lists (`storage()` also returns where the invalidation bytes live: `Invalidation::Inline` / `Separate(##DI blocks)` / `None` for an `##LD` without `##DI`, i.e. all valid; `stored_invalidation_bytes()`). `record_sections` joins `##DV` + `##DI` back into normal records (`RecordSections::with_invalidation`), so every decoder sees `[id][data][invalidation]` records
 - `RawChannelGroup` (`raw_channel_group.rs`) - Simple wrapper: `addr` (its `##CG` offset, for resolving remote-master links) + `ChannelGroupBlock` + `Vec<RawChannel>`
 - `RawChannel` (`raw_channel.rs`) - Wraps `ChannelBlock`; `records()` returns a boxed iterator: one item per record — the whole fixed-size record, or for a VLSD channel the payload the record's offset points at. It can only hand out slices of the file, so a fixed-size record split between two data blocks is reported as an error (read through `Channel` / `Mdf` instead)
@@ -462,11 +463,15 @@ These same steps run automatically (via `prepublishOnly`) in the release workflo
 - `test_invalidation_bits.rs` - Invalidation flag shortcuts, bit position checking, flag priority, edge cases
 - `cross_compatibility.rs` - **Spec-compliance and regression tests** (10 tests): float32/float64 roundtrip, signed/unsigned integer boundary values, multi-group with master channels, data block splitting (##DL) for 300K records, value-to-text conversions, performance (100K records < 10s), file identification block validation, master channel type/sync verification
 - `enhanced_index_conversions.rs` - Index with text conversions, conversion dependency resolution, index persistence with resolved data
+- `array_channels.rs` - `##CA` array channels in a hand-built file (packed row-major with per-element invalidation bits, column-major, interleaved stride 2, a dynamic-size array left unexpanded): `Mdf`, local / range-reader / JSON indexes, windows, `FileLayout`, cut
 - `list_data.rs` - MDF 4.2 `##LD` storage: hand-built files (equal / offset / chained lists, with and without `##DI`) read identically through `Mdf`, `MdfIndex` (bytes, range reader, JSON), windows, `cut` and `FileLayout`; the converter writes `##LD` + `##DI` only for channels with invalid samples, drops never-set bits, keeps the index build in the metadata prefix and re-converts its own output
 - `column.rs` - Column-oriented conversion: round-trips via `Mdf`, local/range-reader/JSON indexes, layout invariants (metadata prefix, contiguous blocks), tiny memory budget, sharing on/off, re-conversion of a 4.20 file, hand-built unsorted input, `##DZ` rejection, range-request/byte counts (`CountingReader`) and a real-HTTP `from_url` test (`http` feature)
 
 ### Python Column-Oriented Tests (`tests/test_column_oriented.py`)
 asammdf-built sources (incl. a VLSD string and a linear conversion) → `to_column_oriented` → asammdf reads the 4.20 output identically (independent check of the remote-master encoding), `Mdf`/`MdfIndex` read identically, HTTP `from_url` request counts. `test_invalidation_columns` covers `##LD` + `##DI` columns (invalid samples read as NaN; asammdf read-back only on asammdf < 8.8, Temp excluded — see the asammdf caveat above). CI runs this file twice: with the latest asammdf and with `asammdf==8.7.2`. Exits 0 when asammdf/numpy are missing.
+
+### Python Array-Channel Tests (`tests/test_array_channels.py`)
+asammdf writes 1-D/2-D/3-D arrays (with a conversion, a lookup map with axes, and invalidation bits) in 4.10 and 4.20 files; every element read by `Mdf` / `MdfIndex` / a JSON index / a window must equal the source arrays and asammdf's whole-array read `get(name).samples[field][:, i, j]`. Not asammdf's per-element `get("Mat[1][0]")`: asammdf 8.8 reads the wrong bytes for elements past the first row of a multi-dimensional array. asammdf drops invalid records of array signals instead of reporting invalidation bits. Exits 0 when asammdf/numpy are missing.
 
 ### Python Cross-Compatibility Tests (`tests/test_asammdf_interop.py`)
 14 tests verifying interoperability between mf4-rs and asammdf:
@@ -530,6 +535,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | MDF versions | 4.1+ only | MDF 2.x, 3.x, 4.x (full spec) |
 | Compression (`##DZ`) | **Not supported** (reader errors on `##DZ` blocks) | Full support (deflate + transposition) |
 | VLSD channels | Read support via `##SD`/`##DL` chains | Full read/write support |
+| Array channels (`##CA`) | Read: CN-template fixed-size arrays as element channels `Name[i][j]` (no writing; CG/DG templates, dynamic sizes and nested compositions unsupported) | Full read/write, arrays as n-D samples |
 | MDF 4.2 `##LD`/`##DV`/`##DI` | Read (`Mdf`, `MdfIndex`, cut) and written by `to_column_oriented` for columns with invalid samples | ≥ 8.8.0: cannot parse `##LD`; ≤ 8.7.2: reads `##LD`, but `##LD`+`##DI` only for 1-byte values |
 | Conversions | All 12 types implemented, chained resolution | All types, same spec coverage |
 | Bus logging (CAN/LIN/FlexRay) | No bus-specific support | Full bus extraction and decoding |

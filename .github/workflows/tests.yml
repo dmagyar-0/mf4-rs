@@ -46,6 +46,7 @@ jobs:
       - run: python tests/test_asammdf_interop.py
       - run: python tests/test_cloud_index.py
       - run: python tests/test_column_oriented.py
+      - run: python tests/test_array_channels.py
       # asammdf >= 8.8 cannot parse ##LD blocks (written for columns with
       # invalid samples), so read them back with the last release that can.
       - name: Column-oriented ##LD read-back with asammdf 8.7.2
