@@ -1,3 +1,8 @@
+## v4.5.0 — 2026-12-11
+
+### Features
+- read and write file attachments (##AT) (#106)
+
 ## v4.4.0 — 2026-12-11
 
 ### Features
