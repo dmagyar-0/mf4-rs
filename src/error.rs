@@ -10,6 +10,8 @@ pub enum MdfError {
     #[error("{}", channel_not_found_message(.name, .group))]
     ChannelNotFound {
         name: String,
+        /// The group the lookup was restricted to: its name, or
+        /// `#<position>` for a [`GroupRef::Index`](crate::GroupRef::Index).
         group: Option<String>,
     },
 
@@ -67,5 +69,11 @@ impl MdfError {
     /// Build a [`MdfError::ChannelNotFound`].
     pub fn channel_not_found(name: &str, group: Option<&str>) -> Self {
         MdfError::ChannelNotFound { name: name.to_string(), group: group.map(str::to_string) }
+    }
+
+    /// [`MdfError::ChannelNotFound`] for a lookup in `group` (a position is
+    /// reported as `#<position>`).
+    pub(crate) fn channel_not_found_in(name: &str, group: &crate::types::GroupRef) -> Self {
+        MdfError::ChannelNotFound { name: name.to_string(), group: group.label() }
     }
 }

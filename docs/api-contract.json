@@ -141,7 +141,7 @@
     ],
     "rust": [
       "Mdf", "MdfIndex", "MdfReader", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo",
-      "ConversionInfo", "ReadOptions", "TimeRange", "AttachmentInfo", "ColumnOptions", "ColumnReport",
+      "ConversionInfo", "GroupRef", "ReadOptions", "TimeRange", "AttachmentInfo", "ColumnOptions", "ColumnReport",
       "ColumnData", "FileLayout", "MdfError", "DataType", "DecodedValue", "Source",
       "ByteRangeReader", "to_column_oriented", "cut_mdf_by_time", "cut_mdf_by_utc", "merge_files"
     ]

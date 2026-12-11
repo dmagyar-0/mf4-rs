@@ -11,7 +11,10 @@ fails when a binding and the contract disagree (see [Keeping it in sync](#keepin
 1. **Same names.** Names are written `snake_case` in Rust and Python and
    `camelCase` in TypeScript (`time_range` / `timeRange`). Nothing else differs.
 2. **Everything is addressed by name** — channel names, optionally narrowed by
-   a group name. There are no numeric group/channel indices.
+   a group. A group is given by its name or, where names cannot tell groups
+   apart (several groups with the same name, or none, repeating channel
+   names), by its position in `groups` (0-based). There are no numeric
+   channel indices.
 3. **Two readers, one reading API.** `Mdf` reads a whole file; `MdfIndex` reads
    lazily from a file or URL. Every reading method exists on both with the same
    arguments and the same results.
@@ -27,6 +30,7 @@ The only differences between languages are the ones the language forces:
 |---|---|---|---|
 | Zero-argument accessors (`groups`, `channel_names`, `start_time_ns`, `attachments`, `file_size`, `source`) | method | property | method |
 | Optional arguments | passed explicitly: `None`, `Some("group")`, or `&ReadOptions` | keyword arguments | a `ReadOptions` object |
+| A group argument (`group`) | `impl Into<GroupRef>`: `None`, `Some("Engine")`, `"Engine"`, or a position `2usize` | `str`, `int` or `None` | `string`, `number` or `undefined` |
 | "nothing" | `None` | `None` | `undefined` (`null` for `conversion`) |
 | Arrays | `Vec<f64>` | `numpy.ndarray` | `Float64Array` |
 | `MdfIndex` reads | blocking | blocking (GIL released) | `async` |
@@ -115,7 +119,7 @@ const lazySpeed = await index.read("Speed");               // range requests hap
 | `channel_names` | list of names | Every named channel across all groups (duplicates kept). |
 | `start_time_ns` | integer or nothing | Measurement start, nanoseconds since the Unix epoch. |
 | `group(name)` | `GroupInfo` or nothing | First group with that name. In a column-oriented file the per-signal groups of a source group are merged back into it, time channel first, so the answer matches the source file's. (Groups are merged when they share a time axis, or are untimed one-channel groups; two same-named source groups that share a time axis, or same-named untimed one-channel groups, therefore come back as one.) |
-| `channel(name, group?)` | `ChannelInfo` or nothing | First channel with that name; `group` restricts the search. |
+| `channel(name, group?)` | `ChannelInfo` or nothing | First channel with that name; `group` (a name or a position, see `ReadOptions.group`) restricts the search. |
 
 ### Data
 
@@ -144,7 +148,7 @@ for a channel's database) is read like any other channel.
 
 | Field | |
 |---|---|
-| `group` | Look only in the group(s) with this name. A column-oriented file has one group per signal, all named after the source group — every group with the name is searched, then the time groups they use (a time axis shared by several source groups carries only one of their names, but its time channel is found under each). |
+| `group` | Look only in the group(s) with this name. A column-oriented file has one group per signal, all named after the source group — every group with the name is searched, then the time groups they use (a time axis shared by several source groups carries only one of their names, but its time channel is found under each). **Or** a position in `groups` (an integer, 0-based): look only in that group, then in the time group it uses. Several groups can share a name (or have none) and repeat channel names — the second `Speed` of two groups named `CAN` is reachable only by position. A position past the last group finds nothing (*channel not found*, its group reported as `#<position>`). A position that is not a non-negative integer is refused: Python raises `TypeError` (not an integer) or `ValueError` (negative or too large), TypeScript an `Error` naming the accepted range 0 to 2³²−1. |
 | `start_time`, `end_time` | Inclusive time window in the master channel's unit (seconds relative to the measurement start). Either bound may be omitted. |
 | `start_record`, `record_count` | Record window `[start_record, start_record + record_count)`. Reaching past the last record is an error. |
 | `raw` | `true`: return the values as stored in the file, without the channel's conversion (default `false`). A linear channel gives its stored numbers, a value-to-text channel its integer keys instead of the texts. Only the requested channel is affected: `timestamps` and time windows still use the physical (converted) time axis. On `MdfIndex` a raw read never fetches the channel's conversion block. Invalidation bits still apply. `unit` is the channel's (physical) unit, unchanged. |
@@ -167,18 +171,22 @@ How `options` is passed:
 ```rust
 mdf.read("Speed", None)?;                                              // Rust: None = no options
 mdf.read("Speed", &ReadOptions::new().group("Engine").records(0, 100))?;
+mdf.values("Speed", &ReadOptions::new().group(3usize))?;              // the group at position 3
+mdf.time_range("Speed", 3usize)?;
 mdf.values("Speed", &ReadOptions::new().raw(true))?;                  // stored values
 mdf.read_many(&["Speed", "Gear"], &ReadOptions::new().time(Some(1.0), None))?;
 ```
 ```python
 mdf.read("Speed", group="Engine", start_record=0, record_count=100)    # Python: keywords
 mdf.values("Speed", raw=True)                                          # stored values
-mdf["Speed"], mdf["Speed", "Engine"]                                   # shorthand for read
+mdf.values("Speed", group=3)                                           # the group at position 3
+mdf["Speed"], mdf["Speed", "Engine"], mdf["Speed", 3]                  # shorthand for read
 mdf.read_many(["Speed", "Gear"], start_time=1.0)
 ```
 ```ts
 mdf.read("Speed", { group: "Engine", startRecord: 0, recordCount: 100 });  // TypeScript: object
 mdf.values("Speed", { raw: true });                                         // stored values
+mdf.values("Speed", { group: 3 });                                          // the group at position 3
 mdf.readMany(["Speed", "Gear"], { startTime: 1.0 });
 ```
 

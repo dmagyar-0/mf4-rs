@@ -58,7 +58,7 @@ pub use index::{ByteRangeReader, MdfIndex, MdfReader, Source};
 pub use merge::merge_files;
 pub use parsing::decoder::DecodedValue;
 pub use signal::Signal;
-pub use types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, ReadOptions, TimeRange};
+pub use types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange};
 pub use writer::{ColumnData, MdfWriter};
 
 // Python bindings module

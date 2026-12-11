@@ -36,7 +36,9 @@
     "Blob",
     "Count",
     "Time",
-    "Value"
+    "Value",
+    "Time",
+    "Speed"
   ],
   "channels": {
     "Blob": {
@@ -54,6 +56,17 @@
       ]
     },
     "Count": {
+      "channel": {
+        "bit_count": 64.0,
+        "data_type": "UnsignedIntegerLE",
+        "has_conversion": false,
+        "is_master": false,
+        "is_vlsd": false,
+        "name": "Count"
+      },
+      "time_range": "error"
+    },
+    "Count group=1": {
       "channel": {
         "bit_count": 64.0,
         "data_type": "UnsignedIntegerLE",
@@ -132,6 +145,47 @@
         0.0,
         2.5
       ]
+    },
+    "Speed group=0": {
+      "channel": {
+        "bit_count": 64.0,
+        "data_type": "FloatLE",
+        "has_conversion": true,
+        "is_master": false,
+        "is_vlsd": false,
+        "name": "Speed"
+      },
+      "conversion": {
+        "flags": 0.0,
+        "precision": 0.0,
+        "type": "Linear",
+        "values": [
+          1.0,
+          2.0
+        ]
+      },
+      "time_range": [
+        0.0,
+        2.5
+      ]
+    },
+    "Speed group=3": {
+      "channel": {
+        "bit_count": 64.0,
+        "data_type": "FloatLE",
+        "has_conversion": false,
+        "is_master": false,
+        "is_vlsd": false,
+        "name": "Speed"
+      },
+      "time_range": [
+        0.0,
+        1.0
+      ]
+    },
+    "Speed group=4": {
+      "conversion": "error: channel not found",
+      "time_range": "error: channel not found"
     },
     "Speed group=NoMaster": {
       "conversion": "error: channel not found",
@@ -297,10 +351,38 @@
       "master_channel": "Time",
       "name": "Empty",
       "record_count": 0.0
+    },
+    {
+      "channel_names": [
+        "Time",
+        "Speed"
+      ],
+      "channels": [
+        {
+          "bit_count": 64.0,
+          "data_type": "FloatLE",
+          "has_conversion": false,
+          "is_master": true,
+          "is_vlsd": false,
+          "name": "Time"
+        },
+        {
+          "bit_count": 64.0,
+          "data_type": "FloatLE",
+          "has_conversion": false,
+          "is_master": false,
+          "is_vlsd": false,
+          "name": "Speed"
+        }
+      ],
+      "master_channel": "Time",
+      "name": "Engine",
+      "record_count": 2.0
     }
   ],
   "read_many": {
     "": [],
+    "Speed group=4": "error: channel not found",
     "Speed,Blob,Speed start_time=1 end_time=2": [
       {
         "name": "Speed",
@@ -357,6 +439,7 @@
         ]
       }
     ],
+    "Speed,Count group=3": "error: channel not found",
     "Speed,Gear raw": [
       {
         "name": "Speed",
@@ -501,6 +584,27 @@
       }
     ],
     "Speed,Nope": "error: channel not found",
+    "Speed,Time group=3": [
+      {
+        "name": "Speed",
+        "timestamps": [
+          0.0,
+          1.0
+        ],
+        "values": [
+          100.0,
+          101.0
+        ]
+      },
+      {
+        "name": "Time",
+        "timestamps": [],
+        "values": [
+          0.0,
+          1.0
+        ]
+      }
+    ],
     "Value group=Empty start_time=0": [
       {
         "name": "Value",
@@ -629,6 +733,22 @@
       ]
     },
     "Count": {
+      "read": {
+        "name": "Count",
+        "timestamps": [],
+        "values": [
+          10.0,
+          11.0,
+          12.0
+        ]
+      },
+      "values": [
+        10.0,
+        11.0,
+        12.0
+      ]
+    },
+    "Count group=1": {
       "read": {
         "name": "Count",
         "timestamps": [],
@@ -971,6 +1091,76 @@
         3.0
       ]
     },
+    "Speed group=0 start_record=4 record_count=1": {
+      "read": {
+        "name": "Speed",
+        "timestamps": [
+          2.0
+        ],
+        "values": [
+          9.0
+        ]
+      },
+      "values": [
+        9.0
+      ]
+    },
+    "Speed group=1": {
+      "read": "error: channel not found",
+      "values": "error: channel not found"
+    },
+    "Speed group=3": {
+      "read": {
+        "name": "Speed",
+        "timestamps": [
+          0.0,
+          1.0
+        ],
+        "values": [
+          100.0,
+          101.0
+        ]
+      },
+      "values": [
+        100.0,
+        101.0
+      ]
+    },
+    "Speed group=3 raw": {
+      "read": {
+        "name": "Speed",
+        "timestamps": [
+          0.0,
+          1.0
+        ],
+        "values": [
+          100.0,
+          101.0
+        ]
+      },
+      "values": [
+        100.0,
+        101.0
+      ]
+    },
+    "Speed group=3 start_time=1": {
+      "read": {
+        "name": "Speed",
+        "timestamps": [
+          1.0
+        ],
+        "values": [
+          101.0
+        ]
+      },
+      "values": [
+        101.0
+      ]
+    },
+    "Speed group=4": {
+      "read": "error: channel not found",
+      "values": "error: channel not found"
+    },
     "Speed group=Empty": {
       "read": "error: channel not found",
       "values": "error: channel not found"
@@ -1122,6 +1312,20 @@
         1.5,
         2.0,
         2.5
+      ]
+    },
+    "Time group=3": {
+      "read": {
+        "name": "Time",
+        "timestamps": [],
+        "values": [
+          0.0,
+          1.0
+        ]
+      },
+      "values": [
+        0.0,
+        1.0
       ]
     },
     "Time start_time=0.5 end_time=1": {

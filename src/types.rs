@@ -143,6 +143,90 @@ pub(crate) fn merge_group_infos(first: GroupInfo, members: impl IntoIterator<Ite
     merged
 }
 
+/// Which group(s) a channel lookup searches — the `group` argument of
+/// [`Mdf::channel`](crate::Mdf::channel), [`ReadOptions::group`] and the
+/// other contract methods.
+///
+/// Converts from a group name (`&str`, `String`, `Option<&str>`) or a
+/// position in `groups()` (`usize`); `None` means every group.
+///
+/// A name selects every group carrying it, but several groups can share a
+/// name (or have none) and carry the same channel names: a position then
+/// selects exactly one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum GroupRef {
+    /// Every group, in file order: the first match wins.
+    #[default]
+    Any,
+    /// The group(s) with this name, then the time groups they reference
+    /// under another name.
+    Name(String),
+    /// The group at this position in `groups()` (file order, 0-based), then
+    /// the time group it references (MDF 4.2 remote master).
+    Index(usize),
+}
+
+impl GroupRef {
+    /// How the group is named in a *channel not found* error: its name, or
+    /// `#<position>`; `None` for [`GroupRef::Any`].
+    pub(crate) fn label(&self) -> Option<String> {
+        match self {
+            GroupRef::Any => None,
+            GroupRef::Name(name) => Some(name.clone()),
+            GroupRef::Index(i) => Some(format!("#{i}")),
+        }
+    }
+}
+
+impl From<&str> for GroupRef {
+    fn from(name: &str) -> Self {
+        GroupRef::Name(name.to_string())
+    }
+}
+
+impl From<String> for GroupRef {
+    fn from(name: String) -> Self {
+        GroupRef::Name(name)
+    }
+}
+
+impl From<&String> for GroupRef {
+    fn from(name: &String) -> Self {
+        GroupRef::Name(name.clone())
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for GroupRef {
+    fn from(name: std::borrow::Cow<'_, str>) -> Self {
+        GroupRef::Name(name.into_owned())
+    }
+}
+
+impl From<Box<str>> for GroupRef {
+    fn from(name: Box<str>) -> Self {
+        GroupRef::Name(name.into())
+    }
+}
+
+impl From<usize> for GroupRef {
+    fn from(index: usize) -> Self {
+        GroupRef::Index(index)
+    }
+}
+
+impl From<Option<&str>> for GroupRef {
+    fn from(name: Option<&str>) -> Self {
+        name.map_or(GroupRef::Any, GroupRef::from)
+    }
+}
+
+impl From<&GroupRef> for GroupRef {
+    fn from(group: &GroupRef) -> Self {
+        group.clone()
+    }
+}
+
 /// First and last master (time) value of a channel's group.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TimeRange {
@@ -243,8 +327,9 @@ impl From<&ConversionBlock> for ConversionInfo {
 /// time axis. `unit` is the channel's (physical) unit, unchanged.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReadOptions {
-    /// Group name, to disambiguate a channel name used by several groups.
-    pub group: Option<String>,
+    /// The group(s) to search: a name, or a position in `groups()`, to
+    /// disambiguate a channel name used by several groups.
+    pub group: GroupRef,
     /// Inclusive lower time bound.
     pub start_time: Option<f64>,
     /// Inclusive upper time bound.
@@ -274,9 +359,10 @@ impl ReadOptions {
         Self::default()
     }
 
-    /// Restrict the lookup to the group(s) with this name.
-    pub fn group(mut self, group: impl Into<String>) -> Self {
-        self.group = Some(group.into());
+    /// Restrict the lookup to the group(s) with this name, or to the group
+    /// at this position in `groups()` (pass a `usize`).
+    pub fn group(mut self, group: impl Into<GroupRef>) -> Self {
+        self.group = group.into();
         self
     }
 
@@ -302,14 +388,14 @@ impl ReadOptions {
 
     /// Build options from the flat optional arguments the bindings take.
     pub fn from_parts(
-        group: Option<&str>,
+        group: impl Into<GroupRef>,
         start_time: Option<f64>,
         end_time: Option<f64>,
         start_record: Option<u64>,
         record_count: Option<u64>,
     ) -> Self {
         ReadOptions {
-            group: group.map(str::to_string),
+            group: group.into(),
             start_time,
             end_time,
             start_record,
@@ -318,9 +404,9 @@ impl ReadOptions {
         }
     }
 
-    /// The group filter as `Option<&str>`.
-    pub(crate) fn group_name(&self) -> Option<&str> {
-        self.group.as_deref()
+    /// The group filter.
+    pub(crate) fn group_ref(&self) -> &GroupRef {
+        &self.group
     }
 
     /// Validate and classify the requested window.

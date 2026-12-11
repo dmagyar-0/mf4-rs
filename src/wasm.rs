@@ -2,7 +2,8 @@
 //!
 //! This module mirrors the name-based API philosophy of the Python bindings
 //! (`src/python.rs`): navigation is by group/channel **name**, with an optional
-//! `group` argument to disambiguate duplicate channel names. It is compiled only
+//! `group` argument (a group name, or a position in `groups()`) to
+//! disambiguate duplicate channel names. It is compiled only
 //! when the `wasm` feature is enabled and is intended for the
 //! `wasm32-unknown-unknown` target published as an npm package, though it also
 //! compiles on native targets for IDE friendliness.
@@ -31,7 +32,7 @@ use crate::fragments::{
 use crate::index::{ByteRangeReader, MdfIndex};
 use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
-use crate::types::{ConversionInfo, ReadOptions};
+use crate::types::{ConversionInfo, GroupRef, ReadOptions};
 use crate::writer::MdfWriter;
 
 /// Largest integer exactly representable as a JS `number` (2^53 - 1).
@@ -250,8 +251,33 @@ fn gap_step<T>(
     Ok(out.into())
 }
 
-/// Build [`ReadOptions`] from a group name and a JS `ReadWindow` object.
-fn read_options(group: Option<String>, window: JsValue) -> Result<ReadOptions, JsError> {
+/// The JS `group` argument: `undefined` / `null` (every group), a group name,
+/// or a position in `groups()` (a non-negative integer).
+fn group_ref(group: &JsValue) -> Result<GroupRef, JsError> {
+    if group.is_undefined() || group.is_null() {
+        return Ok(GroupRef::Any);
+    }
+    if let Some(name) = group.as_string() {
+        return Ok(GroupRef::Name(name));
+    }
+    if let Some(index) = group.as_f64() {
+        if index >= 0.0 && index.fract() == 0.0 && index <= u32::MAX as f64 {
+            return Ok(GroupRef::Index(index as usize));
+        }
+        let shown = if index.is_finite() { index.to_string() } else { format!("{index:?}").replace("inf", "Infinity") };
+        return Err(JsError::new(&format!(
+            "group must be a group name or an integer position in groups() between 0 and {}, got {shown}",
+            u32::MAX
+        )));
+    }
+    Err(JsError::new(&format!(
+        "group must be a group name or an integer position in groups() between 0 and {}",
+        u32::MAX
+    )))
+}
+
+/// Build [`ReadOptions`] from a JS `group` and a JS `ReadWindow` object.
+fn read_options(group: JsValue, window: JsValue) -> Result<ReadOptions, JsError> {
     let w: WindowJs = if window.is_undefined() || window.is_null() {
         WindowJs::default()
     } else {
@@ -259,7 +285,7 @@ fn read_options(group: Option<String>, window: JsValue) -> Result<ReadOptions, J
     };
     let integer = |v: Option<f64>, what: &str| v.map(|v| f64_to_u64(Some(v), what)).transpose();
     Ok(ReadOptions {
-        group,
+        group: group_ref(&group)?,
         start_time: w.start_time,
         end_time: w.end_time,
         start_record: integer(w.start_record, "startRecord")?,
@@ -342,8 +368,8 @@ impl WasmMdf {
     /// Metadata of the first channel named `name` (in the group(s) named
     /// `group`, when given), or `undefined`.
     #[wasm_bindgen(js_name = channel)]
-    pub fn channel(&self, name: &str, group: Option<String>) -> Result<JsValue, JsError> {
-        to_js(&self.mdf.channel(name, group.as_deref()).map_err(err_to_js)?)
+    pub fn channel(&self, name: &str, group: JsValue) -> Result<JsValue, JsError> {
+        to_js(&self.mdf.channel(name, group_ref(&group)?).map_err(err_to_js)?)
     }
 
     /// Names of every named channel across all groups (duplicates kept).
@@ -355,14 +381,14 @@ impl WasmMdf {
     /// Read a numeric channel as `Float64Array` (conversions applied; invalid
     /// and non-numeric samples are `NaN`). `window` is a `ReadWindow` object.
     #[wasm_bindgen(js_name = values)]
-    pub fn values(&self, name: &str, group: Option<String>, window: JsValue) -> Result<Vec<f64>, JsError> {
+    pub fn values(&self, name: &str, group: JsValue, window: JsValue) -> Result<Vec<f64>, JsError> {
         let options = read_options(group, window)?;
         self.mdf.values(name, &options).map_err(err_to_js)
     }
 
     /// Read a channel as a `Signal` object. `window` is a `ReadWindow` object.
     #[wasm_bindgen(js_name = read)]
-    pub fn read(&self, name: &str, group: Option<String>, window: JsValue) -> Result<JsValue, JsError> {
+    pub fn read(&self, name: &str, group: JsValue, window: JsValue) -> Result<JsValue, JsError> {
         let options = read_options(group, window)?;
         signal_to_js(self.mdf.read(name, &options).map_err(err_to_js)?)
     }
@@ -371,7 +397,7 @@ impl WasmMdf {
     /// the same `group` / `window` for all of them (a shared time axis is
     /// decoded once).
     #[wasm_bindgen(js_name = readMany)]
-    pub fn read_many(&self, names: Vec<String>, group: Option<String>, window: JsValue) -> Result<JsValue, JsError> {
+    pub fn read_many(&self, names: Vec<String>, group: JsValue, window: JsValue) -> Result<JsValue, JsError> {
         let options = read_options(group, window)?;
         signals_to_js(self.mdf.read_many(&names, &options).map_err(err_to_js)?)
     }
@@ -379,8 +405,8 @@ impl WasmMdf {
     /// `{ start, end }` of the group's master (time) channel, or `undefined`
     /// for an empty group.
     #[wasm_bindgen(js_name = timeRange)]
-    pub fn time_range(&self, name: &str, group: Option<String>) -> Result<JsValue, JsError> {
-        to_js(&self.mdf.time_range(name, group.as_deref()).map_err(err_to_js)?)
+    pub fn time_range(&self, name: &str, group: JsValue) -> Result<JsValue, JsError> {
+        to_js(&self.mdf.time_range(name, group_ref(&group)?).map_err(err_to_js)?)
     }
 
     /// Measurement start time in nanoseconds since the Unix epoch, or
@@ -392,8 +418,8 @@ impl WasmMdf {
 
     /// The resolved conversion of channel `name` (`ConversionInfo`), or `null`.
     #[wasm_bindgen(js_name = conversion)]
-    pub fn conversion(&self, name: &str, group: Option<String>) -> Result<JsValue, JsError> {
-        match self.mdf.conversion(name, group.as_deref()).map_err(err_to_js)? {
+    pub fn conversion(&self, name: &str, group: JsValue) -> Result<JsValue, JsError> {
+        match self.mdf.conversion(name, group_ref(&group)?).map_err(err_to_js)? {
             Some(info) => to_js(&info),
             None => Ok(JsValue::NULL),
         }
@@ -428,7 +454,7 @@ pub struct WasmMdfIndex {
 
 impl WasmMdfIndex {
     /// Resolve `(group_index, channel_index)` by name (+ optional group).
-    fn locate(&self, name: &str, group: Option<&str>) -> Result<(usize, usize), JsError> {
+    fn locate(&self, name: &str, group: &GroupRef) -> Result<(usize, usize), JsError> {
         self.index.locate_checked(name, group).map_err(err_to_js)
     }
 
@@ -448,7 +474,7 @@ impl WasmMdfIndex {
     /// This is exactly what the fragment readers need: `valuesFromFragments` /
     /// `readFromFragments` decode whole data sections, not just the requested
     /// channel's columns, so the fragments must cover each full section.
-    fn signal_ranges(&self, name: &str, group: Option<&str>, with_master: bool) -> Result<Vec<(u64, u64)>, JsError> {
+    fn signal_ranges(&self, name: &str, group: &GroupRef, with_master: bool) -> Result<Vec<(u64, u64)>, JsError> {
         let (g, c) = self.locate(name, group)?;
         let grp = &self.index.channel_groups[g];
         let channel = &grp.channels[c];
@@ -582,13 +608,13 @@ impl WasmMdfIndex {
     pub fn conversion_ranges_step(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         with_master: bool,
         ranges: JsValue,
         fragments: JsValue,
         raw: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, group.as_deref())?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
 
@@ -633,13 +659,13 @@ impl WasmMdfIndex {
     pub fn conversion_ranges_many_step(
         &self,
         names: Vec<String>,
-        group: Option<String>,
+        group: JsValue,
         with_master: bool,
         ranges: JsValue,
         fragments: JsValue,
         raw: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let targets = self.index.locate_all(&names, group.as_deref()).map_err(err_to_js)?;
+        let targets = self.index.locate_all(&names, &group_ref(&group)?).map_err(err_to_js)?;
         let raw = raw.unwrap_or(false);
         let mut wanted: Vec<(usize, usize)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -702,8 +728,8 @@ impl WasmMdfIndex {
     /// Metadata of the first channel named `name` (in the group(s) named
     /// `group`, when given), or `undefined`.
     #[wasm_bindgen(js_name = channel)]
-    pub fn channel(&self, name: &str, group: Option<String>) -> Result<JsValue, JsError> {
-        to_js(&self.index.channel(name, group.as_deref()).map_err(err_to_js)?)
+    pub fn channel(&self, name: &str, group: JsValue) -> Result<JsValue, JsError> {
+        to_js(&self.index.channel(name, group_ref(&group)?).map_err(err_to_js)?)
     }
 
     /// Measurement start time in nanoseconds since the Unix epoch, or
@@ -723,11 +749,11 @@ impl WasmMdfIndex {
     pub fn conversion_step(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         ranges: JsValue,
         fragments: JsValue,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, group.as_deref())?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
         let result = self.index.resolve_channel_conversion(g, c, &mut reader);
@@ -766,13 +792,13 @@ impl WasmMdfIndex {
     pub fn read_window_step(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         window: JsValue,
         ranges: JsValue,
         fragments: JsValue,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, group.as_deref())?;
-        let options = read_options(None, window)?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
+        let options = read_options(JsValue::UNDEFINED, window)?;
         let window = options.window().map_err(err_to_js)?;
 
         let parsed = build_fragment_reader(&ranges, &fragments)?;
@@ -811,13 +837,13 @@ impl WasmMdfIndex {
     pub fn values_window_step(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         window: JsValue,
         ranges: JsValue,
         fragments: JsValue,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, group.as_deref())?;
-        let options = read_options(None, window)?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
+        let options = read_options(JsValue::UNDEFINED, window)?;
         let window = options.window().map_err(err_to_js)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
@@ -844,14 +870,14 @@ impl WasmMdfIndex {
     pub fn read_many_step(
         &self,
         names: Vec<String>,
-        group: Option<String>,
+        group: JsValue,
         window: JsValue,
         ranges: JsValue,
         fragments: JsValue,
     ) -> Result<JsValue, JsError> {
-        let options = read_options(None, window)?;
+        let options = read_options(JsValue::UNDEFINED, window)?;
         let window = options.window().map_err(err_to_js)?;
-        let targets = self.index.locate_all(&names, group.as_deref()).map_err(err_to_js)?;
+        let targets = self.index.locate_all(&names, &group_ref(&group)?).map_err(err_to_js)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
         let result = self.index.read_many_at(&targets, window, options.raw, &mut reader);
@@ -865,11 +891,11 @@ impl WasmMdfIndex {
     pub fn time_range_step(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         ranges: JsValue,
         fragments: JsValue,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, group.as_deref())?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
         let result = self.index.time_range_at(g, c, &mut reader);
@@ -929,8 +955,8 @@ impl WasmMdfIndex {
     /// interleave all channels, includes neighbouring channels' bytes. Pass
     /// `group` to disambiguate.
     #[wasm_bindgen(js_name = byteRanges)]
-    pub fn byte_ranges(&self, name: &str, group: Option<String>) -> Result<JsValue, JsError> {
-        let ranges = self.index.byte_ranges(name, group.as_deref()).map_err(err_to_js)?;
+    pub fn byte_ranges(&self, name: &str, group: JsValue) -> Result<JsValue, JsError> {
+        let ranges = self.index.byte_ranges(name, group_ref(&group)?).map_err(err_to_js)?;
         ranges_to_js(ranges)
     }
 
@@ -941,11 +967,11 @@ impl WasmMdfIndex {
         name: &str,
         start_record: u64,
         record_count: u64,
-        group: Option<String>,
+        group: JsValue,
     ) -> Result<JsValue, JsError> {
         let ranges = self
             .index
-            .byte_ranges_for_records(name, start_record, record_count, group.as_deref())
+            .byte_ranges_for_records(name, start_record, record_count, group_ref(&group)?)
             .map_err(err_to_js)?;
         ranges_to_js(ranges)
     }
@@ -968,10 +994,10 @@ impl WasmMdfIndex {
     pub fn signal_byte_ranges(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         with_master: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let ranges = self.signal_ranges(name, group.as_deref(), with_master.unwrap_or(true))?;
+        let ranges = self.signal_ranges(name, &group_ref(&group)?, with_master.unwrap_or(true))?;
         ranges_to_js(ranges)
     }
 
@@ -989,14 +1015,14 @@ impl WasmMdfIndex {
     pub fn values_from_fragments(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         ranges: JsValue,
         fragments: JsValue,
         raw: Option<bool>,
     ) -> Result<Vec<f64>, JsError> {
         let reader = build_fragment_reader(&ranges, &fragments)?;
         let mut bound = self.index.open(reader);
-        let options = ReadOptions { group, raw: raw.unwrap_or(false), ..ReadOptions::default() };
+        let options = ReadOptions { group: group_ref(&group)?, raw: raw.unwrap_or(false), ..ReadOptions::default() };
         bound.values(name, &options).map_err(err_to_js)
     }
 
@@ -1011,14 +1037,14 @@ impl WasmMdfIndex {
     pub fn read_from_fragments(
         &self,
         name: &str,
-        group: Option<String>,
+        group: JsValue,
         ranges: JsValue,
         fragments: JsValue,
         raw: Option<bool>,
     ) -> Result<JsValue, JsError> {
         let reader = build_fragment_reader(&ranges, &fragments)?;
         let mut bound = self.index.open(reader);
-        let options = ReadOptions { group, raw: raw.unwrap_or(false), ..ReadOptions::default() };
+        let options = ReadOptions { group: group_ref(&group)?, raw: raw.unwrap_or(false), ..ReadOptions::default() };
         signal_to_js(bound.read(name, &options).map_err(err_to_js)?)
     }
 }

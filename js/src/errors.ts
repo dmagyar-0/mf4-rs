@@ -6,18 +6,22 @@
 export class ChannelNotFoundError extends Error {
   /** The channel name that was looked up. */
   readonly channel: string;
-  /** The group the lookup was restricted to, if any. */
+  /**
+   * The group the lookup was restricted to, if any: its name, or
+   * `#<position>` for a position in `groups()`.
+   */
   readonly group: string | undefined;
 
-  constructor(channel: string, group?: string | null) {
+  constructor(channel: string, group?: string | number | null) {
+    const label = typeof group === "number" ? `#${group}` : (group ?? undefined);
     super(
-      group == null
+      label === undefined
         ? `Channel '${channel}' not found`
-        : `Channel '${channel}' not found in group '${group}'`,
+        : `Channel '${channel}' not found in group '${label}'`,
     );
     this.name = "ChannelNotFoundError";
     this.channel = channel;
-    this.group = group ?? undefined;
+    this.group = label;
   }
 }
 

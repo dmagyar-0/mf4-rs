@@ -84,9 +84,9 @@ export class Mdf {
 
   /**
    * Metadata of the first channel named `name`, or `undefined`. Pass `group`
-   * to look only in the group(s) with that name.
+   * to look only in the group(s) with that name, or (a number) in the group at that position in `groups()`.
    */
-  channel(name: string, group?: string | null): ChannelInfo | undefined {
+  channel(name: string, group?: string | number | null): ChannelInfo | undefined {
     return this.inner.channel(name, group) as ChannelInfo | undefined;
   }
 
@@ -129,7 +129,7 @@ export class Mdf {
    * First and last master (time) value of the group holding `name`, or
    * `undefined` for an empty group. Throws if the group has no master.
    */
-  timeRange(name: string, group?: string | null): TimeRange | undefined {
+  timeRange(name: string, group?: string | number | null): TimeRange | undefined {
     return guard(() => this.inner.timeRange(name, group) as TimeRange | undefined);
   }
 
@@ -137,7 +137,7 @@ export class Mdf {
    * The conversion `read` / `values` apply to channel `name`, fully
    * resolved, or `null` when the channel has none.
    */
-  conversion(name: string, group?: string | null): ConversionInfo | null {
+  conversion(name: string, group?: string | number | null): ConversionInfo | null {
     return guard(() => this.inner.conversion(name, group) as ConversionInfo | null);
   }
 

@@ -423,9 +423,9 @@ export class MdfIndex {
 
   /**
    * Metadata of the first channel named `name`, or `undefined`. Pass `group`
-   * to look only in the group(s) with that name.
+   * to look only in the group(s) with that name, or (a number) in the group at that position in `groups()`.
    */
-  channel(name: string, group?: string | null): ChannelInfo | undefined {
+  channel(name: string, group?: string | number | null): ChannelInfo | undefined {
     return this.inner.channel(name, group) as ChannelInfo | undefined;
   }
 
@@ -457,7 +457,7 @@ export class MdfIndex {
    * not suitable to feed directly to the fragment decoders — prefer
    * `signalByteRanges` for reads.
    */
-  byteRanges(name: string, group?: string | null): ByteRange[] {
+  byteRanges(name: string, group?: string | number | null): ByteRange[] {
     return guard(() => this.inner.byteRanges(name, group) as ByteRange[]);
   }
 
@@ -470,7 +470,7 @@ export class MdfIndex {
     name: string,
     startRecord: number,
     recordCount: number,
-    group?: string | null,
+    group?: string | number | null,
   ): ByteRange[] {
     if (!Number.isInteger(startRecord) || startRecord < 0) {
       throw new RangeError(`startRecord must be a non-negative integer, got ${startRecord}`);
@@ -505,7 +505,7 @@ export class MdfIndex {
    * channel and its master are both covered for any record layout. This is
    * also what `values`/`read` fetch under the hood.
    */
-  signalByteRanges(name: string, group?: string | null, withMaster = true): ByteRange[] {
+  signalByteRanges(name: string, group?: string | number | null, withMaster = true): ByteRange[] {
     return guard(() => this.inner.signalByteRanges(name, group, withMaster) as ByteRange[]);
   }
 
@@ -520,7 +520,7 @@ export class MdfIndex {
    */
   valuesFromFragments(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: ByteRange[],
     fragments: Uint8Array[],
     raw = false,
@@ -538,7 +538,7 @@ export class MdfIndex {
    */
   readFromFragments(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     ranges: ByteRange[],
     fragments: Uint8Array[],
     raw = false,
@@ -681,7 +681,7 @@ export class MdfIndex {
    * time master. Reads just two records. `undefined` for an empty group;
    * throws if the group has no master channel.
    */
-  async timeRange(name: string, group?: string | null): Promise<TimeRange | undefined> {
+  async timeRange(name: string, group?: string | number | null): Promise<TimeRange | undefined> {
     this.#requireChannel(name, group);
     const source = this.#requireSource({});
     const step = await this.#gapLoop(source, (ranges, fragments) =>
@@ -695,7 +695,7 @@ export class MdfIndex {
    * resolved, or `null` when the channel has none. Indexes built over the
    * network fetch the conversion block from the source on demand.
    */
-  async conversion(name: string, group?: string | null): Promise<ConversionInfo | null> {
+  async conversion(name: string, group?: string | number | null): Promise<ConversionInfo | null> {
     this.#requireChannel(name, group);
     const ranges: ByteRange[] = [];
     const fragments: Uint8Array[] = [];
@@ -740,7 +740,7 @@ export class MdfIndex {
   }
 
   /** The channel's metadata, or a `ChannelNotFoundError`. */
-  #requireChannel(name: string, group: string | null | undefined): ChannelInfo {
+  #requireChannel(name: string, group: string | number | null | undefined): ChannelInfo {
     const info = this.channel(name, group);
     if (!info) throw new ChannelNotFoundError(name, group);
     return info;
@@ -797,7 +797,7 @@ export class MdfIndex {
    */
   async #fetchConversionRanges(
     name: string,
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     withMaster: boolean,
     source: RangeSource,
     ranges: ByteRange[],
@@ -837,7 +837,7 @@ export class MdfIndex {
    */
   async #fetchBatchConversions(
     names: string[],
-    group: string | null | undefined,
+    group: string | number | null | undefined,
     source: RangeSource,
     raw: boolean,
   ): Promise<{ ranges: ByteRange[]; fragments: Uint8Array[] }> {
