@@ -1484,13 +1484,15 @@ impl MetaBuf {
 /// 8 fixed data bytes and `cc_val`. Older mf4-rs versions left them out of
 /// linear conversions, which spec readers (asammdf) then drop; add them
 /// (zero, flag bit 1 unchanged, i.e. not valid) so a copied block is valid.
-/// The check mirrors `ConversionBlock::from_bytes`.
+/// Only the exact length that writer produced is repaired: any other short
+/// block stays as it is (and still fails to parse) rather than being turned
+/// into wrong values.
 fn insert_missing_cc_range(data: &mut Vec<u8>) {
     if data.len() < 8 {
         return;
     }
     let val_count = u16::from_le_bytes([data[6], data[7]]) as usize;
-    if data.len() < 8 + 16 + val_count * 8 {
+    if data.len() == 8 + val_count * 8 {
         data.splice(8..8, [0u8; 16]);
     }
 }
