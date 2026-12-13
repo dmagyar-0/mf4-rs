@@ -1138,7 +1138,7 @@ impl<'a> Walker<'a> {
         };
         let records = match record_size {
             Some(rs) if rs > 0 && info.org_block_type == *b"DT" => {
-                format!(", records={}", info.org_data_length as usize / rs)
+                format!(", records={}", info.org_data_length / rs as u64)
             }
             _ => String::new(),
         };

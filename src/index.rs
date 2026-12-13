@@ -4431,10 +4431,20 @@ impl MdfIndex {
                 *widest = (*widest).max(count);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().map(|b| b.size).sum());
+            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
         }
         records.into_iter().fold(total, |sum, (g, count)| {
-            let record = Self::checked_record_size(&self.channel_groups[g]).unwrap_or(0) as u64;
+            let group = &self.channel_groups[g];
+            if group.data_blocks.iter().chain(&group.invalidation_blocks).any(|b| b.is_compressed) {
+                // A window fetches and inflates every compressed block it
+                // touches whole: count the group whole.
+                return group
+                    .data_blocks
+                    .iter()
+                    .chain(&group.invalidation_blocks)
+                    .fold(sum, |s, b| s.saturating_add(Self::block_memory(b)));
+            }
+            let record = Self::checked_record_size(group).unwrap_or(0) as u64;
             sum.saturating_add(count.saturating_mul(record))
         })
     }
@@ -4452,12 +4462,19 @@ impl MdfIndex {
                 groups.insert(mg);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().map(|b| b.size).sum());
+            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
         }
         groups
             .iter()
             .flat_map(|&g| self.channel_groups[g].data_blocks.iter().chain(&self.channel_groups[g].invalidation_blocks))
-            .fold(total, |sum, b| sum.saturating_add(b.size))
+            .fold(total, |sum, b| sum.saturating_add(Self::block_memory(b)))
+    }
+
+    /// Bytes a read of block `b` holds: its stored bytes, plus the inflated
+    /// data of a `##DZ` block.
+    #[cfg(feature = "http")]
+    fn block_memory(b: &DataBlockInfo) -> u64 {
+        b.size.saturating_add(b.uncompressed_size.unwrap_or(0))
     }
 
     /// Records `[start, start + count)` a window selects in the group of `(g, c)`.

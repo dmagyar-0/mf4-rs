@@ -83,7 +83,7 @@ impl DzInfo {
         }
         // A ##DZ block has no links, so its fixed fields start right after
         // the header (honour a non-zero link count anyway).
-        let base = usize::try_from(24 + header.links_nr.saturating_mul(8)).unwrap_or(usize::MAX);
+        let base = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
         let fixed = bytes.get(base..base.saturating_add(24)).ok_or(MdfError::TooShortBuffer {
             actual: bytes.len(),
             expected: base.saturating_add(24),
@@ -102,6 +102,15 @@ impl DzInfo {
             return Err(MdfError::BlockSerializationError(format!(
                 "##DZ block declares {} compressed bytes but is only {} bytes long",
                 info.data_length, header.block_len
+            )));
+        }
+        // Deflate cannot expand data more than ~1032:1, so a larger declared
+        // original length is corrupt; refusing it here keeps every sum of
+        // original lengths far from overflow.
+        if info.org_data_length > info.data_length.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(1024) {
+            return Err(MdfError::BlockSerializationError(format!(
+                "##DZ block declares {} original bytes for {} compressed bytes, more than deflate can produce",
+                info.org_data_length, info.data_length
             )));
         }
         Ok(info)
@@ -128,7 +137,7 @@ impl<'a> BlockParse<'a> for DzBlock<'a> {
     fn from_bytes(bytes: &'a [u8]) -> Result<Self, MdfError> {
         let info = DzInfo::from_bytes(bytes)?;
         let header = BlockHeader::from_bytes(bytes)?;
-        let start = usize::try_from(24 + header.links_nr * 8 + 24).unwrap_or(usize::MAX);
+        let start = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(48)).unwrap_or(usize::MAX);
         let len = usize::try_from(info.data_length).unwrap_or(usize::MAX);
         let data = bytes.get(start..start.saturating_add(len)).ok_or(MdfError::TooShortBuffer {
             actual: bytes.len(),
@@ -171,6 +180,9 @@ impl DzBlock<'_> {
         decompress_shared(&self.info(), self.data)
     }
 }
+
+/// Upper bound of deflate's compression ratio (1032:1, rounded up).
+const MAX_DEFLATE_RATIO: u64 = 1040;
 
 /// Inflate the compressed bytes `data` of a `##DZ` block described by `info`
 /// (see [`DzBlock::decompress`]).
@@ -335,7 +347,7 @@ impl BlockParse<'_> for HeaderListBlock {
                 "##HL block must have at least one link (hl_dl_first)".to_string(),
             ));
         }
-        let data = usize::try_from(24 + header.links_nr.saturating_mul(8)).unwrap_or(usize::MAX);
+        let data = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
         let fixed = bytes.get(data..data.saturating_add(3)).ok_or(MdfError::TooShortBuffer {
             actual: bytes.len(),
             expected: data.saturating_add(3),
@@ -403,6 +415,17 @@ mod tests {
         // Declared original length too large.
         block[32..40].copy_from_slice(&500u64.to_le_bytes());
         assert!(DzBlock::from_bytes(&block).unwrap().decompress().is_err());
+        // Original length beyond what deflate can produce: refused when parsed.
+        block[32..40].copy_from_slice(&(u64::MAX - 50).to_le_bytes());
+        assert!(DzBlock::from_bytes(&block).is_err());
+        // A forged link count neither panics nor parses.
+        let mut forged = encode(*b"DT", &[9u8; 100], None);
+        forged[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
+        assert!(DzBlock::from_bytes(&forged).is_err());
+        assert!(DzInfo::from_bytes(&forged).is_err());
+        let mut hl = HeaderListBlock { header: BlockHeader::default(), first_dl: 64, flags: 0, zip_type: 0 }.to_bytes().unwrap();
+        hl[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
+        assert!(HeaderListBlock::from_bytes(&hl).is_err());
         // Unknown zip type.
         let mut block = encode(*b"DT", &[9u8; 100], None);
         block[26] = 7;

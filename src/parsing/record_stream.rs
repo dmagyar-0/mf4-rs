@@ -24,6 +24,30 @@ pub(crate) enum Section<'a> {
     Zipped(Arc<Zipped<'a>>),
 }
 
+/// A data section handed out by [`Section::data`]: a slice of the file or
+/// an inflated `##DZ` block.
+#[derive(Clone)]
+pub(crate) enum SectionData<'a> {
+    File(&'a [u8]),
+    Inflated(Arc<[u8]>),
+}
+
+impl std::ops::Deref for SectionData<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            SectionData::File(data) => data,
+            SectionData::Inflated(data) => data,
+        }
+    }
+}
+
+impl Zipped<'_> {
+    fn error(&self, e: &str) -> MdfError {
+        MdfError::BlockSerializationError(format!("compressed data block at {:#x}: {e}", self.addr))
+    }
+}
+
 /// A `##DZ` block and, once inflated, its original data section.
 pub(crate) struct Zipped<'a> {
     block: DzBlock<'a>,
@@ -63,7 +87,9 @@ impl<'a> Section<'a> {
         }
     }
 
-    /// The data section, inflating a `##DZ` block on first access.
+    /// The data section, inflating a `##DZ` block on first access and
+    /// keeping it for the section's lifetime (random access: VLSD entries,
+    /// partial reads such as time-window probes).
     pub(crate) fn bytes(&self) -> Result<&[u8], MdfError> {
         match self {
             Section::Plain(block) => Ok(block.data),
@@ -71,11 +97,33 @@ impl<'a> Section<'a> {
                 z.block.decompress_shared().map_err(|e| e.to_string())
             }) {
                 Ok(data) => Ok(data),
-                Err(e) => Err(MdfError::BlockSerializationError(format!(
-                    "compressed data block at {:#x}: {e}",
-                    z.addr
-                ))),
+                Err(e) => Err(z.error(e)),
             },
+        }
+    }
+
+    /// The data section for a sequential pass: a `##DZ` block is inflated
+    /// (or taken from an earlier [`bytes`](Self::bytes) call) but not kept
+    /// by the section, so a pass over many compressed blocks holds one
+    /// inflated block at a time rather than all of them. With `keep`, the
+    /// inflated data is kept as by [`bytes`](Self::bytes).
+    pub(crate) fn data(&self, keep: bool) -> Result<SectionData<'a>, MdfError> {
+        match self {
+            Section::Plain(block) => Ok(SectionData::File(block.data)),
+            Section::Zipped(z) => {
+                if keep {
+                    self.bytes()?;
+                }
+                match z.inflated.get() {
+                    Some(Ok(data)) => Ok(SectionData::Inflated(data.clone())),
+                    Some(Err(e)) => Err(z.error(e)),
+                    None => z
+                        .block
+                        .decompress_shared()
+                        .map(SectionData::Inflated)
+                        .map_err(|e| z.error(&e.to_string())),
+                }
+            }
         }
     }
 
@@ -120,7 +168,7 @@ impl<'a> RecordSections<'a> {
                 continue;
             }
             starts.push(total);
-            total += block.len();
+            total = total.saturating_add(block.len());
             sections.push(block);
         }
         let records = if record_size == 0 { 0 } else { total / record_size as u64 };
@@ -187,8 +235,16 @@ impl<'a> RecordSections<'a> {
         // Last section starting at or before `pos` (sections are non-empty).
         let mut i = self.starts.partition_point(|&s| s <= pos) - 1;
         let mut carry: Vec<u8> = Vec::new();
+        // The section being read. One the read covers whole is not kept
+        // inflated (a pass over a large group holds one block at a time);
+        // one read in part (a window edge, a single-record probe) is.
+        let mut current: Option<(usize, SectionData<'a>)> = None;
         while pos < end_pos {
-            let section = self.sections[i].bytes()?;
+            if current.as_ref().is_none_or(|(at, _)| *at != i) {
+                let whole = pos == self.starts[i] && end_pos - pos >= self.sections[i].len();
+                current = Some((i, self.sections[i].data(!whole)?));
+            }
+            let section: &[u8] = &current.as_ref().expect("set above").1;
             let offset = (pos - self.starts[i]) as usize;
             let available = section.len() - offset;
             if carry.is_empty() {
@@ -231,6 +287,9 @@ pub(crate) struct RecordCursor<'a> {
     /// Cursor over the separate invalidation bytes (`##DI`), if any.
     invalidation: Option<Box<RecordCursor<'a>>>,
     joined: Vec<u8>,
+    /// The section `section` points at, once read (not kept by the section
+    /// itself, so a sequential pass holds one inflated block at a time).
+    current: Option<(usize, SectionData<'a>)>,
 }
 
 impl<'a> RecordCursor<'a> {
@@ -243,7 +302,7 @@ impl<'a> RecordCursor<'a> {
         let invalidation = stream.invalidation.take().map(|i| Box::new(Self::at(*i, start)));
         let pos = start.saturating_mul(stream.record_size as u64);
         let section = stream.starts.partition_point(|&s| s <= pos).saturating_sub(1);
-        RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new() }
+        RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new(), current: None }
     }
 
     /// `f` applied to the next record, `None` past the last one, or an
@@ -276,13 +335,16 @@ impl<'a> RecordCursor<'a> {
         let pos = self.next * rs as u64;
         self.next += 1;
         // Sections are non-empty and the record lies within the stream.
-        while self.stream.starts[self.section] + self.stream.sections[self.section].len() <= pos {
+        while self.stream.starts[self.section].saturating_add(self.stream.sections[self.section].len()) <= pos {
             self.section += 1;
         }
-        let section = match self.stream.sections[self.section].bytes() {
-            Ok(section) => section,
-            Err(e) => return Some(Err(e)),
-        };
+        if self.current.as_ref().is_none_or(|(at, _)| *at != self.section) {
+            match self.stream.sections[self.section].data(false) {
+                Ok(data) => self.current = Some((self.section, data)),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let section: &[u8] = &self.current.as_ref().expect("set above").1;
         let offset = (pos - self.stream.starts[self.section]) as usize;
         if offset + rs <= section.len() {
             return Some(Ok(f(&section[offset..offset + rs])));
@@ -291,7 +353,7 @@ impl<'a> RecordCursor<'a> {
         self.buf.extend_from_slice(&section[offset..]);
         let mut i = self.section + 1;
         while self.buf.len() < rs {
-            let next = match self.stream.sections[i].bytes() {
+            let next = match self.stream.sections[i].data(false) {
                 Ok(next) => next,
                 Err(e) => return Some(Err(e)),
             };
@@ -401,7 +463,7 @@ impl<'a> VlsdStream<'a> {
 
     fn push(&mut self, data: Section<'a>) {
         self.starts.push(self.len);
-        self.len += data.len();
+        self.len = self.len.saturating_add(data.len());
         self.fragments.push(data);
     }
 

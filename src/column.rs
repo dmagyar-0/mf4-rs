@@ -1011,7 +1011,7 @@ where
     let mut pending: Vec<u8> = Vec::new();
     let mut kind = BlockKind::Dt;
     // Data-group bytes not read yet.
-    let mut unread: u64 = d.blocks.iter().map(|b| b.len).sum();
+    let mut unread: u64 = d.blocks.iter().fold(0u64, |s, b| s.saturating_add(b.len));
     let mut cache = Inflated::default();
     for blk in &d.blocks {
         if blk.kind != kind && !pending.is_empty() {
