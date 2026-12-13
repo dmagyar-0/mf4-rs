@@ -199,6 +199,19 @@ impl<'a> RecordSections<'a> {
         }
     }
 
+    /// Inflate every compressed section now and keep it inflated, for
+    /// callers that pass over the stream several times (one pass per
+    /// channel) and would otherwise inflate each block once per pass.
+    pub(crate) fn keep_inflated(&self) -> Result<(), MdfError> {
+        for section in &self.sections {
+            section.bytes()?;
+        }
+        if let Some(inval) = &self.invalidation {
+            inval.keep_inflated()?;
+        }
+        Ok(())
+    }
+
     /// Number of whole records in the stream.
     pub(crate) fn record_count(&self) -> u64 {
         self.records

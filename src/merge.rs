@@ -203,6 +203,9 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
             let mut data: Vec<Vec<DecodedValue>> = metas.iter().map(|_| Vec::new()).collect();
             // Records split between two data blocks are reassembled.
             let sections = dg.record_sections(cg, mmap)?;
+            // One pass per channel: inflate compressed blocks once (the
+            // decoded values of the whole group are held anyway).
+            sections.keep_inflated()?;
             for (idx, ch) in cg.raw_channels.iter().enumerate() {
                 let is_vlsd = ch.block.channel_type == 1 && ch.block.data != 0;
                 if is_vlsd {
