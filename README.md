@@ -252,8 +252,8 @@ Range requests for a cold read of one signal from a fresh file (measured in
 | Extra for a lazily resolved conversion / a VLSD `##SD` stream | +1 each | +1 each |
 
 Converting a 1 GB file (3 groups × 21 channels × 2M records) takes about 4.5 s
-with a peak resident set of ~70 MB. Not supported yet: compressed (`##DZ`)
-input. Array (`##CA`) channels and VLSD data stored in VLSD channel groups are
+with a peak resident set of ~70 MB. Compressed (`##DZ`) input is inflated
+while converting; the output is uncompressed. Array (`##CA`) channels and VLSD data stored in VLSD channel groups are
 skipped and listed in `ColumnReport::skipped_channels`.
 
 ## Python Bindings

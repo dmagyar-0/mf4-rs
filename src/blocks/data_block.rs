@@ -2,7 +2,7 @@ use crate::blocks::common::BlockHeader;
 use crate::blocks::common::BlockParse;
 use crate::error::MdfError;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DataBlock<'a> {
     pub header: BlockHeader,
     pub data: &'a [u8],

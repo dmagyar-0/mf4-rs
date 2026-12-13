@@ -1,10 +1,11 @@
 use crate::error::MdfError;
 use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::record_stream::RecordSections;
+use crate::parsing::record_stream::{RecordSections, Section};
 use crate::blocks::{
     data_block::DataBlock,
     data_group_block::DataGroupBlock,
     data_list_block::DataListBlock,
+    dz_block::HeaderListBlock,
     list_data_block::ListDataBlock,
     common::BlockHeader,
     common::BlockParse,
@@ -17,7 +18,7 @@ pub(crate) enum Invalidation<'a> {
     Inline,
     /// MDF 4.2 `##LD` with `##DI` blocks: apart from the data bytes, one
     /// `cg_inval_bytes` run per record across these blocks.
-    Separate(Vec<DataBlock<'a>>),
+    Separate(Vec<Section<'a>>),
     /// MDF 4.2 `##LD` without `##DI` blocks: no invalidation bytes are
     /// stored, so every value is valid.
     None,
@@ -51,18 +52,19 @@ impl RawDataGroup {
                     ));
                 }
                 // ##DI block i holds the invalidation bytes of ##DV block i.
+                let (data_size, inval_size) = (data_size as u64, inval.max(1) as u64);
                 let paired = blocks.len() == di.len()
                     && blocks.iter().zip(&di).all(|(v, i)| {
-                        v.data.len() / data_size == i.data.len() / inval.max(1)
-                            && v.data.len() % data_size == 0
-                            && i.data.len() % inval.max(1) == 0
+                        v.len() / data_size == i.len() / inval_size
+                            && v.len() % data_size == 0
+                            && i.len() % inval_size == 0
                     });
                 if !paired {
                     return Err(MdfError::BlockSerializationError(
                         "##LD ##DV and ##DI blocks do not hold the same records".to_string(),
                     ));
                 }
-                RecordSections::new(blocks, data_size).with_invalidation(RecordSections::new(di, inval))
+                RecordSections::new(blocks, data_size as usize).with_invalidation(RecordSections::new(di, inval))
             }
         })
     }
@@ -91,18 +93,36 @@ impl RawDataGroup {
     /// data bytes only: invalidation bytes kept in `##DI` blocks are not part
     /// of them (read the records through `Mdf` / `Channel` instead, which
     /// join both).
+    ///
+    /// The blocks are slices of the file, so compressed (`##DZ`) data cannot
+    /// be returned: it is an error here (`Mdf` / `Channel` inflate it).
     pub fn data_blocks<'a>(
         &self,
         mmap: &'a [u8],
     ) -> Result<Vec<DataBlock<'a>>, MdfError> {
-        Ok(self.storage(mmap)?.0)
+        self.storage(mmap)?
+            .0
+            .iter()
+            .map(|section| {
+                section.as_block().cloned().ok_or_else(|| {
+                    MdfError::BlockSerializationError(
+                        "the data group is compressed (##DZ blocks), which data_blocks() cannot \
+                         return as slices of the file — read it through Mdf / Channel"
+                            .to_string(),
+                    )
+                })
+            })
+            .collect()
     }
 
     /// The data blocks and where the invalidation bytes live.
+    ///
+    /// Compressed `##DZ` blocks (reached directly or through a `##HL` list)
+    /// stand in for the block they replace; they are inflated on first use.
     pub(crate) fn storage<'a>(
         &self,
         mmap: &'a [u8],
-    ) -> Result<(Vec<DataBlock<'a>>, Invalidation<'a>), MdfError> {
+    ) -> Result<(Vec<Section<'a>>, Invalidation<'a>), MdfError> {
         // Unsorted data groups interleave records of several channel groups
         // (each prefixed by a record id). Framing them as fixed-size records
         // of a single group silently mis-decodes the data, so refuse loudly.
@@ -150,10 +170,9 @@ impl RawDataGroup {
             }
 
             match block_header.id.as_str() {
-                "##DT" | "##DV" => {
-                    // Single contiguous DataBlock
-                    let data_block = DataBlock::from_bytes(&mmap[byte_offset..])?;
-                    collected_blocks.push(data_block);
+                "##DT" | "##DV" | "##DZ" => {
+                    // Single contiguous data block
+                    collected_blocks.push(Section::at(mmap, current_block_address, &["##DT", "##DV"])?);
                     // No list to follow, we’re done
                     current_block_address = 0;
                 }
@@ -191,14 +210,7 @@ impl RawDataGroup {
                                         .to_string(),
                                 ));
                             }
-                            let block = DataBlock::from_bytes(block_from(mmap, addr)?)?;
-                            if block.header.id != "##DI" {
-                                return Err(MdfError::BlockIDError {
-                                    actual: block.header.id.clone(),
-                                    expected: "##DI".to_string(),
-                                });
-                            }
-                            di.push(block);
+                            di.push(Section::at(mmap, addr, &["##DI"])?);
                         }
                     } else {
                         // Like the index and the converter: only lists that
@@ -218,14 +230,7 @@ impl RawDataGroup {
                                 "##LD with a NIL data block link is not supported".to_string(),
                             ));
                         }
-                        let block = DataBlock::from_bytes(block_from(mmap, addr)?)?;
-                        if block.header.id != "##DV" {
-                            return Err(MdfError::BlockIDError {
-                                actual: block.header.id.clone(),
-                                expected: "##DV".to_string(),
-                            });
-                        }
-                        collected_blocks.push(block);
+                        collected_blocks.push(Section::at(mmap, addr, &["##DV"])?);
                     }
                     invalidation = match di {
                         Some(di) => Invalidation::Separate(di),
@@ -242,34 +247,25 @@ impl RawDataGroup {
                         if fragment_address == 0 {
                             continue; // null link
                         }
-                        let fragment_offset = fragment_address as usize;
-                        let fragment_bytes =
-                            mmap.get(fragment_offset..).ok_or(MdfError::TooShortBuffer {
-                                actual:   mmap.len(),
-                                expected: fragment_offset.saturating_add(24),
-                                file:     file!(),
-                                line:     line!(),
-                            })?;
-                        let fragment_block = DataBlock::from_bytes(fragment_bytes)?;
                         // ##DI blocks belong in ##LD lists only.
-                        if fragment_block.header.id == "##DI" {
-                            return Err(MdfError::BlockIDError {
-                                actual: fragment_block.header.id.clone(),
-                                expected: "##DT / ##DV".to_string(),
-                            });
-                        }
-
-                        collected_blocks.push(fragment_block);
+                        collected_blocks.push(Section::at(mmap, fragment_address, &["##DT", "##DV"])?);
                     }
 
                     // Move to the next DLBLOCK in the chain (0 = end)
                     current_block_address = data_list_block.next;
                 }
 
+                "##HL" => {
+                    // Header of a list of compressed blocks: continue with
+                    // its first ##DL.
+                    let hl = HeaderListBlock::from_bytes(block_from(mmap, current_block_address)?)?;
+                    current_block_address = hl.first_dl;
+                }
+
                 unexpected_id => {
                     return Err(MdfError::BlockIDError {
                         actual: unexpected_id.to_string(),
-                        expected: "##DT / ##DV / ##DL / ##LD".to_string(),
+                        expected: "##DT / ##DV / ##DZ / ##DL / ##HL / ##LD".to_string(),
                     });
                 }
             }

@@ -6,6 +6,8 @@ use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::{decode_channel_value, DecodedValue};
 use crate::parsing::mdf_file::MdfFile;
+use crate::parsing::raw_channel::vlsd_payload;
+use crate::parsing::record_stream::VlsdStream;
 use crate::writer::MdfWriter;
 
 /// Recursively copy a referenced block (`##TX`, `##MD`, `##SI`, or `##CC`)
@@ -544,7 +546,8 @@ pub fn cut_mdf_by_time(
                 slot_off: usize,
                 slot_size: usize,
                 next_offset: u64,
-                iter: Box<dyn Iterator<Item = Result<&'a [u8], MdfError>> + 'a>,
+                block: &'a crate::blocks::channel_block::ChannelBlock,
+                stream: VlsdStream<'a>,
             }
             let mut vlsd_states: Vec<VlsdState> = Vec::new();
             for (cn_id, src_idx, is_vlsd) in &out_channels {
@@ -552,13 +555,13 @@ pub fn cut_mdf_by_time(
                     let ch_block = &cg.raw_channels[*src_idx].block;
                     let slot_size = (ch_block.bit_count / 8) as usize;
                     let slot_off = record_id_len as usize + ch_block.byte_offset as usize;
-                    let it = cg.raw_channels[*src_idx].records(dg, cg, &mdf.mmap)?;
                     vlsd_states.push(VlsdState {
                         cn_id: cn_id.clone(),
                         slot_off,
                         slot_size,
                         next_offset: 0,
-                        iter: it,
+                        block: ch_block,
+                        stream: VlsdStream::new(&mdf.mmap, ch_block.data)?,
                     });
                 }
             }
@@ -576,16 +579,15 @@ pub fn cut_mdf_by_time(
                     // the parent record, regardless of whether we keep the
                     // record. This keeps the iterators aligned.
                     let mut vlsd_payloads: Vec<Vec<u8>> = Vec::with_capacity(vlsd_states.len());
-                    for state in vlsd_states.iter_mut() {
-                        match state.iter.next() {
-                            Some(Ok(slice)) => vlsd_payloads.push(slice.to_vec()),
-                            Some(Err(e)) => return Err(e),
-                            None => {
-                                return Err(MdfError::BlockSerializationError(
-                                    "VLSD entry count fewer than parent records".into(),
-                                ));
-                            }
-                        }
+                    for state in vlsd_states.iter() {
+                        let payload = vlsd_payload(
+                            state.block,
+                            record_chunk,
+                            record_id_len as usize,
+                            samples_byte_nr,
+                            &state.stream,
+                        )?;
+                        vlsd_payloads.push(payload.to_vec());
                     }
 
                     // Decide whether this record falls in the time window.

@@ -4,13 +4,89 @@
 //!
 //! Both views borrow from the file bytes; nothing is copied except a record
 //! that straddles a data-block boundary, which is reassembled in a small
-//! buffer.
+//! buffer, and compressed (`##DZ`) blocks, each inflated once — on first
+//! use, so a window only inflates the blocks it touches.
+
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::signal_data_block::SignalDataBlock;
+use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
 use crate::error::MdfError;
+
+/// The data section of one data block: a slice of the file, or a `##DZ`
+/// block inflated on first access.
+#[derive(Clone)]
+pub(crate) enum Section<'a> {
+    Plain(DataBlock<'a>),
+    Zipped(Arc<Zipped<'a>>),
+}
+
+/// A `##DZ` block and, once inflated, its original data section.
+pub(crate) struct Zipped<'a> {
+    block: DzBlock<'a>,
+    addr: u64,
+    inflated: OnceLock<Result<Arc<[u8]>, String>>,
+}
+
+impl<'a> Section<'a> {
+    /// The data block at `addr`: one with an id in `ids` (`"##DT"`, …), or a
+    /// `##DZ` block replacing one of them.
+    pub(crate) fn at(mmap: &'a [u8], addr: u64, ids: &[&str]) -> Result<Self, MdfError> {
+        let bytes = block_at(mmap, addr)?;
+        let header = BlockHeader::from_bytes(bytes)?;
+        if header.id == "##DZ" {
+            let block = DzBlock::from_bytes(bytes)?;
+            block.info().expect_org(ids)?;
+            return Ok(Section::Zipped(Arc::new(Zipped { block, addr, inflated: OnceLock::new() })));
+        }
+        if !ids.contains(&header.id.as_str()) {
+            return Err(MdfError::BlockIDError { actual: header.id, expected: ids.join(" / ") });
+        }
+        let data_len = usize::try_from(header.block_len.saturating_sub(24)).unwrap_or(usize::MAX);
+        let data = bytes.get(24..24usize.saturating_add(data_len)).ok_or(MdfError::TooShortBuffer {
+            actual: bytes.len(),
+            expected: 24usize.saturating_add(data_len),
+            file: file!(),
+            line: line!(),
+        })?;
+        Ok(Section::Plain(DataBlock { header, data }))
+    }
+
+    /// Length of the (original) data section, known without inflating.
+    pub(crate) fn len(&self) -> u64 {
+        match self {
+            Section::Plain(block) => block.data.len() as u64,
+            Section::Zipped(z) => z.block.org_data_length,
+        }
+    }
+
+    /// The data section, inflating a `##DZ` block on first access.
+    pub(crate) fn bytes(&self) -> Result<&[u8], MdfError> {
+        match self {
+            Section::Plain(block) => Ok(block.data),
+            Section::Zipped(z) => match z.inflated.get_or_init(|| {
+                z.block.decompress_shared().map_err(|e| e.to_string())
+            }) {
+                Ok(data) => Ok(data),
+                Err(e) => Err(MdfError::BlockSerializationError(format!(
+                    "compressed data block at {:#x}: {e}",
+                    z.addr
+                ))),
+            },
+        }
+    }
+
+    /// The block as a slice of the file, or `None` for a `##DZ` block.
+    pub(crate) fn as_block(&self) -> Option<&DataBlock<'a>> {
+        match self {
+            Section::Plain(block) => Some(block),
+            Section::Zipped(_) => None,
+        }
+    }
+}
 
 /// The data sections of a channel group's data blocks, read as one
 /// continuous stream of fixed-size records.
@@ -20,7 +96,7 @@ use crate::error::MdfError;
 /// reassembled. A trailing partial record (a truncated recording) is ignored.
 pub(crate) struct RecordSections<'a> {
     /// Non-empty data sections, in stream order.
-    sections: Vec<&'a [u8]>,
+    sections: Vec<Section<'a>>,
     /// Stream offset of each section's first byte.
     starts: Vec<u64>,
     record_size: usize,
@@ -35,17 +111,17 @@ impl<'a> RecordSections<'a> {
     /// View the data sections of `blocks` as records of `record_size` bytes
     /// (record id + data bytes + invalidation bytes). A record size of 0
     /// holds no records.
-    pub(crate) fn new(blocks: Vec<DataBlock<'a>>, record_size: usize) -> Self {
+    pub(crate) fn new(blocks: Vec<Section<'a>>, record_size: usize) -> Self {
         let mut sections = Vec::with_capacity(blocks.len());
         let mut starts = Vec::with_capacity(blocks.len());
         let mut total = 0u64;
         for block in blocks {
-            if block.data.is_empty() {
+            if block.len() == 0 {
                 continue;
             }
             starts.push(total);
-            total += block.data.len() as u64;
-            sections.push(block.data);
+            total += block.len();
+            sections.push(block);
         }
         let records = if record_size == 0 { 0 } else { total / record_size as u64 };
         RecordSections { sections, starts, record_size, records, invalidation: None }
@@ -99,8 +175,8 @@ impl<'a> RecordSections<'a> {
             let mut record = Vec::with_capacity(self.record_size + inval.record_size);
             for _ in start..end {
                 record.clear();
-                data.next_with(|d| record.extend_from_slice(d));
-                bits.next_with(|b| record.extend_from_slice(b));
+                data.plain_next(|d| record.extend_from_slice(d)).transpose()?;
+                bits.plain_next(|b| record.extend_from_slice(b)).transpose()?;
                 f(&record)?;
             }
             return Ok(());
@@ -112,7 +188,7 @@ impl<'a> RecordSections<'a> {
         let mut i = self.starts.partition_point(|&s| s <= pos) - 1;
         let mut carry: Vec<u8> = Vec::new();
         while pos < end_pos {
-            let section = self.sections[i];
+            let section = self.sections[i].bytes()?;
             let offset = (pos - self.starts[i]) as usize;
             let available = section.len() - offset;
             if carry.is_empty() {
@@ -170,22 +246,29 @@ impl<'a> RecordCursor<'a> {
         RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new() }
     }
 
-    /// `f` applied to the next record, or `None` past the last one.
-    pub(crate) fn next_with<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    /// `f` applied to the next record, `None` past the last one, or an
+    /// error when a compressed block does not inflate.
+    pub(crate) fn next_with<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<Result<T, MdfError>> {
         if let Some(mut inval) = self.invalidation.take() {
             let mut joined = std::mem::take(&mut self.joined);
             joined.clear();
-            let found = self.plain_next(|d| joined.extend_from_slice(d)).is_some()
-                && inval.plain_next(|b| joined.extend_from_slice(b)).is_some();
+            let found = match self.plain_next(|d| joined.extend_from_slice(d)) {
+                Some(Ok(())) => inval.plain_next(|b| joined.extend_from_slice(b)),
+                other => other,
+            };
             self.invalidation = Some(inval);
-            let out = found.then(|| f(&joined));
+            let out = match found {
+                Some(Ok(())) => Some(Ok(f(&joined))),
+                Some(Err(e)) => Some(Err(e)),
+                None => None,
+            };
             self.joined = joined;
             return out;
         }
         self.plain_next(f)
     }
 
-    fn plain_next<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    fn plain_next<T>(&mut self, f: impl FnOnce(&[u8]) -> T) -> Option<Result<T, MdfError>> {
         if self.next >= self.stream.records {
             return None;
         }
@@ -193,24 +276,30 @@ impl<'a> RecordCursor<'a> {
         let pos = self.next * rs as u64;
         self.next += 1;
         // Sections are non-empty and the record lies within the stream.
-        while self.stream.starts[self.section] + self.stream.sections[self.section].len() as u64 <= pos {
+        while self.stream.starts[self.section] + self.stream.sections[self.section].len() <= pos {
             self.section += 1;
         }
-        let section = self.stream.sections[self.section];
+        let section = match self.stream.sections[self.section].bytes() {
+            Ok(section) => section,
+            Err(e) => return Some(Err(e)),
+        };
         let offset = (pos - self.stream.starts[self.section]) as usize;
         if offset + rs <= section.len() {
-            return Some(f(&section[offset..offset + rs]));
+            return Some(Ok(f(&section[offset..offset + rs])));
         }
         self.buf.clear();
         self.buf.extend_from_slice(&section[offset..]);
         let mut i = self.section + 1;
         while self.buf.len() < rs {
-            let next = self.stream.sections[i];
+            let next = match self.stream.sections[i].bytes() {
+                Ok(next) => next,
+                Err(e) => return Some(Err(e)),
+            };
             let take = (rs - self.buf.len()).min(next.len());
             self.buf.extend_from_slice(&next[..take]);
             i += 1;
         }
-        Some(f(&self.buf))
+        Some(Ok(f(&self.buf)))
     }
 }
 
@@ -265,7 +354,7 @@ impl RecordCarry {
 /// `[u32 length][payload]` entries, addressed by the offset each record
 /// stores in the channel's fixed-length field.
 pub(crate) struct VlsdStream<'a> {
-    fragments: Vec<&'a [u8]>,
+    fragments: Vec<Section<'a>>,
     /// Virtual stream offset of each fragment's first byte.
     starts: Vec<u64>,
     len: u64,
@@ -285,23 +374,24 @@ impl<'a> VlsdStream<'a> {
             }
             let at = block_at(mmap, next)?;
             match BlockHeader::from_bytes(at)?.id.as_str() {
-                "##SD" => {
-                    stream.push(SignalDataBlock::from_bytes(at)?.data);
+                "##SD" | "##DZ" => {
+                    stream.push(Section::at(mmap, next, &["##SD"])?);
                     next = 0;
                 }
                 "##DL" => {
                     let list = DataListBlock::from_bytes(at)?;
                     for &fragment in &list.data_links {
                         if fragment != 0 {
-                            stream.push(SignalDataBlock::from_bytes(block_at(mmap, fragment)?)?.data);
+                            stream.push(Section::at(mmap, fragment, &["##SD"])?);
                         }
                     }
                     next = list.next;
                 }
+                "##HL" => next = HeaderListBlock::from_bytes(at)?.first_dl,
                 other => {
                     return Err(MdfError::BlockIDError {
                         actual: other.to_string(),
-                        expected: "##DL or ##SD".to_string(),
+                        expected: "##DL, ##HL, ##SD or ##DZ".to_string(),
                     });
                 }
             }
@@ -309,15 +399,31 @@ impl<'a> VlsdStream<'a> {
         Ok(stream)
     }
 
-    fn push(&mut self, data: &'a [u8]) {
+    fn push(&mut self, data: Section<'a>) {
         self.starts.push(self.len);
-        self.len += data.len() as u64;
+        self.len += data.len();
         self.fragments.push(data);
     }
 
-    /// The payload of the entry at virtual `offset`. An entry must lie within
-    /// one fragment (as the index reader requires).
-    pub(crate) fn entry(&self, offset: u64) -> Result<&'a [u8], MdfError> {
+    /// `true` when every fragment is a slice of the file (no `##DZ`).
+    pub(crate) fn is_uncompressed(&self) -> bool {
+        self.fragments.iter().all(|f| f.as_block().is_some())
+    }
+
+    /// [`entry`](Self::entry) as a slice of the file, for a stream without
+    /// compressed fragments ([`is_uncompressed`](Self::is_uncompressed)).
+    pub(crate) fn entry_in_file(&self, offset: u64) -> Result<&'a [u8], MdfError> {
+        let (index, pos) = self.locate(offset)?;
+        let Some(block) = self.fragments[index].as_block() else {
+            return Err(MdfError::BlockSerializationError(
+                "the signal data is compressed (##DZ); read it through Channel / Mdf".to_string(),
+            ));
+        };
+        Self::payload(block.data, offset, index, pos)
+    }
+
+    /// Fragment index and position in it of virtual `offset`.
+    fn locate(&self, offset: u64) -> Result<(usize, usize), MdfError> {
         if offset >= self.len {
             return Err(MdfError::BlockSerializationError(format!(
                 "VLSD inline offset {offset} is past the end of the {}-byte signal-data stream",
@@ -325,8 +431,52 @@ impl<'a> VlsdStream<'a> {
             )));
         }
         let index = self.starts.partition_point(|&s| s <= offset) - 1;
-        let fragment = self.fragments[index];
-        let pos = (offset - self.starts[index]) as usize;
+        Ok((index, (offset - self.starts[index]) as usize))
+    }
+
+    /// The payload of the entry at virtual `offset`. An entry may continue
+    /// into the next fragments (asammdf splits the stream at fixed sizes):
+    /// it is then reassembled.
+    pub(crate) fn entry(&self, offset: u64) -> Result<Cow<'_, [u8]>, MdfError> {
+        let (index, pos) = self.locate(offset)?;
+        if let Ok(payload) = Self::payload(self.fragments[index].bytes()?, offset, index, pos) {
+            return Ok(Cow::Borrowed(payload));
+        }
+        let prefix = self.read(offset, 4)?;
+        let len = u32::from_le_bytes(prefix[..].try_into().unwrap()) as u64;
+        if offset + 4 + len > self.len {
+            return Err(MdfError::BlockSerializationError(format!(
+                "VLSD entry at virtual offset {offset} declares length {len} which runs past the \
+                 end of the {}-byte signal-data stream",
+                self.len
+            )));
+        }
+        Ok(Cow::Owned(self.read(offset + 4, len)?))
+    }
+
+    /// Bytes `[from, from + len)` of the stream (within its length).
+    fn read(&self, from: u64, len: u64) -> Result<Vec<u8>, MdfError> {
+        let to = from + len;
+        if to > self.len {
+            return Err(MdfError::BlockSerializationError(format!(
+                "VLSD entry at virtual offset {from} is truncated: the {}-byte signal-data stream \
+                 ends inside it",
+                self.len
+            )));
+        }
+        let mut out = Vec::with_capacity(len as usize);
+        let mut index = self.starts.partition_point(|&s| s <= from) - 1;
+        while (out.len() as u64) < len {
+            let fragment = self.fragments[index].bytes()?;
+            let at = (from + out.len() as u64 - self.starts[index]) as usize;
+            let take = (fragment.len() - at).min((len - out.len() as u64) as usize);
+            out.extend_from_slice(&fragment[at..at + take]);
+            index += 1;
+        }
+        Ok(out)
+    }
+
+    fn payload(fragment: &[u8], offset: u64, index: usize, pos: usize) -> Result<&[u8], MdfError> {
         let Some(prefix) = fragment.get(pos..pos + 4) else {
             return Err(MdfError::BlockSerializationError(format!(
                 "VLSD entry at virtual offset {offset} is truncated: no room for its length \
@@ -337,7 +487,8 @@ impl<'a> VlsdStream<'a> {
         fragment.get(pos + 4..).and_then(|rest| rest.get(..len)).ok_or_else(|| {
             MdfError::BlockSerializationError(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which exceeds \
-                 fragment {index} (size {})",
+                 fragment {index} (size {}); RawChannel::records cannot return an entry split \
+                 between fragments as one slice — read it through Channel / Mdf",
                 fragment.len()
             ))
         })

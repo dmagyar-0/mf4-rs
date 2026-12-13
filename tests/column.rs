@@ -807,13 +807,14 @@ fn unsorted_input_is_sorted_into_columns() -> Result<(), MdfError> {
 }
 
 #[test]
-fn compressed_input_is_rejected_cleanly() {
+fn corrupt_compressed_input_is_refused_cleanly() {
+    // Compressed input is converted (tests/compression.rs); a ##DZ header
+    // over bytes that are not a ##DZ block is refused, not misread.
     let mut bytes = build_unsorted();
-    // Turn the ##DT into a ##DZ.
     let pos = bytes.windows(4).position(|w| w == b"##DT").unwrap();
     bytes[pos + 3] = b'Z';
     let err = to_column_oriented_bytes(&bytes, &ColumnOptions::default()).unwrap_err();
-    assert!(err.to_string().contains("compressed"), "{err}");
+    assert!(err.to_string().contains("DZ"), "{err}");
 }
 
 #[test]

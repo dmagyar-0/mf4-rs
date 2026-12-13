@@ -6,6 +6,8 @@ use crate::cut::{clone_block_to_writer, copy_attachments_to_writer, copy_file_hi
 use crate::error::MdfError;
 use crate::writer::MdfWriter;
 use crate::parsing::mdf_file::MdfFile;
+use crate::parsing::raw_channel::vlsd_payload;
+use crate::parsing::record_stream::VlsdStream;
 use crate::parsing::decoder::{decode_channel_value, DecodedValue};
 use crate::blocks::common::{BlockHeader, BlockParse, DataType, read_string_block};
 use crate::blocks::conversion::ConversionBlock;
@@ -205,9 +207,19 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
                 let is_vlsd = ch.block.channel_type == 1 && ch.block.data != 0;
                 if is_vlsd {
                     // One payload per record, located by the record's offset.
-                    for rec in ch.records(dg, cg, mmap)? {
-                        data[idx].push(vlsd_payload_to_value(rec?, &ch.block.data_type));
-                    }
+                    let stream = VlsdStream::new(mmap, ch.block.data)?;
+                    let values = &mut data[idx];
+                    sections.for_each(0, sections.record_count(), |record| {
+                        let payload = vlsd_payload(
+                            &ch.block,
+                            record,
+                            record_id_len as usize,
+                            cg.block.samples_byte_nr,
+                            &stream,
+                        )?;
+                        values.push(vlsd_payload_to_value(&payload, &ch.block.data_type));
+                        Ok(())
+                    })?;
                 } else {
                     let values = &mut data[idx];
                     sections.for_each(0, sections.record_count(), |record| {
