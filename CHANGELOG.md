@@ -1,3 +1,8 @@
+## v5.1.0 — 2026-12-14
+
+### Features
+- read compressed ##DZ / ##HL data blocks (#110)
+
 ## v5.0.0 — 2026-12-11
 
 ### BREAKING CHANGES
