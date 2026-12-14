@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use crate::api::mdf::Mdf;
 use crate::blocks::common::{DataType, BlockHeader, BlockParse};
+use crate::blocks::dz_block::{DzBlock, DzInfo, HeaderListBlock, DZ_HEADER_LEN};
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
 use crate::error::MdfError;
@@ -34,6 +35,35 @@ pub struct DataBlockInfo {
     pub size: u64,
     /// Whether this is a compressed block (DZ)
     pub is_compressed: bool,
+    /// For a compressed (`##DZ`) block: the length of its data section once
+    /// inflated (`dz_org_data_length`) — what its records occupy in the
+    /// group's byte stream. `None` for an uncompressed block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncompressed_size: Option<u64>,
+}
+
+impl DataBlockInfo {
+    /// An uncompressed block of `size` bytes (header included) at `file_offset`.
+    fn plain(file_offset: u64, size: u64) -> Self {
+        DataBlockInfo { file_offset, size, is_compressed: false, uncompressed_size: None }
+    }
+
+    /// The block at `addr` whose 24-byte header is `header`: a `##DZ` block
+    /// replacing one of `ids` (its fixed fields read from `dz`, the block's
+    /// first [`DZ_HEADER_LEN`] bytes), or an uncompressed one.
+    fn from_header(addr: u64, header: &BlockHeader, dz: Option<&[u8]>, ids: &[&str]) -> Result<Self, MdfError> {
+        if header.id != "##DZ" {
+            return Ok(Self::plain(addr, header.block_len));
+        }
+        let info = DzInfo::from_bytes(dz.unwrap_or(&[]))?;
+        info.expect_org(ids)?;
+        Ok(DataBlockInfo {
+            file_offset: addr,
+            size: header.block_len,
+            is_compressed: true,
+            uncompressed_size: Some(info.org_data_length),
+        })
+    }
 }
 
 /// The data blocks of a channel group, as found by the index build.
@@ -300,7 +330,7 @@ impl IndexedChannelGroup {
         if self.separate_invalidation() {
             let (data, inval) = (self.data_stream_record_size(), self.invalidation_bytes as u64);
             let records = |b: &DataBlockInfo, size: u64| {
-                let len = b.size.saturating_sub(24);
+                let len = MdfIndex::data_section_size(b).ok()?;
                 (len % size == 0).then_some(len / size)
             };
             let paired = self.data_blocks.len() == self.invalidation_blocks.len()
@@ -1846,20 +1876,25 @@ impl MdfIndex {
 
             match block_header.id.as_str() {
                 "##DT" | "##DV" => {
-                    out.data_blocks.push(DataBlockInfo {
-                        file_offset: current_block_address,
-                        size: block_header.block_len,
-                        is_compressed: false,
-                    });
+                    out.data_blocks.push(DataBlockInfo::plain(current_block_address, block_header.block_len));
                     current_block_address = 0;
                 }
                 "##DZ" => {
-                    out.data_blocks.push(DataBlockInfo {
-                        file_offset: current_block_address,
-                        size: block_header.block_len,
-                        is_compressed: true,
-                    });
+                    let dz = probe_read!(current_block_address, DZ_HEADER_LEN);
+                    out.data_blocks.push(DataBlockInfo::from_header(
+                        current_block_address,
+                        &block_header,
+                        Some(&dz),
+                        &["##DT", "##DV"],
+                    )?);
                     current_block_address = 0;
+                }
+                "##HL" => {
+                    // Header of a list of compressed blocks: continue with
+                    // its first ##DL (whose fragments are then read, never
+                    // derived: they are compressed).
+                    let hl_bytes = probe_read!(current_block_address, block_header.block_len);
+                    current_block_address = HeaderListBlock::from_bytes(&hl_bytes)?.first_dl;
                 }
                 "##DL" => {
                     let dl_bytes = probe_read!(current_block_address, block_header.block_len);
@@ -1884,12 +1919,22 @@ impl MdfIndex {
                         let fragment_header = crate::blocks::common::BlockHeader::from_bytes(
                             &frag_header_bytes,
                         )?;
-                        let is_compressed = fragment_header.id == "##DZ";
-                        out.data_blocks.push(DataBlockInfo {
-                            file_offset: fragment_address,
-                            size: fragment_header.block_len,
-                            is_compressed,
-                        });
+                        let dz = match fragment_header.id.as_str() {
+                            "##DZ" => Some(probe_read!(fragment_address, DZ_HEADER_LEN)),
+                            "##DT" | "##DV" => None,
+                            other => {
+                                return Err(MdfError::BlockIDError {
+                                    actual: other.to_string(),
+                                    expected: "##DT / ##DV / ##DZ".to_string(),
+                                });
+                            }
+                        };
+                        out.data_blocks.push(DataBlockInfo::from_header(
+                            fragment_address,
+                            &fragment_header,
+                            dz.as_deref(),
+                            &["##DT", "##DV"],
+                        )?);
                     }
 
                     current_block_address = data_list_block.next;
@@ -1933,11 +1978,8 @@ impl MdfIndex {
                             if header.id != expected && header.id != "##DZ" {
                                 return Err(MdfError::BlockIDError { actual: header.id, expected: expected.to_string() });
                             }
-                            let block = DataBlockInfo {
-                                file_offset: addr,
-                                size: header.block_len,
-                                is_compressed: header.id == "##DZ",
-                            };
+                            let dz = if header.id == "##DZ" { Some(probe_read!(addr, DZ_HEADER_LEN)) } else { None };
+                            let block = DataBlockInfo::from_header(addr, &header, dz.as_deref(), &[expected])?;
                             if i == 0 { out.data_blocks.push(block) } else { out.invalidation_blocks.push(block) }
                         }
                     }
@@ -1946,7 +1988,7 @@ impl MdfIndex {
                 unexpected_id => {
                     return Err(MdfError::BlockIDError {
                         actual: unexpected_id.to_string(),
-                        expected: "##DT / ##DV / ##DL / ##LD / ##DZ".to_string(),
+                        expected: "##DT / ##DV / ##DL / ##HL / ##LD / ##DZ".to_string(),
                     });
                 }
             }
@@ -2024,7 +2066,7 @@ impl MdfIndex {
             {
                 return None;
             }
-            out.push(DataBlockInfo { file_offset: addr, size, is_compressed: false });
+            out.push(DataBlockInfo::plain(addr, size));
         }
         Some(out)
     }
@@ -2095,7 +2137,13 @@ impl MdfIndex {
             for b in &blocks[i..j] {
                 let header_start = (b.file_offset - start) as usize;
                 let data_start = header_start + 24;
-                let len = Self::verified_data_len(buf.get(header_start..data_start), b, check.id)?;
+                let header = buf.get(header_start..data_start);
+                if Self::is_dz_header(header) {
+                    let data = Self::read_inflated(reader, b, header.unwrap_or(&[]), buf.get(header_start..), check)?;
+                    f(&data)?;
+                    continue;
+                }
+                let len = Self::verified_data_len(header, b, check.id)?;
                 if check.exact && len != Self::data_section_size(b)? {
                     return Err(MdfError::BlockSerializationError(format!(
                         "data block at offset {} holds {} data bytes but the index expects {} \
@@ -2197,20 +2245,23 @@ impl MdfIndex {
 
             match header.id.as_str() {
                 "##SD" => {
-                    data_blocks.push(DataBlockInfo {
-                        file_offset: current,
-                        size: header.block_len,
-                        is_compressed: false,
-                    });
+                    data_blocks.push(DataBlockInfo::plain(current, header.block_len));
                     current = 0;
                 }
                 "##DZ" => {
-                    data_blocks.push(DataBlockInfo {
-                        file_offset: current,
-                        size: header.block_len,
-                        is_compressed: true,
-                    });
+                    let dz = probe_read!(current, DZ_HEADER_LEN);
+                    data_blocks.push(DataBlockInfo::from_header(current, &header, Some(&dz), &["##SD"])?);
                     current = 0;
+                }
+                "##HL" => {
+                    if !visited.insert(current) {
+                        return Err(MdfError::BlockLinkError(format!(
+                            "cycle detected in VLSD data list chain at address {:#x}",
+                            current
+                        )));
+                    }
+                    let hl_bytes = probe_read!(current, header.block_len);
+                    current = HeaderListBlock::from_bytes(&hl_bytes)?.first_dl;
                 }
                 "##DL" => {
                     // Cycle detection on the DL chain: a chain revisiting an
@@ -2231,9 +2282,9 @@ impl MdfIndex {
                         let frag_header_bytes = probe_read!(fragment_address, 24);
                         let frag_header =
                             crate::blocks::common::BlockHeader::from_bytes(&frag_header_bytes)?;
-                        let is_compressed = match frag_header.id.as_str() {
-                            "##SD" => false,
-                            "##DZ" => true,
+                        let dz = match frag_header.id.as_str() {
+                            "##SD" => None,
+                            "##DZ" => Some(probe_read!(fragment_address, DZ_HEADER_LEN)),
                             other => {
                                 return Err(MdfError::BlockIDError {
                                     actual: other.to_string(),
@@ -2258,7 +2309,13 @@ impl MdfIndex {
                                     )));
                                 }
 
-                        let data_section = frag_header.block_len.checked_sub(24).ok_or_else(|| {
+                        let block =
+                            DataBlockInfo::from_header(fragment_address, &frag_header, dz.as_deref(), &["##SD"])?;
+                        let data_section = match block.uncompressed_size {
+                            Some(size) => Some(size),
+                            None => frag_header.block_len.checked_sub(24),
+                        }
+                        .ok_or_else(|| {
                             MdfError::BlockSerializationError(format!(
                                 "VLSD fragment at offset {} has size {} \
                                  (smaller than the 24-byte block header)",
@@ -2272,11 +2329,7 @@ impl MdfIndex {
                             )
                         })?;
 
-                        data_blocks.push(DataBlockInfo {
-                            file_offset: fragment_address,
-                            size: frag_header.block_len,
-                            is_compressed,
-                        });
+                        data_blocks.push(block);
                     }
 
                     current = dl.next;
@@ -2284,7 +2337,7 @@ impl MdfIndex {
                 other => {
                     return Err(MdfError::BlockIDError {
                         actual: other.to_string(),
-                        expected: "##SD / ##DL / ##DZ".to_string(),
+                        expected: "##SD / ##DL / ##HL / ##DZ".to_string(),
                     });
                 }
             }
@@ -2401,6 +2454,15 @@ impl MdfIndex {
     /// Size of a data block's data section (block size minus the 24-byte
     /// header), validated so a corrupt/forged block size cannot underflow.
     fn data_section_size(data_block: &DataBlockInfo) -> Result<u64, MdfError> {
+        if data_block.is_compressed {
+            return data_block.uncompressed_size.ok_or_else(|| {
+                MdfError::BlockSerializationError(format!(
+                    "the index does not record the inflated size of the compressed block at \
+                     offset {} (built by an older version); rebuild the index",
+                    data_block.file_offset
+                ))
+            });
+        }
         data_block.size.checked_sub(24).ok_or_else(|| {
             MdfError::BlockSerializationError(format!(
                 "invalid index: data block at offset {} has size {} \
@@ -2408,6 +2470,70 @@ impl MdfIndex {
                 data_block.file_offset, data_block.size
             ))
         })
+    }
+
+    /// The data section of the compressed block `block`, inflated from its
+    /// bytes `raw` (at least its whole block). `ids` are the block types it
+    /// may replace; with `exact` it must inflate to exactly the size the
+    /// index records (otherwise the block's own size wins, as for a header
+    /// whose length differs from an equal-length list's).
+    fn inflate_block(
+        raw: &[u8],
+        block: &DataBlockInfo,
+        ids: &[&str],
+        exact: bool,
+    ) -> Result<std::sync::Arc<[u8]>, MdfError> {
+        let dz = DzBlock::from_bytes(raw)?;
+        dz.info().expect_org(ids)?;
+        let data = dz.decompress_shared().map_err(|e| {
+            MdfError::BlockSerializationError(format!("compressed data block at offset {}: {e}", block.file_offset))
+        })?;
+        if exact && data.len() as u64 != Self::data_section_size(block)? {
+            return Err(MdfError::BlockSerializationError(format!(
+                "compressed data block at offset {} inflates to {} bytes but the index expects {} \
+                 (inconsistent file; rebuild the index)",
+                block.file_offset,
+                data.len(),
+                Self::data_section_size(block)?
+            )));
+        }
+        Ok(data)
+    }
+
+    /// The block ids a data read accepts under `check`.
+    fn check_ids(check: BlockCheck) -> &'static [&'static str] {
+        match check.id {
+            Some("##DV") => &["##DV"],
+            Some("##DI") => &["##DI"],
+            _ => &["##DT", "##DV"],
+        }
+    }
+
+    /// `true` when `header` (a block's first 24 bytes) is a `##DZ` header.
+    fn is_dz_header(header: Option<&[u8]>) -> bool {
+        header.is_some_and(|h| h.starts_with(b"##DZ"))
+    }
+
+    /// Read and inflate the `##DZ` block at `block.file_offset` whose header
+    /// is `header` (`raw_from` holds the block's bytes when already read).
+    fn read_inflated<R: ByteRangeReader<Error = MdfError>>(
+        reader: &mut R,
+        block: &DataBlockInfo,
+        header: &[u8],
+        raw_from: Option<&[u8]>,
+        check: BlockCheck,
+    ) -> Result<std::sync::Arc<[u8]>, MdfError> {
+        let len = BlockHeader::from_bytes(header)?.block_len;
+        let ids = Self::check_ids(check);
+        // A block indexed as compressed must inflate to the size it declared
+        // at build time. One indexed as uncompressed (a fragment of an
+        // equal-length list, sized without reading its header) is held to
+        // the derived size only where uncompressed blocks are (`exact`).
+        let exact = check.exact || block.is_compressed;
+        match usize::try_from(len).ok().and_then(|l| raw_from?.get(..l)) {
+            Some(raw) => Self::inflate_block(raw, block, ids, exact),
+            None => Self::inflate_block(&reader.read_range(block.file_offset, len)?, block, ids, exact),
+        }
     }
 
     /// Error for VLSD channels on the byte-range calculation paths.
@@ -2620,11 +2746,6 @@ impl MdfIndex {
             if block_start >= window_end {
                 break;
             }
-            if block.is_compressed {
-                return Err(MdfError::BlockSerializationError(
-                    "Compressed blocks not yet supported in index reader".to_string(),
-                ));
-            }
             let block_end = block_start.saturating_add(Self::data_section_size(block)?);
             let (from, to) = (window_start.max(block_start), window_end.min(block_end));
             if from < to {
@@ -2647,16 +2768,35 @@ impl MdfIndex {
         let mut first_err = None;
         let mut i = 0;
         while i < pieces.len() {
+            let (first, first_rel, first_len) = pieces[i];
+            if first.is_compressed {
+                // A compressed block is read and inflated whole; the window
+                // takes its part of the original data.
+                match reader.read_range(first.file_offset, first.size) {
+                    Ok(raw) if first_err.is_none() => {
+                        let data = Self::inflate_block(&raw, first, Self::check_ids(check), true)?;
+                        let (from, to) = (first_rel as usize, (first_rel + first_len) as usize);
+                        records.feed(&data[from..to], &mut f)?;
+                    }
+                    Ok(_) => {}
+                    Err(e) if reader.is_probing() => {
+                        first_err.get_or_insert(e);
+                    }
+                    Err(e) => return Err(e),
+                }
+                i += 1;
+                continue;
+            }
             // Extend the group while the next block starts right after this
             // one and the window covers this one to its end.
-            let (first, first_rel, _) = pieces[i];
             let mut j = i + 1;
             while j < pieces.len() {
                 let (prev, prev_rel, prev_len) = pieces[j - 1];
                 let (next, next_rel, next_len) = pieces[j];
                 let prev_end = prev.file_offset.saturating_add(prev.size);
                 let span_end = next.file_offset.saturating_add(24 + next_len);
-                if prev_rel + prev_len != prev.size.saturating_sub(24)
+                if next.is_compressed
+                    || prev_rel + prev_len != prev.size.saturating_sub(24)
                     || next_rel != 0
                     || next.file_offset < prev_end
                     || next.file_offset - prev_end > 7
@@ -2694,6 +2834,23 @@ impl MdfIndex {
                                 buf.get(at..at + 24)
                             }
                         };
+                        if Self::is_dz_header(header) {
+                            // Indexed as uncompressed (a derived fragment) but
+                            // stored compressed: inflate it whole.
+                            let data = Self::read_inflated(reader, block, header.unwrap_or(&[]), None, check)?;
+                            let slice = usize::try_from(rel + len).ok().and_then(|end| data.get(rel as usize..end));
+                            let Some(slice) = slice else {
+                                return Err(MdfError::BlockSerializationError(format!(
+                                    "compressed data block at offset {} holds {} data bytes but the index \
+                                     expects {} (inconsistent file; rebuild the index)",
+                                    block.file_offset,
+                                    data.len(),
+                                    rel + len
+                                )));
+                            };
+                            records.feed(slice, &mut f)?;
+                            continue;
+                        }
                         let real_len = Self::verified_data_len(header, block, check.id)?;
                         if rel + len > real_len || (check.exact && real_len != Self::data_section_size(block)?) {
                             return Err(MdfError::BlockSerializationError(format!(
@@ -2729,14 +2886,8 @@ impl MdfIndex {
         Ok(())
     }
 
-    /// Records a whole read of `group` decodes (for pre-allocation); refuses
-    /// compressed blocks, which the index reader cannot decode yet.
+    /// Records a whole read of `group` decodes (for pre-allocation).
     fn whole_read_records(group: &IndexedChannelGroup) -> Result<usize, MdfError> {
-        if group.data_blocks.iter().chain(&group.invalidation_blocks).any(|b| b.is_compressed) {
-            return Err(MdfError::BlockSerializationError(
-                "Compressed blocks not yet supported in index reader".to_string(),
-            ));
-        }
         Ok(Self::stored_records(group)? as usize)
     }
 
@@ -3068,23 +3219,14 @@ impl MdfIndex {
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
         Self::check_vlsd_readable(group, channel)?;
 
-        // Fetch each SD fragment's data section, tracking each fragment's
-        // virtual start offset in the concatenated stream.
-        let mut fragments: Vec<Vec<u8>> = Vec::with_capacity(channel.vlsd_data_blocks.len());
-        let mut frag_starts: Vec<u64> = Vec::with_capacity(channel.vlsd_data_blocks.len());
-        let mut running: u64 = 0;
+        // The SD fragments' data sections form one virtual stream (an entry
+        // may continue from one fragment into the next).
+        let mut stream: Vec<u8> = Vec::new();
         for db in &channel.vlsd_data_blocks {
-            let data_len = Self::data_section_size(db)?;
-            let bytes = reader.read_range(db.file_offset + 24, data_len)?;
-            frag_starts.push(running);
-            running = running.checked_add(bytes.len() as u64).ok_or_else(|| {
-                MdfError::BlockSerializationError(
-                    "VLSD ##SD chain total size overflows the address space".to_string(),
-                )
-            })?;
-            fragments.push(bytes);
+            let bytes = Self::read_vlsd_fragment(reader, db)?;
+            stream.extend_from_slice(&bytes);
         }
-        let stream_len = running;
+        let stream_len = stream.len() as u64;
 
         let record_size = Self::checked_record_size(group)?;
         let record_id_len = group.record_id_len as usize;
@@ -3126,31 +3268,27 @@ impl MdfIndex {
                     )));
                 }
 
-                // Locate the fragment whose virtual span contains the offset.
-                let frag_idx = frag_starts.partition_point(|&s| s <= virtual_offset) - 1;
-                let frag = &fragments[frag_idx];
-                let pos = (virtual_offset - frag_starts[frag_idx]) as usize;
-
-                if pos + 4 > frag.len() {
+                let pos = virtual_offset as usize;
+                if pos + 4 > stream.len() {
                     return Err(MdfError::BlockSerializationError(format!(
                         "VLSD entry at virtual offset {} is truncated: no room for its \
-                         length prefix in fragment {}",
-                        virtual_offset, frag_idx
+                         length prefix in the {}-byte signal-data stream",
+                        virtual_offset, stream_len
                     )));
                 }
-                let len = u32::from_le_bytes(frag[pos..pos + 4].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(stream[pos..pos + 4].try_into().unwrap()) as usize;
                 let start = pos + 4;
                 let end = match start.checked_add(len) {
-                    Some(e) if e <= frag.len() => e,
+                    Some(e) if e <= stream.len() => e,
                     _ => {
                         return Err(MdfError::BlockSerializationError(format!(
                             "VLSD entry at virtual offset {} declares length {} which \
-                             exceeds fragment {} (size {})",
-                            virtual_offset, len, frag_idx, frag.len()
+                             runs past the end of the {}-byte signal-data stream",
+                            virtual_offset, len, stream_len
                         )));
                     }
                 };
-                let payload = &frag[start..end];
+                let payload = &stream[start..end];
 
                 if let Some(value) = decode_channel_value(payload, 0, &payload_cb) {
                     let final_value = if let Some(conversion) = conversion {
@@ -3169,20 +3307,9 @@ impl MdfIndex {
         Ok(values)
     }
 
-    /// Refuse VLSD channels the index reader cannot decode (compressed
-    /// fragments, missing signal data). The offset field is checked per
-    /// valid record, as `Mdf` does.
-    fn check_vlsd_readable(group: &IndexedChannelGroup, channel: &IndexedChannel) -> Result<(), MdfError> {
-        // Compressed fragments (either the fixed records or the SD stream) are
-        // not decodable yet.
-        if group.data_blocks.iter().any(|b| b.is_compressed)
-            || channel.vlsd_data_blocks.iter().any(|b| b.is_compressed)
-        {
-            return Err(MdfError::BlockSerializationError(
-                "Compressed blocks not yet supported in index reader".to_string(),
-            ));
-        }
-
+    /// Refuse VLSD channels the index reader cannot decode (missing signal
+    /// data). The offset field is checked per valid record, as `Mdf` does.
+    fn check_vlsd_readable(_group: &IndexedChannelGroup, channel: &IndexedChannel) -> Result<(), MdfError> {
         // A VLSD channel without a data link has no signal data at all —
         // rebuilding the index cannot help, so distinguish it from an index
         // built before VLSD chains were captured.
@@ -3284,20 +3411,8 @@ impl MdfIndex {
                 values.push(None);
                 continue;
             };
-            // Like the full read, refuse an entry that does not fit in the
-            // ##SD fragment it starts in.
-            let frag_idx = frag_starts.partition_point(|&s| s <= off) - 1;
-            let frag_end = frag_starts.get(frag_idx + 1).copied().unwrap_or(stream_len);
-            let len = entry_len(&buf, off);
-            if off + 4 + len as u64 > frag_end {
-                return Err(MdfError::BlockSerializationError(format!(
-                    "VLSD entry at virtual offset {} declares length {} which exceeds fragment {} (size {})",
-                    off,
-                    len,
-                    frag_idx,
-                    frag_end - frag_starts[frag_idx]
-                )));
-            }
+            // An entry may continue into the next ##SD fragment: `buf` is a
+            // contiguous slice of the virtual stream.
             let p = (off - lo) as usize + 4;
             let payload = &buf[p..p + entry_len(&buf, off)];
             values.push(match decode_channel_value(payload, 0, &payload_cb) {
@@ -3309,6 +3424,18 @@ impl MdfIndex {
             });
         }
         Ok(values)
+    }
+
+    /// The (inflated) data section of one `##SD` fragment of a VLSD channel.
+    fn read_vlsd_fragment<R: ByteRangeReader<Error = MdfError>>(
+        reader: &mut R,
+        db: &DataBlockInfo,
+    ) -> Result<Vec<u8>, MdfError> {
+        if db.is_compressed {
+            let raw = reader.read_range(db.file_offset, db.size)?;
+            return Ok(Self::inflate_block(&raw, db, &["##SD"], true)?.to_vec());
+        }
+        reader.read_range(db.file_offset + 24, Self::data_section_size(db)?)
     }
 
     /// Bytes `[from, from + len)` of a VLSD channel's concatenated
@@ -3329,6 +3456,17 @@ impl MdfIndex {
             let fe = fs + Self::data_section_size(db)?;
             let (a, b) = (from.max(fs), to.min(fe));
             if a >= b {
+                continue;
+            }
+            if db.is_compressed {
+                // Inflate the whole fragment and take the wanted part.
+                match Self::read_vlsd_fragment(reader, db) {
+                    Ok(data) => out.extend_from_slice(&data[(a - fs) as usize..(b - fs) as usize]),
+                    Err(e) if reader.is_probing() => {
+                        first_err.get_or_insert(e);
+                    }
+                    Err(e) => return Err(e),
+                }
                 continue;
             }
             match reader.read_range(db.file_offset + 24 + (a - fs), b - a) {
@@ -4293,10 +4431,20 @@ impl MdfIndex {
                 *widest = (*widest).max(count);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().map(|b| b.size).sum());
+            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
         }
         records.into_iter().fold(total, |sum, (g, count)| {
-            let record = Self::checked_record_size(&self.channel_groups[g]).unwrap_or(0) as u64;
+            let group = &self.channel_groups[g];
+            if group.data_blocks.iter().chain(&group.invalidation_blocks).any(|b| b.is_compressed) {
+                // A window fetches and inflates every compressed block it
+                // touches whole: count the group whole.
+                return group
+                    .data_blocks
+                    .iter()
+                    .chain(&group.invalidation_blocks)
+                    .fold(sum, |s, b| s.saturating_add(Self::block_memory(b)));
+            }
+            let record = Self::checked_record_size(group).unwrap_or(0) as u64;
             sum.saturating_add(count.saturating_mul(record))
         })
     }
@@ -4314,12 +4462,19 @@ impl MdfIndex {
                 groups.insert(mg);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().map(|b| b.size).sum());
+            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
         }
         groups
             .iter()
             .flat_map(|&g| self.channel_groups[g].data_blocks.iter().chain(&self.channel_groups[g].invalidation_blocks))
-            .fold(total, |sum, b| sum.saturating_add(b.size))
+            .fold(total, |sum, b| sum.saturating_add(Self::block_memory(b)))
+    }
+
+    /// Bytes a read of block `b` holds: its stored bytes, plus the inflated
+    /// data of a `##DZ` block.
+    #[cfg(feature = "http")]
+    fn block_memory(b: &DataBlockInfo) -> u64 {
+        b.size.saturating_add(b.uncompressed_size.unwrap_or(0))
     }
 
     /// Records `[start, start + count)` a window selects in the group of `(g, c)`.
@@ -4888,7 +5043,7 @@ impl MdfIndex {
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let mut slice_reader = BorrowedSliceReader { data: file_data };
-        if group.separate_invalidation() {
+        if group.separate_invalidation() || Self::has_compressed_blocks(group, file_data) {
             return self.read_channel_values(group_index, channel_index, raw, &mut slice_reader);
         }
         let conversion = Self::read_conversion(channel, &mut slice_reader, raw)?;
@@ -4939,7 +5094,7 @@ impl MdfIndex {
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let mut slice_reader = BorrowedSliceReader { data: file_data };
-        if group.separate_invalidation() {
+        if group.separate_invalidation() || Self::has_compressed_blocks(group, file_data) {
             return self.read_channel_values_as_f64(group_index, channel_index, raw, &mut slice_reader);
         }
         let conversion = Self::read_conversion(channel, &mut slice_reader, raw)?;
@@ -4973,6 +5128,19 @@ impl MdfIndex {
         }
 
         Ok(values)
+    }
+
+    /// `true` when a data block of `group` is compressed — indexed as such,
+    /// or a derived fragment whose header in `file_data` turns out to be
+    /// `##DZ`: such groups are read (and inflated) by the reader path.
+    #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
+    fn has_compressed_blocks(group: &IndexedChannelGroup, file_data: &[u8]) -> bool {
+        group.data_blocks.iter().any(|b| {
+            b.is_compressed
+                || usize::try_from(b.file_offset)
+                    .ok()
+                    .is_some_and(|o| Self::is_dz_header(file_data.get(o..o.saturating_add(24))))
+        })
     }
 
     /// Slice a data block from file_data, skipping the 24-byte block header.
@@ -5333,7 +5501,7 @@ mod url_read_tests {
     fn probing_whole_reads_record_every_section() {
         let blocks: Vec<DataBlockInfo> = [0u64, 10_000, 20_000]
             .iter()
-            .map(|&o| DataBlockInfo { file_offset: o, size: 24 + 800, is_compressed: false })
+            .map(|&o| DataBlockInfo::plain(o, 24 + 800))
             .collect();
         let store = FragmentStore::new();
         let mut reader = RecordingRangeReader { store: &store, misses: Vec::new(), whole_request: true };
@@ -5413,7 +5581,7 @@ mod list_data_tests {
 
     /// One 800-byte block of 8-byte records at offset 0.
     fn one_block() -> Vec<super::DataBlockInfo> {
-        vec![super::DataBlockInfo { file_offset: 0, size: 824, is_compressed: false }]
+        vec![super::DataBlockInfo::plain(0, 824)]
     }
 
     #[test]
@@ -5430,7 +5598,7 @@ mod list_data_tests {
 
     #[test]
     fn forged_block_offsets_error_instead_of_overflowing() {
-        let blocks = vec![super::DataBlockInfo { file_offset: u64::MAX - 10, size: 824, is_compressed: false }];
+        let blocks = vec![super::DataBlockInfo::plain(u64::MAX - 10, 824)];
         let mut reader = BorrowedSliceReader { data: &[] };
         for start in [0, 10] {
             let result = MdfIndex::for_each_window_section(&mut reader, &blocks, 8, start, 1, super::BlockCheck::ANY, |_| Ok(()));

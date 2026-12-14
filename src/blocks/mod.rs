@@ -14,5 +14,6 @@ pub mod conversion;
 pub mod metadata_block;
 pub mod source_block;
 pub mod data_list_block;
+pub mod dz_block;
 pub mod list_data_block;
 pub mod signal_data_block;

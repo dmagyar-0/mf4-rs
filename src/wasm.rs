@@ -493,11 +493,6 @@ impl WasmMdfIndex {
             .chain(channel.vlsd_data_blocks.iter())
             .chain(remote_master.into_iter().flat_map(blocks))
         {
-            if db.is_compressed {
-                return Err(JsError::new(
-                    "compressed (##DZ) data blocks are not supported for fragment reads",
-                ));
-            }
             if db.size < 24 {
                 return Err(JsError::new(&format!(
                     "invalid index: data block at offset {} has size {} (smaller than the \

@@ -63,8 +63,8 @@
 //! Sorted and unsorted data groups, `##DT`/`##DV`/`##DL`/`##HL` data chains,
 //! MDF 4.2 `##LD` lists (`##DV` blocks with or without `##DI` blocks),
 //! invalidation bits, VLSD (`##SD`) channels, sources, conversions (any
-//! chain), file history and attachments. Not supported: compressed `##DZ`
-//! blocks (rejected with an error). Channels that cannot be represented as a
+//! chain), file history and attachments, and compressed `##DZ` blocks (inflated
+//! while streaming; the output is always uncompressed). Channels that cannot be represented as a
 //! single column — array (`##CA`) compositions and VLSD channels stored in a
 //! VLSD channel group — are skipped and listed in
 //! [`ColumnReport::skipped_channels`], as are structure (`##CN` composition)
@@ -82,6 +82,7 @@ use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockPars
 use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
 use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::data_list_block::DataListBlock;
+use crate::blocks::dz_block::{DzBlock, DzInfo, DZ_HEADER_LEN};
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::error::MdfError;
@@ -475,8 +476,76 @@ enum BlockKind {
 #[derive(Clone)]
 struct SrcBlock {
     data_offset: u64,
+    /// Length of the data section (for a `##DZ` block: once inflated).
     len: u64,
     kind: BlockKind,
+    /// A compressed block: `(block address, block length)` of its `##DZ`.
+    zip: Option<(u64, u64)>,
+}
+
+impl SrcBlock {
+    /// The data block at `addr` with header `header`: uncompressed, or a
+    /// `##DZ` block (whose fixed fields are read) replacing a block that
+    /// `leaf` accepts.
+    fn at<R>(
+        reader: &mut R,
+        addr: u64,
+        header: &BlockHeader,
+        leaf: &impl Fn(&[u8]) -> Option<BlockKind>,
+    ) -> Result<Option<Self>, MdfError>
+    where
+        R: ByteRangeReader<Error = MdfError>,
+    {
+        if header.id == "##DZ" {
+            let info = DzInfo::from_bytes(&reader.read_range(addr, DZ_HEADER_LEN)?)?;
+            let org = info.org_block_id();
+            return Ok(leaf(org.as_bytes()).map(|kind| SrcBlock {
+                data_offset: addr + DZ_HEADER_LEN,
+                len: info.org_data_length,
+                kind,
+                zip: Some((addr, header.block_len)),
+            }));
+        }
+        Ok(leaf(header.id.as_bytes()).map(|kind| SrcBlock {
+            data_offset: addr + HDR,
+            len: header.block_len.saturating_sub(HDR),
+            kind,
+            zip: None,
+        }))
+    }
+}
+
+/// The last `##DZ` block inflated by [`read_src`], kept while a stream is
+/// read from it in chunks.
+#[derive(Default)]
+struct Inflated {
+    addr: u64,
+    data: Vec<u8>,
+}
+
+/// Bytes `[off, off + n)` of `blk`'s data section (inflating a compressed
+/// block once, into `cache`).
+fn read_src<R>(reader: &mut R, blk: &SrcBlock, off: u64, n: u64, cache: &mut Inflated) -> Result<Vec<u8>, MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let Some((addr, block_len)) = blk.zip else {
+        return reader.read_range(blk.data_offset + off, n);
+    };
+    if cache.addr != addr || cache.data.len() as u64 != blk.len {
+        let raw = reader.read_range(addr, block_len)?;
+        let data = DzBlock::from_bytes(&raw)?.decompress()?;
+        if data.len() as u64 != blk.len {
+            return Err(err(format!("compressed block at {addr:#x} inflates to an unexpected size")));
+        }
+        *cache = Inflated { addr, data };
+    }
+    let (from, to) = (off as usize, (off + n) as usize);
+    cache
+        .data
+        .get(from..to)
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| err(format!("read past the inflated data of the block at {addr:#x}")))
 }
 
 struct SrcChannel {
@@ -726,10 +795,11 @@ where
                         return Err(err("##LD with a NIL data or ##DI link is not supported"));
                     }
                     let h = read_header(reader, l)?;
-                    if h.id != id {
-                        return Err(unsupported_block(&h.id, l));
+                    let leaf = |found: &[u8]| (found == id.as_bytes()).then_some(BlockKind::Dv);
+                    match SrcBlock::at(reader, l, &h, &leaf)? {
+                        Some(block) => target.push(block),
+                        None => return Err(unsupported_block(&h.id, l)),
                     }
-                    target.push(SrcBlock { data_offset: l + HDR, len: h.block_len.saturating_sub(HDR), kind: BlockKind::Dv });
                 }
             }
             next = list.next;
@@ -770,8 +840,8 @@ where
         }
         let header = read_header(reader, addr)?;
         let id = header.id.as_bytes();
-        if let Some(kind) = leaf(id) {
-            out.push(SrcBlock { data_offset: addr + HDR, len: header.block_len.saturating_sub(HDR), kind });
+        if let Some(block) = SrcBlock::at(reader, addr, &header, &leaf)? {
+            out.push(block);
             return Ok(());
         }
         match id {
@@ -782,12 +852,8 @@ where
                         continue;
                     }
                     let fh = read_header(reader, frag)?;
-                    match leaf(fh.id.as_bytes()) {
-                        Some(kind) => out.push(SrcBlock {
-                            data_offset: frag + HDR,
-                            len: fh.block_len.saturating_sub(HDR),
-                            kind,
-                        }),
+                    match SrcBlock::at(reader, frag, &fh, &leaf)? {
+                        Some(block) => out.push(block),
                         None => return Err(unsupported_block(&fh.id, frag)),
                     }
                 }
@@ -804,13 +870,7 @@ where
 }
 
 fn unsupported_block(id: &str, addr: u64) -> MdfError {
-    if id == "##DZ" {
-        err(format!(
-            "compressed ##DZ data block at {addr:#x}: compressed MDF files are not supported"
-        ))
-    } else {
-        MdfError::BlockIDError { actual: id.to_string(), expected: "a data block".into() }
-    }
+    MdfError::BlockIDError { actual: format!("{id} at {addr:#x}"), expected: "a data block".into() }
 }
 
 // ---------------------------------------------------------------------------
@@ -951,7 +1011,8 @@ where
     let mut pending: Vec<u8> = Vec::new();
     let mut kind = BlockKind::Dt;
     // Data-group bytes not read yet.
-    let mut unread: u64 = d.blocks.iter().map(|b| b.len).sum();
+    let mut unread: u64 = d.blocks.iter().fold(0u64, |s, b| s.saturating_add(b.len));
+    let mut cache = Inflated::default();
     for blk in &d.blocks {
         if blk.kind != kind && !pending.is_empty() {
             return Err(err("a record straddles a ##DT/##DV block boundary"));
@@ -960,7 +1021,7 @@ where
         let mut off = 0u64;
         while off < blk.len {
             let n = (blk.len - off).min(chunk as u64);
-            let bytes = reader.read_range(blk.data_offset + off, n)?;
+            let bytes = read_src(reader, blk, off, n, &mut cache)?;
             off += n;
             unread -= n;
             let buf: &[u8] = if pending.is_empty() {
@@ -1002,10 +1063,11 @@ where
     let per_chunk = (chunk as u64 / (data_size + inval_size).max(1)).max(1);
     let mut record = Vec::with_capacity((data_size + inval_size) as usize);
     let mut first = 0u64;
+    let (mut data_cache, mut bits_cache) = (Inflated::default(), Inflated::default());
     while first < records {
         let n = per_chunk.min(records - first);
-        let data = read_stream(reader, &d.blocks, first * data_size, n * data_size)?;
-        let bits = read_stream(reader, &d.inval_blocks, first * inval_size, n * inval_size)?;
+        let data = read_stream(reader, &d.blocks, first * data_size, n * data_size, &mut data_cache)?;
+        let bits = read_stream(reader, &d.inval_blocks, first * inval_size, n * inval_size, &mut bits_cache)?;
         for r in 0..n as usize {
             record.clear();
             record.extend_from_slice(&data[r * data_size as usize..(r + 1) * data_size as usize]);
@@ -1031,7 +1093,13 @@ fn list_data_records(d: &SrcDg, g: &SrcGroup) -> u64 {
 }
 
 /// Bytes `[from, from + len)` of the stream formed by `blocks`' data sections.
-fn read_stream<R>(reader: &mut R, blocks: &[SrcBlock], from: u64, len: u64) -> Result<Vec<u8>, MdfError>
+fn read_stream<R>(
+    reader: &mut R,
+    blocks: &[SrcBlock],
+    from: u64,
+    len: u64,
+    cache: &mut Inflated,
+) -> Result<Vec<u8>, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
@@ -1042,7 +1110,7 @@ where
         let end = start + b.len;
         let (lo, hi) = (from.max(start), to.min(end));
         if lo < hi {
-            out.extend_from_slice(&reader.read_range(b.data_offset + (lo - start), hi - lo)?);
+            out.extend_from_slice(&read_src(reader, b, lo - start, hi - lo, cache)?);
         }
         if end >= to {
             break;
@@ -2060,7 +2128,13 @@ where
             sink.write_at(p.sd_addr, &block_header_bytes(b"##SD", HDR + sd_len, 0))?;
             let mut at = p.sd_addr + HDR;
             for b in &p.out.sd_blocks {
-                copy_range(reader, sink, b.data_offset, at, b.len, chunk)?;
+                if b.zip.is_some() {
+                    // Compressed signal data is written out inflated.
+                    let data = read_src(reader, b, 0, b.len, &mut Inflated::default())?;
+                    sink.write_at(at, &data)?;
+                } else {
+                    copy_range(reader, sink, b.data_offset, at, b.len, chunk)?;
+                }
                 at += b.len;
             }
         }

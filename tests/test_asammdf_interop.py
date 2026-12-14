@@ -337,24 +337,21 @@ def test_file_identification():
         cleanup(path)
 
 
-def test_compressed_file_fails_gracefully():
-    """mf4-rs fails with a clear error on compressed (##DZ) files."""
+def test_compressed_file_cross_read():
+    """mf4-rs reads asammdf's compressed (##DZ) files: deflate and transposed deflate."""
     path = tmp("compressed")
     try:
-        t = np.arange(1000, dtype=np.float64) * 0.001
-        mdf = AsamMDF()
-        mdf.append([Signal(samples=t * 2.0, timestamps=t, name="data")])
-        mdf.save(path, overwrite=True, compression=2)
-        mdf.close()
+        t = np.arange(100_000, dtype=np.float64) * 0.001
+        for compression in (1, 2):
+            mdf = AsamMDF()
+            mdf.append([Signal(samples=t * 2.0, timestamps=t, name="data")])
+            mdf.save(path, overwrite=True, compression=compression)
+            mdf.close()
 
-        try:
             rs_mdf = mf4_rs.Mdf.from_file(path)
-            _ = rs_mdf.values("data")
-            # If we get here without error, compression support was added
-            print("    (NOTE: ##DZ reading now works - update comparison docs)")
-        except Exception as e:
-            # Expected: BlockIDError for ##DZ
-            assert "DZ" in str(e) or "Block" in str(e), f"unexpected error: {e}"
+            assert np.array_equal(rs_mdf.values("data"), t * 2.0), f"compression={compression}"
+            index = mf4_rs.MdfIndex.from_file(path)
+            assert np.array_equal(index.values("data"), t * 2.0), f"index, compression={compression}"
     finally:
         cleanup(path)
 
@@ -661,7 +658,7 @@ if __name__ == "__main__":
         ("multi-group cross-read", test_multi_group_cross_read),
         ("master channel detected by asammdf", test_master_channel_detected),
         ("file identification block", test_file_identification),
-        ("compressed file fails gracefully", test_compressed_file_fails_gracefully),
+        ("compressed file cross-read", test_compressed_file_cross_read),
         ("data block splitting cross-read", test_data_block_splitting_cross_read),
         ("value-to-text conversion cross-read", test_value_to_text_conversion_cross_read),
         ("linear conversion cross-read", test_linear_conversion_cross_read),

@@ -357,10 +357,11 @@ fn vlsd_window_short_reader_errors_instead_of_panicking() -> Result<(), MdfError
     Ok(())
 }
 
-/// A VLSD entry that does not fit in the ##SD fragment it starts in is
-/// refused by window reads with the same error as full reads.
+/// A VLSD entry that continues from one ##SD fragment into the next (as
+/// asammdf writes them: it splits the signal data at fixed sizes) is
+/// reassembled by full reads, window reads and `Mdf` alike.
 #[test]
-fn vlsd_window_refuses_entry_spanning_fragments() -> Result<(), MdfError> {
+fn vlsd_entry_spanning_fragments_is_reassembled() -> Result<(), MdfError> {
     use mf4_rs::ReadOptions;
     let path = tmp_path("index_vlsd_spanning.mf4");
     let path_str = path.to_str().unwrap();
@@ -413,13 +414,20 @@ fn vlsd_window_refuses_entry_spanning_fragments() -> Result<(), MdfError> {
     assert!(blocks.len() >= 2, "fixture must span ##SD fragments");
     assert_eq!(blocks[0].size, 24 + 4 + n as u64, "entry 0 must fill fragment 0");
 
+    // The spanning entry: the last 4 bytes of fragment 0, then the start of
+    // fragment 1 (entry 1's length prefix and payload).
+    let mut spanning_payload = vec![0xAAu8; 4];
+    spanning_payload.extend_from_slice(&(5u32 * 1024 * 1024).to_le_bytes());
+    spanning_payload.extend_from_slice(&[0xBB; 8]);
+    let expected = Some(mf4_rs::DecodedValue::ByteArray(spanning_payload));
+
     let mut reader = index.open_file(path_str)?;
-    // Whole entries in the window still read fine.
     assert_eq!(reader.read("Image", &ReadOptions::new().records(1, 1))?.values.len(), 1);
-    for opts in [ReadOptions::new().records(2, 1), ReadOptions::new()] {
-        let err = reader.read("Image", &opts).unwrap_err().to_string();
-        assert!(err.contains("exceeds fragment"), "{opts:?}: {err}");
-    }
+    assert_eq!(reader.read("Image", &ReadOptions::new().records(2, 1))?.values[0], expected);
+    assert_eq!(reader.read("Image", &ReadOptions::new())?.values[2], expected);
+    let mdf = mf4_rs::Mdf::from_file(path_str)?;
+    assert_eq!(mdf.read("Image", None)?.values[2], expected);
+    assert_eq!(mdf.read("Image", &ReadOptions::new().records(2, 1))?.values[0], expected);
     std::fs::remove_file(&path)?;
     Ok(())
 }

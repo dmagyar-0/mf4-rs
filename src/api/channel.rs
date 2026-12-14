@@ -283,7 +283,7 @@ impl PreparedChannel<'_> {
             return Ok(None);
         }
         let payload = stream.entry(vlsd_offset(self.block, record, self.record_id_len)?)?;
-        match decode_channel_value(payload, 0, self.block) {
+        match decode_channel_value(&payload, 0, self.block) {
             Some(value) => Ok(Some(self.physical(value)?)),
             None => Ok(None),
         }

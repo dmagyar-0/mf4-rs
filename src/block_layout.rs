@@ -21,6 +21,7 @@ use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
+use crate::blocks::dz_block::{DzInfo, HeaderListBlock, DZ_HEADER_LEN};
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::file_history_block::FileHistoryBlock;
 use crate::blocks::header_block::HeaderBlock;
@@ -926,6 +927,12 @@ impl<'a> Walker<'a> {
             "##LD" => {
                 self.walk_list_data(offset)?;
             }
+            "##DZ" => {
+                self.record_compressed_block(offset, record_size)?;
+            }
+            "##HL" => {
+                self.walk_header_list(offset, record_size, invalidation_bytes_nr, record_id_len)?;
+            }
             "" => {}
             other => {
                 // Unrecognised data block id - record it flat.
@@ -1108,6 +1115,77 @@ impl<'a> Walker<'a> {
             self.walk_data_region(ld.next, None, 0, 0)?;
         }
         Ok(())
+    }
+
+    /// A `##DZ` block: what it replaces, how it is compressed and its sizes
+    /// (read from its fixed fields; the data is not inflated).
+    fn record_compressed_block(&mut self, offset: u64, record_size: Option<usize>) -> Result<(), MdfError> {
+        if !self.visited.insert(offset) {
+            return Ok(());
+        }
+        let bytes = self.bytes_at(offset as usize, DZ_HEADER_LEN as usize)?;
+        let header = BlockHeader::from_bytes(bytes)?;
+        let info = DzInfo::from_bytes(bytes)?;
+        let zip = match info.zip_type {
+            0 => "deflate".to_string(),
+            1 => format!("transposition ({} columns) + deflate", info.zip_parameter),
+            other => format!("zip type {other}"),
+        };
+        let ratio = if info.data_length > 0 {
+            format!(", ratio {:.1}:1", info.org_data_length as f64 / info.data_length as f64)
+        } else {
+            String::new()
+        };
+        let records = match record_size {
+            Some(rs) if rs > 0 && info.org_block_type == *b"DT" => {
+                format!(", records={}", info.org_data_length / rs as u64)
+            }
+            _ => String::new(),
+        };
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset.saturating_add(header.block_len),
+            size: header.block_len,
+            block_type: "##DZ".to_string(),
+            description: format!(
+                "Compressed {} block ({} -> {} bytes)",
+                info.org_block_id(),
+                info.org_data_length,
+                info.data_length
+            ),
+            links: Vec::new(),
+            extra: Some(format!("{zip}{ratio}{records}")),
+        });
+        Ok(())
+    }
+
+    /// A `##HL` block (header of a list of compressed blocks) and its list.
+    fn walk_header_list(
+        &mut self,
+        offset: u64,
+        record_size: Option<usize>,
+        invalidation_bytes_nr: u32,
+        record_id_len: u8,
+    ) -> Result<(), MdfError> {
+        if !self.visited.insert(offset) {
+            return Ok(());
+        }
+        let hl = HeaderListBlock::from_bytes(self.bytes_at(offset as usize, 40)?)?;
+        let size = hl.header.block_len;
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset.saturating_add(size),
+            size,
+            block_type: "##HL".to_string(),
+            description: format!(
+                "Header List (compressed data list, zip type {}{})",
+                hl.zip_type,
+                if hl.flags & 1 != 0 { ", equal length" } else { "" }
+            ),
+            links: vec![self.make_link("first_dl", hl.first_dl)],
+            extra: Some(format!("flags=0x{:04x}", hl.flags)),
+        });
+        self.walk_data_region(hl.first_dl, record_size, invalidation_bytes_nr, record_id_len)
     }
 
     fn make_link(&self, name: &str, target: u64) -> LinkInfo {

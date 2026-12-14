@@ -1772,7 +1772,7 @@ impl From<crate::column::ColumnReport> for PyColumnReport {
 /// Parameters
 /// ----------
 /// input_path : str
-///     Path to the source MF4 file (sorted or unsorted, uncompressed).
+///     Path to the source MF4 file (sorted or unsorted; ``##DZ``-compressed blocks are inflated).
 /// output_path : str
 ///     Destination path (overwritten); must differ from ``input_path``.
 /// block_size : int, optional
@@ -1794,7 +1794,7 @@ impl From<crate::column::ColumnReport> for PyColumnReport {
 /// Raises
 /// ------
 /// MdfException
-///     On I/O errors or unsupported input (e.g. compressed ``##DZ`` blocks).
+///     On I/O errors or unsupported input.
 ///
 /// Example
 /// -------
