@@ -36,6 +36,65 @@ pub struct ChannelInfo {
     pub is_vlsd: bool,
     /// The channel carries a conversion (applied by `read` / `values`).
     pub has_conversion: bool,
+    /// The channel's signal source (`##SI` block linked from `cn_si_source`),
+    /// or `None` when it has none (or it cannot be read).
+    pub source: Option<SourceInfo>,
+}
+
+/// A signal or acquisition source (`##SI` block, MDF 4.1 §6.6): the ECU, bus,
+/// I/O device, tool or user that produced a channel or channel group.
+///
+/// `name` and `path` identify the source (e.g. the ECU name and the
+/// tool-specific path / namespace); the other fields describe it further.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    /// Source name (`si_tx_name`), e.g. the ECU name.
+    pub name: Option<String>,
+    /// Tool-specific source path (`si_tx_path`), e.g. the ECU or bus namespace.
+    pub path: Option<String>,
+    /// Source comment (`##TX` text, or the raw `##MD` XML).
+    pub comment: Option<String>,
+    /// Source type (`si_type`): `"OTHER"`, `"ECU"`, `"BUS"`, `"IO"`, `"TOOL"`,
+    /// `"USER"`, or `"UNKNOWN"` for a value the specification does not define.
+    pub source_type: String,
+    /// Bus type (`si_bus_type`): `"NONE"`, `"OTHER"`, `"CAN"`, `"LIN"`,
+    /// `"MOST"`, `"FLEXRAY"`, `"K_LINE"`, `"ETHERNET"`, `"USB"`, or
+    /// `"UNKNOWN"` for a value the specification does not define.
+    pub bus_type: String,
+    /// The source is simulated (`si_flags` bit 0).
+    pub simulated: bool,
+}
+
+impl SourceInfo {
+    /// Name of an `si_type` value.
+    pub(crate) fn source_type_name(value: u8) -> &'static str {
+        match value {
+            0 => "OTHER",
+            1 => "ECU",
+            2 => "BUS",
+            3 => "IO",
+            4 => "TOOL",
+            5 => "USER",
+            _ => "UNKNOWN",
+        }
+    }
+
+    /// Name of an `si_bus_type` value.
+    pub(crate) fn bus_type_name(value: u8) -> &'static str {
+        match value {
+            0 => "NONE",
+            1 => "OTHER",
+            2 => "CAN",
+            3 => "LIN",
+            4 => "MOST",
+            5 => "FLEXRAY",
+            6 => "K_LINE",
+            7 => "ETHERNET",
+            8 => "USB",
+            _ => "UNKNOWN",
+        }
+    }
 }
 
 /// Metadata of one file attachment (`##AT` block, MDF 4.1 §6.11).
@@ -81,6 +140,9 @@ pub struct GroupInfo {
     pub master_channel: Option<String>,
     /// The group's channels, in file order.
     pub channels: Vec<ChannelInfo>,
+    /// The group's acquisition source (`##SI` block linked from
+    /// `cg_si_acq_source`), or `None` when it has none (or it cannot be read).
+    pub source: Option<SourceInfo>,
 }
 
 impl GroupInfo {

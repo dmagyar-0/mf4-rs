@@ -254,6 +254,7 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
         name: Some("Test Channel".to_string()),
         unit: Some("V".to_string()),
         comment: None,
+        source: None,
         data_type: DataType::FloatLE,
         byte_offset: 0,
         bit_offset: 0,
@@ -270,6 +271,7 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
     let indexed_group = IndexedChannelGroup {
         name: Some("Test Group".to_string()),
         comment: None,
+        source: None,
         record_id_len: 0,
         record_size: 4,
         invalidation_bytes: 0,
@@ -287,6 +289,7 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
         channel_groups: vec![indexed_group],
         attachments: Vec::new(),
         attachment_error: None,
+        sources: Vec::new(),
         source: None,
     };
     

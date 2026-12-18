@@ -86,6 +86,7 @@ impl<'a> Channel<'a> {
             is_master: self.is_master(),
             is_vlsd: self.block.channel_type == 1 && self.block.data != 0,
             has_conversion: self.block.conversion_addr != 0,
+            source: SourceInfo::lenient(self.mmap, self.block.source_addr),
         })
     }
 

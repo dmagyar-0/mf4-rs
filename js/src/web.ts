@@ -86,4 +86,5 @@ export type {
   ByteRange,
   AttachmentInfo,
   AttachmentOptions,
+  SourceInfo,
 } from "./types";

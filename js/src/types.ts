@@ -42,6 +42,30 @@ export interface ChannelInfo {
   isVlsd: boolean;
   /** The channel carries a conversion (applied by `read` / `values`). */
   hasConversion: boolean;
+  /** The channel's signal source (`##SI` block), e.g. the ECU it comes from. */
+  source?: SourceInfo | null;
+}
+
+/**
+ * A signal or acquisition source (`##SI` block): the ECU, bus, I/O device,
+ * tool or user that produced a channel or channel group.
+ */
+export interface SourceInfo {
+  /** Source name, e.g. the ECU name. */
+  name?: string | null;
+  /** Tool-specific source path, e.g. the ECU or bus namespace. */
+  path?: string | null;
+  /** Source comment (`##TX` text, or the raw `##MD` XML). */
+  comment?: string | null;
+  /** `"OTHER"`, `"ECU"`, `"BUS"`, `"IO"`, `"TOOL"`, `"USER"` (`"UNKNOWN"` for an undefined value). */
+  sourceType: string;
+  /**
+   * `"NONE"`, `"OTHER"`, `"CAN"`, `"LIN"`, `"MOST"`, `"FLEXRAY"`, `"K_LINE"`,
+   * `"ETHERNET"`, `"USB"` (`"UNKNOWN"` for an undefined value).
+   */
+  busType: string;
+  /** The source is simulated. */
+  simulated: boolean;
 }
 
 /** Metadata of one channel group. */
@@ -56,6 +80,8 @@ export interface GroupInfo {
   masterChannel?: string | null;
   /** The group's channels, in file order. */
   channels: ChannelInfo[];
+  /** The group's acquisition source (`##SI` block). */
+  source?: SourceInfo | null;
 }
 
 /**

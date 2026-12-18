@@ -82,11 +82,15 @@
       "methods": { "rust": ["len", "is_empty", "has_timestamps", "values_f64"], "python": ["to_series"], "typescript": [] }
     },
     "GroupInfo": {
-      "fields": ["name", "comment", "record_count", "channel_names", "master_channel", "channels"],
+      "fields": ["name", "comment", "record_count", "channel_names", "master_channel", "channels", "source"],
       "methods": { "rust": ["channel"], "python": [], "typescript": [] }
     },
     "ChannelInfo": {
-      "fields": ["name", "unit", "comment", "data_type", "bit_count", "is_master", "is_vlsd", "has_conversion"],
+      "fields": ["name", "unit", "comment", "data_type", "bit_count", "is_master", "is_vlsd", "has_conversion", "source"],
+      "methods": { "rust": [], "python": [], "typescript": [] }
+    },
+    "SourceInfo": {
+      "fields": ["name", "path", "comment", "source_type", "bus_type", "simulated"],
       "methods": { "rust": [], "python": [], "typescript": [] }
     },
     "ConversionInfo": {
@@ -122,7 +126,7 @@
   },
   "module_exports": {
     "python": [
-      "Mdf", "MdfIndex", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo",
+      "Mdf", "MdfIndex", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo", "SourceInfo",
       "ColumnReport", "FileLayout", "BlockInfo", "LinkInfo", "GapInfo",
       "MdfException", "ChannelNotFoundError",
       "to_column_oriented", "cut_mdf_by_time", "cut_mdf_by_utc", "merge_files"
@@ -141,7 +145,7 @@
     ],
     "rust": [
       "Mdf", "MdfIndex", "MdfReader", "MdfWriter", "Signal", "GroupInfo", "ChannelInfo",
-      "ConversionInfo", "GroupRef", "ReadOptions", "TimeRange", "AttachmentInfo", "ColumnOptions", "ColumnReport",
+      "ConversionInfo", "GroupRef", "ReadOptions", "TimeRange", "AttachmentInfo", "SourceInfo", "ColumnOptions", "ColumnReport",
       "ColumnData", "FileLayout", "MdfError", "DataType", "DecodedValue", "Source",
       "ByteRangeReader", "to_column_oriented", "cut_mdf_by_time", "cut_mdf_by_utc", "merge_files"
     ]

@@ -59,6 +59,8 @@ impl ChannelMeta {
 struct GroupMeta {
     /// Acquisition name of the source group (kept, but not part of `matches`).
     name: Option<String>,
+    /// `##SI` acquisition source of the source group (kept, not matched).
+    acq_source_addr: u64,
     record_id_len: u8,
     channels: Vec<ChannelMeta>,
 }
@@ -237,6 +239,7 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
             groups.push(MergedGroup {
                 meta: GroupMeta {
                     name: read_string_block(mmap, cg.block.acq_name_addr)?,
+                    acq_source_addr: cg.block.acq_source_addr,
                     record_id_len,
                     channels: metas,
                 },
@@ -338,6 +341,14 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
         let src_mmap = mmaps[group.src_file];
         let cache = &mut caches[group.src_file];
         let attachment_map = &attachment_maps[group.src_file];
+        // ... and its acquisition source (`cg_si_acq_source`, CG link offset 48).
+        let new_acq_source = clone_block_to_writer(&mut writer, src_mmap, group.meta.acq_source_addr, cache)?;
+        if new_acq_source != 0 {
+            let cg_pos = writer
+                .get_block_position(&cg_id)
+                .ok_or_else(|| MdfError::BlockLinkError(format!("cg '{}' not found", cg_id)))?;
+            writer.update_link(cg_pos + 48, new_acq_source)?;
+        }
         let mut last_cn: Option<String> = None;
         for ch in &group.meta.channels {
             // Offsets are copied from the source layout; a channel at byte 0

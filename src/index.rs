@@ -17,7 +17,7 @@ use crate::parsing::decoder::{check_value_validity, decode_channel_value, decode
 use crate::parsing::record_stream::RecordCarry;
 use crate::signal::Signal;
 use crate::types::{
-    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo,
+    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo, SourceInfo,
     ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
 };
 use std::borrow::Cow;
@@ -116,6 +116,11 @@ pub struct IndexedChannel {
     /// Channel comment (`##TX` text, or the raw `##MD` XML)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// Position of the channel's signal source in [`MdfIndex::sources`], or
+    /// `None` when it has none. Indexes saved before sources were indexed
+    /// load without any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<usize>,
     /// Data type of the channel
     pub data_type: DataType,
     /// Byte offset within each record
@@ -170,8 +175,10 @@ impl IndexedChannel {
         self.channel_type == 3 || self.channel_type == 6
     }
 
-    /// This channel's metadata as a plain [`ChannelInfo`].
-    pub fn info(&self) -> ChannelInfo {
+    /// This channel's metadata as a plain [`ChannelInfo`]; `sources` is the
+    /// index's source table ([`MdfIndex::sources`]) that
+    /// [`source`](Self::source) points into.
+    pub fn info(&self, sources: &[SourceInfo]) -> ChannelInfo {
         ChannelInfo {
             name: self.name.clone(),
             unit: self.unit.clone(),
@@ -181,6 +188,7 @@ impl IndexedChannel {
             is_master: self.is_master(),
             is_vlsd: self.is_vlsd(),
             has_conversion: self.conversion.is_some() || self.conversion_addr != 0,
+            source: self.source.and_then(|i| sources.get(i)).cloned(),
         }
     }
 
@@ -263,6 +271,10 @@ pub struct IndexedChannelGroup {
     pub name: Option<String>,
     /// Comment
     pub comment: Option<String>,
+    /// Position of the group's acquisition source in [`MdfIndex::sources`],
+    /// or `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<usize>,
     /// Size of record ID in bytes
     pub record_id_len: u8,
     /// Total size of each record in bytes (excluding record ID and invalidation bytes)
@@ -549,11 +561,52 @@ pub struct MdfIndex {
     /// signals unreadable), and `attachments` / `attachment_data` report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_error: Option<String>,
+    /// The file's signal / acquisition sources (`##SI` blocks), each distinct
+    /// source once; channels and groups refer to them by position
+    /// ([`IndexedChannel::source`], [`IndexedChannelGroup::source`]).
+    /// Indexes saved before sources were indexed load with an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceInfo>,
     /// The data source for lazy value reads. Populated by `from_file` /
     /// `from_url`, re-attachable after load via `set_source`. Never
     /// serialized — an index file is portable; the source is environment-local.
     #[serde(skip)]
     pub source: Option<Source>,
+}
+
+/// The distinct sources met while building an index, and where each `##SI`
+/// address landed: every address is read once, and identical sources at
+/// different addresses share one entry.
+#[derive(Default)]
+struct SourceTable {
+    sources: Vec<SourceInfo>,
+    by_addr: HashMap<u64, Option<usize>>,
+    by_value: HashMap<SourceInfo, usize>,
+}
+
+impl SourceTable {
+    /// Position of the source at `addr` (0 = none), reading it with `read`
+    /// the first time the address is seen.
+    fn intern(
+        &mut self,
+        addr: u64,
+        read: impl FnOnce() -> Result<Option<SourceInfo>, MdfError>,
+    ) -> Result<Option<usize>, MdfError> {
+        if addr == 0 {
+            return Ok(None);
+        }
+        if let Some(&position) = self.by_addr.get(&addr) {
+            return Ok(position);
+        }
+        let position = read()?.map(|info| {
+            *self.by_value.entry(info.clone()).or_insert_with(|| {
+                self.sources.push(info);
+                self.sources.len() - 1
+            })
+        });
+        self.by_addr.insert(addr, position);
+        Ok(position)
+    }
 }
 
 /// One file attachment of an index: its metadata and where its embedded
@@ -1557,6 +1610,7 @@ impl MdfIndex {
         let mut indexed_groups = Vec::new();
         // (own ##CG address, remote master ##CG address) per group.
         let mut cg_links: Vec<(u64, u64)> = Vec::new();
+        let mut sources = SourceTable::default();
 
         for group in mdf.channel_groups() {
             let raw_cg = group.raw_channel_group();
@@ -1575,6 +1629,7 @@ impl MdfIndex {
 
             let mut indexed_channels = Vec::new();
             let mmap = group.mmap();
+            let mut source_at = |addr: u64| sources.intern(addr, || Ok(SourceInfo::lenient(mmap, addr)));
 
             for channel in group.channels() {
                 let block = channel.block();
@@ -1600,6 +1655,7 @@ impl MdfIndex {
                     name: channel.name()?,
                     unit: channel.unit()?,
                     comment: channel.comment()?,
+                    source: source_at(block.source_addr)?,
                     data_type: block.data_type.clone(),
                     byte_offset: block.byte_offset,
                     bit_offset: block.bit_offset,
@@ -1623,6 +1679,7 @@ impl MdfIndex {
             indexed_groups.push(IndexedChannelGroup {
                 name: group.name()?,
                 comment: group.comment()?,
+                source: source_at(raw_cg.block.acq_source_addr)?,
                 record_id_len: group.raw_data_group().block.record_id_len,
                 record_size: group.raw_channel_group().block.samples_byte_nr,
                 invalidation_bytes: group.raw_channel_group().block.invalidation_bytes_nr,
@@ -1646,6 +1703,7 @@ impl MdfIndex {
             channel_groups: indexed_groups,
             attachments,
             attachment_error: attachment_error.map(|e| e.to_string()),
+            sources: sources.sources,
             source: None,
         })
     }
@@ -1714,12 +1772,16 @@ impl MdfIndex {
         };
 
         let mut indexed_groups = Vec::with_capacity(walk.groups.len());
+        let mut sources = SourceTable::default();
         let cg_links: Vec<(u64, u64)> =
             walk.groups.iter().map(|g| (g.cg_addr, g.cg.master_cg_addr)).collect();
         for group in walk.groups {
             let mut indexed_channels = Vec::with_capacity(group.channels.len());
             for ch in group.channels {
                 let block = ch.block;
+                let source = sources.intern(block.source_addr, || {
+                    SourceInfo::via_reader(reader, block.source_addr, file_size)
+                })?;
                 let vlsd_data_blocks = if block.channel_type == 1 && block.data != 0 {
                     Self::extract_vlsd_data_blocks(reader, block.data)?
                 } else {
@@ -1729,6 +1791,7 @@ impl MdfIndex {
                     name: ch.name,
                     unit: ch.unit,
                     comment: ch.comment,
+                    source,
                     data_type: block.data_type.clone(),
                     byte_offset: block.byte_offset,
                     bit_offset: block.bit_offset,
@@ -1764,9 +1827,12 @@ impl MdfIndex {
                 file_size,
             )?;
 
+            let acq_source = group.cg.acq_source_addr;
+            let source = sources.intern(acq_source, || SourceInfo::via_reader(reader, acq_source, file_size))?;
             indexed_groups.push(IndexedChannelGroup {
                 name: group.cg_name,
                 comment: group.cg_comment,
+                source,
                 record_id_len: group.record_id_len,
                 record_size: group.cg.samples_byte_nr,
                 invalidation_bytes: group.cg.invalidation_bytes_nr,
@@ -1796,6 +1862,7 @@ impl MdfIndex {
             channel_groups: indexed_groups,
             attachments,
             attachment_error: attachment_error.map(|e| e.to_string()),
+            sources: sources.sources,
             source: None,
         })
     }
@@ -2412,6 +2479,18 @@ impl MdfIndex {
                 Self::checked_record_size(group)?;
             }
             group.check_list_data()?;
+            let sources = self.sources.len();
+            for (owner, source) in std::iter::once(("the group", group.source))
+                .chain(group.channels.iter().map(|c| ("a channel", c.source)))
+            {
+                if source.is_some_and(|i| i >= sources) {
+                    return Err(MdfError::BlockSerializationError(format!(
+                        "invalid index: {owner} of group '{group_name}' refers to source {} \
+                         but the index has {sources}",
+                        source.unwrap_or_default()
+                    )));
+                }
+            }
             for channel in &group.channels {
                 for db in &channel.vlsd_data_blocks {
                     if db.size < 24 {
@@ -3695,7 +3774,7 @@ impl MdfIndex {
     /// look only in the group(s) with that name, or in the group at that
     /// position in [`groups`](Self::groups) (see [`GroupRef`]).
     pub fn channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ChannelInfo>, MdfError> {
-        Ok(self.indexed_channel(name, group).map(IndexedChannel::info))
+        Ok(self.indexed_channel(name, group).map(|c| c.info(&self.sources)))
     }
 
     /// Names of every named channel across all groups (duplicates kept).
@@ -3745,7 +3824,8 @@ impl MdfIndex {
                         .and_then(|mg| mg.master_channel())
                 })
                 .and_then(|c| c.name.clone()),
-            channels: group.channels.iter().map(IndexedChannel::info).collect(),
+            channels: group.channels.iter().map(|c| c.info(&self.sources)).collect(),
+            source: group.source.and_then(|i| self.sources.get(i)).cloned(),
         }
     }
 
