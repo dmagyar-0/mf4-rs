@@ -30,6 +30,53 @@ pub struct SourceBlock {
     // 5 bytes reserved for 8-byte alignment
 }
 
+/// Size of an `##SI` block: header, three links, 8-byte data section.
+pub const SOURCE_BLOCK_LEN: u64 = 56;
+
+impl Default for SourceBlock {
+    fn default() -> Self {
+        SourceBlock {
+            header: BlockHeader {
+                id: "##SI".to_string(),
+                reserved0: 0,
+                block_len: SOURCE_BLOCK_LEN,
+                links_nr: 3,
+            },
+            name_addr: 0,
+            path_addr: 0,
+            comment_addr: 0,
+            source_type: 0,
+            bus_type: 0,
+            flags: 0,
+        }
+    }
+}
+
+impl SourceBlock {
+    /// Serialize the block (56 bytes: header, the three links, type, bus
+    /// type, flags and five reserved bytes).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
+        if self.header.id != "##SI" {
+            return Err(MdfError::BlockSerializationError(format!(
+                "SourceBlock must have ID '##SI', found '{}'",
+                self.header.id
+            )));
+        }
+        let header = BlockHeader { block_len: SOURCE_BLOCK_LEN, links_nr: 3, ..self.header.clone() };
+        let mut buf = Vec::with_capacity(SOURCE_BLOCK_LEN as usize);
+        buf.extend_from_slice(&header.to_bytes()?);
+        buf.extend_from_slice(&self.name_addr.to_le_bytes());
+        buf.extend_from_slice(&self.path_addr.to_le_bytes());
+        buf.extend_from_slice(&self.comment_addr.to_le_bytes());
+        buf.push(self.source_type);
+        buf.push(self.bus_type);
+        buf.push(self.flags);
+        buf.extend_from_slice(&[0u8; 5]);
+        debug_assert_eq!(buf.len() as u64, SOURCE_BLOCK_LEN);
+        Ok(buf)
+    }
+}
+
 impl BlockParse<'_> for SourceBlock {
     const ID: &'static str = "##SI";
     /// Parse an SIBLOCK from its raw bytes (starting at the “##SI…” header).

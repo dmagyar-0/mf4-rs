@@ -70,7 +70,7 @@ def test_class_members():
 
 
 def test_type_fields():
-    for name in ("Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo"):
+    for name in ("Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo", "SourceInfo"):
         spec = CONTRACT["types"][name]
         expected = set(spec["fields"]) | set(spec["methods"][LANG])
         assert public(getattr(mf4_rs, name)) == expected, name

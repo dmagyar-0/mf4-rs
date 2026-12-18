@@ -187,6 +187,7 @@ impl<'a> ChannelGroup<'a> {
                 None => None,
             },
             channels,
+            source: SourceInfo::lenient(self.mmap, self.raw_channel_group.block.acq_source_addr),
         })
     }
 

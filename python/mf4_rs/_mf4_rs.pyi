@@ -98,6 +98,9 @@ class ChannelInfo:
         Variable-length (VLSD) channel, e.g. strings.
     has_conversion : bool
         The channel carries a conversion (applied by ``read`` / ``values``).
+    source : Optional[SourceInfo]
+        The channel's signal source (``##SI`` block), e.g. the ECU it comes
+        from, or ``None``.
     """
     name: typing.Optional[builtins.str]
     unit: typing.Optional[builtins.str]
@@ -107,6 +110,7 @@ class ChannelInfo:
     is_master: builtins.bool
     is_vlsd: builtins.bool
     has_conversion: builtins.bool
+    source: typing.Optional[SourceInfo]
     def __repr__(self) -> builtins.str:
         ...
 
@@ -255,6 +259,8 @@ class GroupInfo:
         master of an MDF 4.2 column-oriented group.
     channels : list[ChannelInfo]
         The group's channels, in file order.
+    source : Optional[SourceInfo]
+        The group's acquisition source (``##SI`` block), or ``None``.
     """
     name: typing.Optional[builtins.str]
     comment: typing.Optional[builtins.str]
@@ -262,6 +268,7 @@ class GroupInfo:
     channel_names: builtins.list[builtins.str]
     master_channel: typing.Optional[builtins.str]
     channels: builtins.list[ChannelInfo]
+    source: typing.Optional[SourceInfo]
     def __repr__(self) -> builtins.str:
         ...
 
@@ -948,6 +955,41 @@ class Signal:
         MdfException
             If pandas is not installed.
         """
+        ...
+
+
+class SourceInfo:
+    r"""
+    A signal or acquisition source (``##SI`` block): the ECU, bus, I/O
+    device, tool or user that produced a channel or channel group.
+    
+    The ``source`` of :class:`ChannelInfo` and :class:`GroupInfo`.
+    
+    Attributes
+    ----------
+    name : Optional[str]
+        Source name, e.g. the ECU name.
+    path : Optional[str]
+        Tool-specific source path, e.g. the ECU or bus namespace.
+    comment : Optional[str]
+        Source comment (``##TX`` text, or the raw ``##MD`` XML).
+    source_type : str
+        ``"OTHER"``, ``"ECU"``, ``"BUS"``, ``"IO"``, ``"TOOL"``, ``"USER"``
+        (``"UNKNOWN"`` for an undefined value).
+    bus_type : str
+        ``"NONE"``, ``"OTHER"``, ``"CAN"``, ``"LIN"``, ``"MOST"``,
+        ``"FLEXRAY"``, ``"K_LINE"``, ``"ETHERNET"``, ``"USB"``
+        (``"UNKNOWN"`` for an undefined value).
+    simulated : bool
+        The source is simulated.
+    """
+    name: typing.Optional[builtins.str]
+    path: typing.Optional[builtins.str]
+    comment: typing.Optional[builtins.str]
+    source_type: builtins.str
+    bus_type: builtins.str
+    simulated: builtins.bool
+    def __repr__(self) -> builtins.str:
         ...
 
 

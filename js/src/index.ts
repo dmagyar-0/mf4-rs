@@ -55,6 +55,7 @@ export type {
   ByteRange,
   AttachmentInfo,
   AttachmentOptions,
+  SourceInfo,
 } from "./types";
 
 export { loadWasmModule } from "./wasm-module-node";

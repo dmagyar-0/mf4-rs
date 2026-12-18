@@ -21,7 +21,7 @@ use crate::parsing::decoder::DecodedValue;
 use crate::error::MdfError;
 use crate::block_layout::{BlockInfo, FileLayout, GapInfo, LinkInfo};
 use crate::signal::Signal;
-use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange};
+use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, SourceInfo, TimeRange};
 
 // Base exception for every mf4_rs error.
 create_exception!(mf4_rs, MdfException, pyo3::exceptions::PyException);
@@ -88,6 +88,9 @@ fn repr_opt(value: &Option<String>) -> String {
 ///     Variable-length (VLSD) channel, e.g. strings.
 /// has_conversion : bool
 ///     The channel carries a conversion (applied by ``read`` / ``values``).
+/// source : Optional[SourceInfo]
+///     The channel's signal source (``##SI`` block), e.g. the ECU it comes
+///     from, or ``None``.
 #[gen_stub_pyclass]
 #[pyclass(name = "ChannelInfo")]
 #[derive(Clone)]
@@ -108,6 +111,8 @@ pub struct PyChannelInfo {
     pub is_vlsd: bool,
     #[pyo3(get)]
     pub has_conversion: bool,
+    #[pyo3(get)]
+    pub source: Option<PySourceInfo>,
 }
 
 #[gen_stub_pymethods]
@@ -136,6 +141,74 @@ impl From<ChannelInfo> for PyChannelInfo {
             is_master: c.is_master,
             is_vlsd: c.is_vlsd,
             has_conversion: c.has_conversion,
+            source: c.source.map(Into::into),
+        }
+    }
+}
+
+/// A signal or acquisition source (``##SI`` block): the ECU, bus, I/O
+/// device, tool or user that produced a channel or channel group.
+///
+/// The ``source`` of :class:`ChannelInfo` and :class:`GroupInfo`.
+///
+/// Attributes
+/// ----------
+/// name : Optional[str]
+///     Source name, e.g. the ECU name.
+/// path : Optional[str]
+///     Tool-specific source path, e.g. the ECU or bus namespace.
+/// comment : Optional[str]
+///     Source comment (``##TX`` text, or the raw ``##MD`` XML).
+/// source_type : str
+///     ``"OTHER"``, ``"ECU"``, ``"BUS"``, ``"IO"``, ``"TOOL"``, ``"USER"``
+///     (``"UNKNOWN"`` for an undefined value).
+/// bus_type : str
+///     ``"NONE"``, ``"OTHER"``, ``"CAN"``, ``"LIN"``, ``"MOST"``,
+///     ``"FLEXRAY"``, ``"K_LINE"``, ``"ETHERNET"``, ``"USB"``
+///     (``"UNKNOWN"`` for an undefined value).
+/// simulated : bool
+///     The source is simulated.
+#[gen_stub_pyclass]
+#[pyclass(name = "SourceInfo")]
+#[derive(Clone)]
+pub struct PySourceInfo {
+    #[pyo3(get)]
+    pub name: Option<String>,
+    #[pyo3(get)]
+    pub path: Option<String>,
+    #[pyo3(get)]
+    pub comment: Option<String>,
+    #[pyo3(get)]
+    pub source_type: String,
+    #[pyo3(get)]
+    pub bus_type: String,
+    #[pyo3(get)]
+    pub simulated: bool,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PySourceInfo {
+    fn __repr__(&self) -> String {
+        format!(
+            "SourceInfo(name={}, path={}, source_type='{}', bus_type='{}')",
+            repr_opt(&self.name),
+            repr_opt(&self.path),
+            self.source_type,
+            self.bus_type
+        )
+    }
+}
+
+impl From<SourceInfo> for PySourceInfo {
+    fn from(s: SourceInfo) -> Self {
+        PySourceInfo {
+            name: s.name,
+            path: s.path,
+            comment: s.comment,
+            source_type: s.source_type,
+            bus_type: s.bus_type,
+            simulated: s.simulated,
         }
     }
 }
@@ -237,6 +310,8 @@ impl From<AttachmentInfo> for PyAttachmentInfo {
 ///     master of an MDF 4.2 column-oriented group.
 /// channels : list[ChannelInfo]
 ///     The group's channels, in file order.
+/// source : Optional[SourceInfo]
+///     The group's acquisition source (``##SI`` block), or ``None``.
 #[gen_stub_pyclass]
 #[pyclass(name = "GroupInfo")]
 #[derive(Clone)]
@@ -253,6 +328,8 @@ pub struct PyGroupInfo {
     pub master_channel: Option<String>,
     #[pyo3(get)]
     pub channels: Vec<PyChannelInfo>,
+    #[pyo3(get)]
+    pub source: Option<PySourceInfo>,
 }
 
 #[gen_stub_pymethods]
@@ -277,6 +354,7 @@ impl From<GroupInfo> for PyGroupInfo {
             channel_names: g.channel_names,
             master_channel: g.master_channel,
             channels: g.channels.into_iter().map(Into::into).collect(),
+            source: g.source.map(Into::into),
         }
     }
 }
@@ -1962,6 +2040,7 @@ pub fn init_mf4_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGroupInfo>()?;
     m.add_class::<PyChannelInfo>()?;
     m.add_class::<PyAttachmentInfo>()?;
+    m.add_class::<PySourceInfo>()?;
     m.add_class::<PyFileLayout>()?;
     m.add_class::<PyBlockInfo>()?;
     m.add_class::<PyLinkInfo>()?;

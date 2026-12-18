@@ -253,10 +253,25 @@ nested compositions) keep reading as a single channel.
 
 **`GroupInfo`** — `name`, `comment`, `record_count`, `channel_names`,
 `master_channel` (name of the time channel, local or the remote master of a
-column-oriented group), `channels` (list of `ChannelInfo`).
+column-oriented group), `channels` (list of `ChannelInfo`), `source` (the
+group's acquisition source, a `SourceInfo`, or nothing).
 
 **`ChannelInfo`** — `name`, `unit`, `comment`, `data_type`, `bit_count`,
-`is_master`, `is_vlsd`, `has_conversion`.
+`is_master`, `is_vlsd`, `has_conversion`, `source` (the channel's signal
+source, a `SourceInfo`, or nothing).
+
+**`SourceInfo`** — a `##SI` source block: the ECU, bus, device, tool or user
+a channel or group comes from. `name` (e.g. the ECU name) and `path`
+(tool-specific path, e.g. the bus or ECU namespace) identify it; `comment`
+(text, or the raw XML of a `##MD` comment), `source_type` (`OTHER`, `ECU`,
+`BUS`, `IO`, `TOOL`, `USER`), `bus_type` (`NONE`, `OTHER`, `CAN`, `LIN`,
+`MOST`, `FLEXRAY`, `K_LINE`, `ETHERNET`, `USB`; either is `UNKNOWN` for a
+value the specification does not define) and `simulated` describe it. A
+source block that cannot be read is reported as no source. `MdfIndex` records
+every source when it is built — each distinct source once in the index, so a
+saved index answers without the file, and a URL build fetches the few source
+blocks along with the rest of the metadata. Indexes saved by older versions
+report no sources until rebuilt.
 
 `data_type` is a string, the same in every language: `FloatLE`, `FloatBE`, `UnsignedIntegerLE`,
 `UnsignedIntegerBE`, `SignedIntegerLE`, `SignedIntegerBE`, `StringUtf8`,

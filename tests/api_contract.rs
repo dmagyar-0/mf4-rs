@@ -151,6 +151,7 @@ fn type_fields_match_the_contract() {
         ("ReadOptions", "src/types.rs"),
         ("TimeRange", "src/types.rs"),
         ("AttachmentInfo", "src/types.rs"),
+        ("SourceInfo", "src/types.rs"),
     ];
     for (name, file) in files {
         let mut actual = public_fields(file, name);
