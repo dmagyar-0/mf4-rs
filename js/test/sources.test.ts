@@ -61,7 +61,7 @@ function findBlock(bytes: Uint8Array, id: string, nameLink: number, name: string
   throw new Error(`${id} ${name} not found`);
 }
 
-function buildFile(): Uint8Array {
+function buildFile(corruptPlain = false): Uint8Array {
   const w = new MdfWriter();
   w.initMdfFile();
   const g = w.addChannelGroup("Engine");
@@ -84,6 +84,10 @@ function buildFile(): Uint8Array {
   };
   const ecu = append(sourceBlock(append(textBlock("Engine_ECU")), append(textBlock("CAN1")), 1, 2, 0));
   const tool = append(sourceBlock(append(textBlock("Logger")), 0n, 4, 0, 1));
+  // A source whose name `##TX` claims to run far past the end of the file.
+  const longText = textBlock("cut short");
+  new DataView(longText.buffer).setBigUint64(8, 1n << 30n, true);
+  const corrupt = append(sourceBlock(append(longText), 0n, 1, 0, 0));
 
   const out = new Uint8Array(end);
   out.set(base);
@@ -95,6 +99,7 @@ function buildFile(): Uint8Array {
   const v = new DataView(out.buffer);
   v.setBigUint64(findBlock(out, "##CN", 40, "Speed") + SOURCE_LINK, ecu, true);
   v.setBigUint64(findBlock(out, "##CG", 40, "Engine") + SOURCE_LINK, tool, true);
+  if (corruptPlain) v.setBigUint64(findBlock(out, "##CN", 40, "Plain") + SOURCE_LINK, corrupt, true);
   return out;
 }
 
@@ -134,5 +139,15 @@ test("every reader reports channel and group sources", async () => {
     assert.deepEqual(reader.channel("Speed"), mdf.channel("Speed"), `${label}: channel`);
     assert.deepEqual(reader.group("Engine"), mdf.group("Engine"), `${label}: group`);
   }
+  mdf.dispose();
+});
+
+test("a source whose text runs past the file end reads as none and the lazy build finishes", async () => {
+  const bytes = buildFile(true);
+  const mdf = Mdf.fromBytes(bytes);
+  assert.equal(mdf.channel("Plain")!.source ?? null, null);
+  const lazy = await MdfIndex.fromRangeSource(new BytesRangeSource(bytes));
+  assert.deepEqual(lazy.groups(), mdf.groups());
+  assert.equal(lazy.channel("Plain")!.source ?? null, null);
   mdf.dispose();
 });

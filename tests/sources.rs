@@ -204,3 +204,45 @@ fn cut_merge_and_column_conversion_keep_sources() -> Result<(), MdfError> {
     }
     Ok(())
 }
+
+/// A `##TX` header whose `block_len` reaches far past the end of the file.
+fn oversized_text_block() -> Vec<u8> {
+    let mut b = TextBlock::new("cut short").to_bytes().unwrap();
+    b[8..16].copy_from_slice(&(1u64 << 30).to_le_bytes());
+    b
+}
+
+#[test]
+fn sources_with_text_outside_the_file_read_as_none_everywhere() -> Result<(), MdfError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.mf4");
+    let path = path.to_str().unwrap();
+    {
+        let mut w = MdfWriter::new(path)?;
+        w.init_mdf_file()?;
+        let g = w.add_channel_group(Some("G"))?;
+        w.add_time_channel(&g, "Time")?;
+        let far = w.add_float_channel(&g, "FarLink")?;
+        let long = w.add_float_channel(&g, "LongText")?;
+        let p = write_text(&mut w, "p")?;
+        let far_si = w.write_block(&SourceBlock { name_addr: 1 << 40, path_addr: p, source_type: 1, ..Default::default() }.to_bytes()?)?;
+        let long_tx = w.write_block(&oversized_text_block())?;
+        let long_si = w.write_block(&SourceBlock { name_addr: long_tx, path_addr: p, ..Default::default() }.to_bytes()?)?;
+        link(&mut w, &far, CN_SOURCE_LINK, far_si)?;
+        link(&mut w, &long, CN_SOURCE_LINK, long_si)?;
+        w.start_data_block(&g)?;
+        w.write_record(&g, &[DecodedValue::Float(0.0), DecodedValue::Float(1.0), DecodedValue::Float(2.0)])?;
+        w.finish_data_block(&g)?;
+        w.finalize()?;
+    }
+    let mdf = Mdf::from_file(path)?;
+    let local = MdfIndex::from_file(path)?;
+    let mut reader = FileRangeReader::new(path)?;
+    let ranged = MdfIndex::from_range_reader(&mut reader, std::fs::metadata(path).unwrap().len())?;
+    for name in ["FarLink", "LongText"] {
+        assert_eq!(mdf.channel(name, None)?.unwrap().source, None, "Mdf: {name}");
+        assert_eq!(local.channel(name, None)?.unwrap().source, None, "local index: {name}");
+        assert_eq!(ranged.channel(name, None)?.unwrap().source, None, "range index: {name}");
+    }
+    Ok(())
+}

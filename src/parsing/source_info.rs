@@ -8,10 +8,6 @@ use crate::index::ByteRangeReader;
 /// The contract's source type, re-exported here where it used to live.
 pub use crate::types::SourceInfo;
 
-/// Longest `##SI` block read through a range reader: three links and the
-/// 8-byte data section need 56 bytes; anything far beyond that is corrupt.
-const MAX_SI_BLOCK_LEN: u64 = 4096;
-
 impl SourceInfo {
     fn from_block(sb: &SourceBlock, name: Option<String>, path: Option<String>, comment: Option<String>) -> Self {
         SourceInfo {
@@ -79,14 +75,34 @@ impl SourceInfo {
         }
         let Some(header_bytes) = reader.read_range_optional(address, 24)? else { return Ok(None) };
         let header = BlockHeader::from_bytes(&header_bytes)?;
-        if header.id != SourceBlock::ID || header.block_len > MAX_SI_BLOCK_LEN || !inside(header.block_len) {
+        if header.id != SourceBlock::ID || !inside(header.block_len) {
             return Ok(None);
         }
         let Some(bytes) = reader.read_range_optional(address, header.block_len)? else { return Ok(None) };
         let sb = SourceBlock::from_bytes(&bytes)?;
+        // A text link reaching past the file end fails the whole source, as
+        // `read_string_block` does on the mmap path (so every reader agrees),
+        // and is refused before it is read: a probing reader could never get
+        // bytes past the end, and its build would not finish.
         let mut text = |addr: u64| -> Result<Option<String>, MdfError> {
-            if addr != 0 && !addr.checked_add(24).is_some_and(|end| end <= file_size) {
+            if addr == 0 {
                 return Ok(None);
+            }
+            let past_end = |len: u64| MdfError::TooShortBuffer {
+                actual: file_size as usize,
+                expected: addr.saturating_add(len) as usize,
+                file: file!(),
+                line: line!(),
+            };
+            if !addr.checked_add(24).is_some_and(|end| end <= file_size) {
+                return Err(past_end(24));
+            }
+            let Some(header) = reader.read_range_optional(addr, 24)? else { return Ok(None) };
+            let header = BlockHeader::from_bytes(&header)?;
+            if matches!(header.id.as_str(), "##TX" | "##MD")
+                && !addr.checked_add(header.block_len).is_some_and(|end| end <= file_size)
+            {
+                return Err(past_end(header.block_len));
             }
             read_string_block_via_reader(reader, addr)
         };
