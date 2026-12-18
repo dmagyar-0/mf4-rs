@@ -1,3 +1,8 @@
+## v5.2.0 — 2026-12-18
+
+### Features
+- report ##SI signal and acquisition sources in channel and group metadata (#111)
+
 ## v5.1.0 — 2026-12-14
 
 ### Features
