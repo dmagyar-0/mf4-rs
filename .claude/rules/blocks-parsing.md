@@ -1,0 +1,58 @@
+---
+paths:
+  - "src/blocks/**"
+  - "src/parsing/**"
+---
+
+# Block and parsing layers
+
+## Blocks (`src/blocks/`)
+
+- `read_string_block()` helper that dispatches on `##TX` vs `##MD` block IDs
+- `IdentificationBlock` (64 bytes) - File identification, version validation (>= 4.10 required)
+- `HeaderBlock` (104 bytes) - File header with absolute timestamp, timezone, links to data groups
+- `FileHistoryBlock` (`file_history_block.rs`, 56 bytes) - `##FH` (MDF 4.1 §6.4; the spec requires ≥ 1): next link, `##MD` comment link, time. `file_history_comment(text)` builds the `<FHcomment>` XML (tool `mf4-rs`, `tool_version` = `CARGO_PKG_VERSION`), shared by the writer and `to_column_oriented`. `init_mdf_file` writes one entry (`init_mdf_file_with_history(text)` for cut / merge, which first copy the source's chain via `cut::copy_file_history_to_writer` + `prepend_file_history`; merge keeps only the first file's chain; a broken chain ends the copy, entries without an `##MD`/`##TX` comment are skipped); `FileLayout` walks the chain leniently (parses before marking an address visited, so a bad link never hides another block)
+- `ChannelGroupBlock` (104 bytes; 112 with the MDF 4.2 `cg_cg_master` link) - Group metadata, record layout, invalidation byte count, `master_cg_addr` (remote master, set when flag bit 3 `CG_FLAG_REMOTE_MASTER` is present)
+- `ChannelBlock` (160 bytes; +8 per `cn_at_reference`) - Channel metadata, conversion link, name resolution, invalidation bit position. The link count is variable: links 8.. hold `attachment_addrs` (`cn_attachment_nr`); the data section starts at `24 + 8 * links_nr`, so parsers must not assume 160 bytes (`reader_walk` re-reads a longer `##CN`). `to_bytes` writes the attachment links and clears the default-X flag (bit 12) it does not write. `name` is `Some` only for an array element (`Name[i]`); `Channel::name()` and `merge` prefer it over `name_addr`
+- `ChannelArrayBlock` (`channel_array_block.rs`, variable) - `##CA` array composition (MDF 4.1 §6.20): dims, `ca_byte_offset_base` (signed), `ca_inval_bit_pos_base`, flags (inverse layout = column-major), axis values / cycle counts. `element_channels(cn, name, record_bytes)` expands a **CN-template, fixed-size, non-nested** array on a fixed-length data channel into one scalar `ChannelBlock` per element (`Name[i][j]`, row-major order, asammdf's naming; offset `cn_byte_offset + Σ i_k·f_k`, invalidation bit `cn_inval_bit_pos + Σ i_k·g_k`; base 0 = packed elements); anything else returns `None` and the channel stays a single (first-element) channel. A `##CA` that cannot be read (link outside the file, truncated or malformed, over `MAX_BLOCK_LEN`) also leaves the channel unexpanded — never an error — identically in `mdf_file::array_elements` and `reader_walk::read_array_elements`
+- `ListDataBlock` (`list_data_block.rs`, variable) - MDF 4.2 `##LD`: `##DV` data blocks plus, with flag bit 31, one `##DI` invalidation block per data block; equal-length lists count **samples**, not bytes
+- `AttachmentBlock` (`attachment_block.rs`, variable) - `##AT` (MDF 4.1 §6.11): 4 links (next, file name, MIME type, comment), flags (bit 0 embedded, bit 1 zlib-compressed, bit 2 MD5 valid), creator index, MD5, original / embedded size, then the payload. Chained from `hd_at_first`
+
+## Parsing (`src/parsing/`)
+
+- `MdfFile` (`mdf_file.rs`) - Opens file with `memmap2::Mmap`, parses identification block (64 bytes), header block, then walks data group → channel group → channel linked lists. Array channels are replaced by their element channels here (`expand_array_channels`) (which local `MdfIndex::from_file` / `from_bytes` builds go through via `Mdf`) and in `reader_walk.rs` (`read_array_elements`) for range-reader / URL / wasm index builds — so `Mdf`, `MdfIndex`, cut and merge all see the elements as ordinary channels. `to_column_oriented` has its own walk and still skips arrays
+- `RawDataGroup` (`raw_data_group.rs`) - Wraps `DataGroupBlock` + `Vec<RawChannelGroup>`; `data_blocks()` method transparently follows `##DT`/`##DV`/`##DL` chains and `##LD` lists (`storage()` also returns where the invalidation bytes live: `Invalidation::Inline` / `Separate(##DI blocks)` / `None` for an `##LD` without `##DI`, i.e. all valid; `stored_invalidation_bytes()`). `record_sections` joins `##DV` + `##DI` back into normal records (`RecordSections::with_invalidation`), so every decoder sees `[id][data][invalidation]` records
+- `RawChannelGroup` (`raw_channel_group.rs`) - Simple wrapper: `addr` (its `##CG` offset, for resolving remote-master links) + `ChannelGroupBlock` + `Vec<RawChannel>`
+- Compression: `blocks/dz_block.rs` holds `DzBlock` / `DzInfo` (`##DZ`: `org_block_type`, `zip_type` 0 deflate / 1 transposition + deflate, `zip_parameter` = columns, `org_data_length`), `decompress` (zlib via `miniz_oxide`, length-checked, untransposed), `encode` (tests and tools) and `HeaderListBlock` (`##HL`). `record_stream::Section` is either a plain block or a lazily inflated one (`Zipped`, `OnceLock`); `DzBlock::decompress_shared` keeps a per-thread cache of the last 8 inflated blocks (≤ 64 MiB, keyed by the compressed bytes) so time-window probes do not re-inflate. `RawDataGroup::data_blocks()` and `RawChannel::records()` refuse compressed data (they can only hand out file slices); everything else (`Mdf`, cut, merge, `file_layout`) reads through `Section`
+- `RawChannel` (`raw_channel.rs`) - Wraps `ChannelBlock`; `records()` returns a boxed iterator: one item per record — the whole fixed-size record, or for a VLSD channel the payload the record's offset points at. It can only hand out slices of the file, so a fixed-size record split between two data blocks is reported as an error (read through `Channel` / `Mdf` instead)
+- `record_stream.rs` (crate-private) - `RecordSections` (a channel group's data blocks as one stream of fixed-size records; **records split across `##DL` fragments are reassembled**; `RawDataGroup::record_sections`) and `VlsdStream` (a VLSD channel's `##SD` / `##DZ` / `##DL`/`##HL`→`##SD` data as one virtual stream; `entry(offset)` returns a `Cow`, reassembling an entry that straddles two fragments — asammdf splits `##SD` streams every 4 MiB regardless of entries; the index's VLSD reads do the same). Used by `Channel`, `cut` and `merge`. `RecordCarry` reassembles records from sections fed one at a time (the index's range reads)
+- `decode_channel_value_with_validity()` - Full MDF 4.1 spec-compliant decode with invalidation bit checking
+- `Mdf` owns `MdfFile`, which owns the `Mmap`; `ChannelGroup<'a>` / `Channel<'a>` borrow from it. Block addresses are absolute file offsets; 0 means none.
+
+## Record layout
+
+Each record in a data block has the layout: `[record_id (0-8 bytes)] [data bytes] [invalidation bytes]`
+- `record_id_len` from `DataGroupBlock` (usually 0 for single-CG groups)
+- `samples_byte_nr` from `ChannelGroupBlock` (total data bytes per record)
+- `invalidation_bytes_nr` from `ChannelGroupBlock` (0 if no invalidation bits used)
+
+### Invalidation Bits
+MDF supports per-channel invalidation bits appended after the data portion of each record:
+- `cn_flags` bit 0 set: all values invalid (short-circuit)
+- `cn_flags` bits 0 and 1 both clear: all values valid (short-circuit)
+- Otherwise: check bit at `pos_invalidation_bit` in the invalidation byte region
+- If the invalidation bit is set (1), the value is INVALID
+
+Many files use `record_id_len = 0`, but non-zero ids must be handled (several channel groups sharing one data group). `Mdf`, `MdfIndex`, cut and merge refuse such unsorted groups; only `to_column_oriented` reads them.
+
+## VLSD
+
+Channels with `channel_type == 1` and a non-zero `data` field store variable-length values in `##SD` (SignalDataBlock) or `##DL`→`##SD` chains. Each VLSD entry is `[u32 length][value bytes]`; each record's fixed-length field (64 bits) holds the offset of its entry in the virtual stream. Readers **follow that offset** (entries may be shared, reordered, or present for invalid records) and honour per-record invalidation bits — `Mdf` (`VlsdStream`), `RawChannel::records()` and `MdfIndex` alike.
+
+## Conversions (`src/blocks/conversion/`)
+
+- **Algebraic** (type 3): formula string evaluated via `meval` with variable `X` (`X1` accepted); parsed once per thread and cached (`linear::eval_formula`)
+- Dependency resolution: `resolve_all_dependencies_recursive()` follows `cc_ref` links with cycle detection (max depth 20), populating `resolved_texts`, `resolved_conversions`, and `default_conversion` fields for self-contained operation
+- Text-based conversions try resolved data first, then fall back to reading from `file_data` for backward compatibility
+- When adding new conversion types, update both the `ConversionType` enum and the dispatcher in `logic.rs`
+- Default/fallback conversions are the last `cc_ref` entry of certain types (e.g. RangeToText).
