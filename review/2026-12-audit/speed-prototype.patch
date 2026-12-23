@@ -1,0 +1,866 @@
+diff --git a/src/api/channel.rs b/src/api/channel.rs
+index fa64420..bd03be4 100644
+--- a/src/api/channel.rs
++++ b/src/api/channel.rs
+@@ -3,7 +3,7 @@ use std::borrow::Cow;
+ use crate::error::MdfError;
+ use crate::blocks::channel_block::ChannelBlock;
+ use crate::blocks::conversion::{ConversionBlock, ConversionType};
+-use crate::parsing::decoder::{ DecodedValue, decode_channel_value, decode_f64_from_record, check_value_validity, vlsd_offset };
++use crate::parsing::decoder::{ DecodedValue, decode_channel_value, decode_f64_from_record, Fixed, check_value_validity, vlsd_offset };
+ use crate::parsing::raw_channel_group::RawChannelGroup;
+ use crate::parsing::raw_data_group::RawDataGroup;
+ use crate::parsing::raw_channel::RawChannel;
+@@ -249,11 +249,31 @@ impl PreparedChannel<'_> {
+                 || check_value_validity(record, self.record_id_len, self.cg_data_bytes, self.block))
+     }
+ 
++    /// The channel's layout and offset when a run can be decoded without
++    /// per-record validity, type or bounds checks.
++    fn fixed(&self, sections: &RecordSections<'_>) -> Option<(Fixed, usize)> {
++        let checked = self.all_invalid || (self.has_invalidation && self.block.flags & 0x02 != 0);
++        let kind = Fixed::of(self.block).filter(|_| !checked)?;
++        let offset = self.record_id_len + self.block.byte_offset as usize;
++        (offset + kind.width() <= sections.joined_size()).then_some((kind, offset))
++    }
++
+     /// Decoded (and converted) values of records `[start, end)`; `None` marks
+     /// an invalid or undecodable sample.
+     pub(crate) fn decoded(&self, start: u64, end: u64) -> Result<Vec<Option<DecodedValue>>, MdfError> {
+         let end = end.min(self.record_count());
+         let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
++        if let Records::Fixed(sections) = &self.records
++            && self.conversion.is_none()
++            && let Some((kind, offset)) = self.fixed(sections)
++        {
++            let rs = sections.joined_size();
++            sections.for_each_run(start, end, |run| {
++                kind.decoded(run, rs, offset, &mut out);
++                Ok(())
++            })?;
++            return Ok(out);
++        }
+         match &self.records {
+             Records::Virtual(_) => {
+                 for i in start..end {
+@@ -300,6 +320,19 @@ impl PreparedChannel<'_> {
+         let end = end.min(self.record_count());
+         let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
+         let (record_id_len, block) = (self.record_id_len, self.block);
++        if let Some((kind, offset)) = self.fixed(sections)
++            && (self.linear.is_some() || !self.has_conversion)
++        {
++            let rs = sections.joined_size();
++            sections.for_each_run(start, end, |run| {
++                match self.linear {
++                    Some((a, b)) => kind.f64s(run, rs, offset, &mut out, |v| a + b * v),
++                    None => kind.f64s(run, rs, offset, &mut out, |v| v),
++                }
++                Ok(())
++            })?;
++            return Ok(out);
++        }
+         match (self.linear, self.has_conversion) {
+             (Some((a, b)), _) => sections.for_each(start, end, |record| {
+                 out.push(match self.is_valid(record) {
+diff --git a/src/cut.rs b/src/cut.rs
+index b4ec17f..3030919 100644
+--- a/src/cut.rs
++++ b/src/cut.rs
+@@ -574,6 +574,38 @@ pub fn cut_mdf_by_time(
+             // Iterate raw parent records from the source DT/DL chain (records
+             // split between two data blocks are reassembled).
+             let sections = dg.record_sections(cg, &mdf.mmap)?;
++            // Fast path: no VLSD slot to rewrite and a plain (or linear) time axis.
++            let time = time_idx.map(|ti| &cg.raw_channels[ti].block);
++            let kind = time.and_then(crate::parsing::decoder::Fixed::of);
++            let scale = match time.and_then(|t| t.conversion.as_ref()) {
++                None => Some((0.0, 1.0)),
++                Some(c) if c.cc_type == crate::blocks::conversion::ConversionType::Linear && c.cc_val.len() >= 2 => Some((c.cc_val[0], c.cc_val[1])),
++                _ => None,
++            };
++            let rs = sections.joined_size();
++            if let (true, Some(t), Some(kind), Some((a, b))) = (vlsd_states.is_empty(), time, kind, scale)
++                && record_id_len as usize + t.byte_offset as usize + kind.width() <= rs
++            {
++                let off = record_id_len as usize + t.byte_offset as usize;
++                let lo = start_time - start_time.abs().max(1.0) * 1e-12;
++                let hi = end_time + end_time.abs().max(1.0) * 1e-12;
++                let mut times = Vec::new();
++                sections.for_each_run(0, sections.record_count(), |run| {
++                    times.clear();
++                    kind.f64s(run, rs, off, &mut times, |v| a + b * v);
++                    let mut at = 0;
++                    for kept in times.chunk_by(|x, y| (*x >= lo && *x <= hi) == (*y >= lo && *y <= hi)) {
++                        let end = at + kept.len() * rs;
++                        if kept[0] >= lo && kept[0] <= hi {
++                            writer.write_raw_records(&cg_id, &run[at..end])?;
++                        }
++                        at = end;
++                    }
++                    Ok(())
++                })?;
++                writer.finish_data_block(&cg_id)?;
++                continue;
++            }
+             sections.for_each(0, sections.record_count(), |record_chunk| {
+                     // Pull one VLSD entry per VLSD channel in lockstep with
+                     // the parent record, regardless of whether we keep the
+diff --git a/src/index.rs b/src/index.rs
+index 9ff4de0..98da51c 100644
+--- a/src/index.rs
++++ b/src/index.rs
+@@ -3682,6 +3682,21 @@ impl MdfIndex {
+         let valid = |record: &[u8]| {
+             !has_invalidation || check_value_validity(record, record_id_len, cg_data_bytes, temp_cb)
+         };
++        let fixed = crate::parsing::decoder::Fixed::of(temp_cb).filter(|k| {
++            (!has_invalidation || channel.flags & 0x2 == 0)
++                && record_id_len + channel.byte_offset as usize + k.width() <= record_size
++        });
++        if let Some(kind) = fixed {
++            let offset = record_id_len + channel.byte_offset as usize;
++            if let Some((a, b)) = linear_coeffs {
++                kind.f64s(block_data, record_size, offset, values, |v| a + b * v);
++                return Ok(());
++            }
++            if !has_conversion {
++                kind.f64s(block_data, record_size, offset, values, |v| v);
++                return Ok(());
++            }
++        }
+         let records = block_data.chunks_exact(record_size);
+         match (linear_coeffs, conversion.filter(|_| has_conversion)) {
+             (Some((a, b)), _) => {
+diff --git a/src/merge.rs b/src/merge.rs
+index 177668a..f05c60e 100644
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@ -75,7 +75,9 @@ impl GroupMeta {
+ 
+ struct MergedGroup {
+     meta: GroupMeta,
+-    data: Vec<Vec<DecodedValue>>, // per channel
++    /// Source groups concatenated: (input file, data group, channel group).
++    parts: Vec<(usize, usize, usize)>,
++    samples_byte_nr: u32,
+     /// Which input file (0 or 1) supplies the metadata blocks
+     /// (conversion/unit/comment/source) cloned into the output.
+     src_file: usize,
+@@ -125,48 +127,12 @@ fn conv_fingerprint(
+     Ok(())
+ }
+ 
+-fn vlsd_payload_to_value(bytes: &[u8], data_type: &DataType) -> DecodedValue {
+-    match data_type {
+-        DataType::StringUtf8 => match std::str::from_utf8(bytes) {
+-            Ok(s) => DecodedValue::String(s.trim_end_matches('\0').to_string()),
+-            Err(_) => DecodedValue::String(String::from("<Invalid UTF8>")),
+-        },
+-        DataType::StringLatin1 => {
+-            let s: String = bytes.iter().map(|&b| b as char).collect();
+-            DecodedValue::String(s.trim_end_matches('\0').to_string())
+-        }
+-        DataType::StringUtf16LE => {
+-            if !bytes.len().is_multiple_of(2) {
+-                return DecodedValue::String(String::from("<Invalid UTF16LE>"));
+-            }
+-            let u16_data: Vec<u16> = bytes.chunks_exact(2).map(LittleEndian::read_u16).collect();
+-            match String::from_utf16(&u16_data) {
+-                Ok(s) => DecodedValue::String(s.trim_end_matches('\0').to_string()),
+-                Err(_) => DecodedValue::String(String::from("<Invalid UTF16LE>")),
+-            }
+-        }
+-        DataType::StringUtf16BE => {
+-            if !bytes.len().is_multiple_of(2) {
+-                return DecodedValue::String(String::from("<Invalid UTF16BE>"));
+-            }
+-            let u16_data: Vec<u16> = bytes.chunks_exact(2).map(BigEndian::read_u16).collect();
+-            match String::from_utf16(&u16_data) {
+-                Ok(s) => DecodedValue::String(s.trim_end_matches('\0').to_string()),
+-                Err(_) => DecodedValue::String(String::from("<Invalid UTF16BE>")),
+-            }
+-        }
+-        DataType::MimeSample => DecodedValue::MimeSample(bytes.to_vec()),
+-        DataType::MimeStream => DecodedValue::MimeStream(bytes.to_vec()),
+-        _ => DecodedValue::ByteArray(bytes.to_vec()),
+-    }
+-}
+-
+ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, MdfError> {
+     let mut groups = Vec::new();
+     let mmap = &file.mmap;
+-    for dg in &file.data_groups {
++    for (dgi, dg) in file.data_groups.iter().enumerate() {
+         let record_id_len = dg.block.record_id_len;
+-        for cg in &dg.channel_groups {
++        for (cgi, cg) in dg.channel_groups.iter().enumerate() {
+             if dg.stored_invalidation_bytes(cg, mmap)? > 0 {
+                 return Err(MdfError::BlockSerializationError(
+                     "merge: channel groups with invalidation bytes are not supported \
+@@ -202,40 +168,6 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
+                     attachment_addrs: ch.block.attachment_addrs.clone(),
+                 });
+             }
+-            let mut data: Vec<Vec<DecodedValue>> = metas.iter().map(|_| Vec::new()).collect();
+-            // Records split between two data blocks are reassembled.
+-            let sections = dg.record_sections(cg, mmap)?;
+-            // One pass per channel: inflate compressed blocks once (the
+-            // decoded values of the whole group are held anyway).
+-            sections.keep_inflated()?;
+-            for (idx, ch) in cg.raw_channels.iter().enumerate() {
+-                let is_vlsd = ch.block.channel_type == 1 && ch.block.data != 0;
+-                if is_vlsd {
+-                    // One payload per record, located by the record's offset.
+-                    let stream = VlsdStream::new(mmap, ch.block.data)?;
+-                    let values = &mut data[idx];
+-                    sections.for_each(0, sections.record_count(), |record| {
+-                        let payload = vlsd_payload(
+-                            &ch.block,
+-                            record,
+-                            record_id_len as usize,
+-                            cg.block.samples_byte_nr,
+-                            &stream,
+-                        )?;
+-                        values.push(vlsd_payload_to_value(&payload, &ch.block.data_type));
+-                        Ok(())
+-                    })?;
+-                } else {
+-                    let values = &mut data[idx];
+-                    sections.for_each(0, sections.record_count(), |record| {
+-                        values.push(
+-                            decode_channel_value(record, record_id_len as usize, &ch.block)
+-                                .unwrap_or(DecodedValue::Unknown),
+-                        );
+-                        Ok(())
+-                    })?;
+-                }
+-            }
+             groups.push(MergedGroup {
+                 meta: GroupMeta {
+                     name: read_string_block(mmap, cg.block.acq_name_addr)?,
+@@ -243,7 +175,8 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
+                     record_id_len,
+                     channels: metas,
+                 },
+-                data,
++                parts: vec![(src_file, dgi, cgi)],
++                samples_byte_nr: cg.block.samples_byte_nr,
+                 src_file,
+             });
+         }
+@@ -285,10 +218,8 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
+     let other_groups = collect_groups(&mdf2, 1)?;
+ 
+     for og in other_groups {
+-        if let Some(g1) = groups.iter_mut().find(|g| g.meta.matches(&og.meta)) {
+-            for (vals1, vals2) in g1.data.iter_mut().zip(og.data) {
+-                vals1.extend(vals2);
+-            }
++        if let Some(g1) = groups.iter_mut().find(|g| g.meta.matches(&og.meta) && g.samples_byte_nr == og.samples_byte_nr) {
++            g1.parts.extend(og.parts);
+         } else {
+             groups.push(og);
+         }
+@@ -350,7 +281,9 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
+             writer.update_link(cg_pos + 48, new_acq_source)?;
+         }
+         let mut last_cn: Option<String> = None;
+-        for ch in &group.meta.channels {
++        // VLSD channels: (output id, position in the group).
++        let mut vlsd: Vec<(String, usize)> = Vec::new();
++        for (ci, ch) in group.meta.channels.iter().enumerate() {
+             // Offsets are copied from the source layout; a channel at byte 0
+             // that is not first in the list must keep its offset.
+             let id = writer.add_channel_preserving_offsets(&cg_id, last_cn.as_deref(), |cn| {
+@@ -401,24 +334,48 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
+             if new_comment != 0 {
+                 writer.update_link(cn_pos + 80, new_comment)?;
+             }
++            if ch.is_vlsd {
++                vlsd.push((id.clone(), ci));
++            }
+             last_cn = Some(id);
+         }
+-        writer.start_data_block_for_cg(&cg_id, group.meta.record_id_len)?;
+-        let record_count = group.data.first().map(|v| v.len()).unwrap_or(0);
+-        for i in 0..record_count {
+-            let mut vals = Vec::new();
+-            for (ci, ch_data) in group.data.iter().enumerate() {
+-                let v = ch_data.get(i).cloned().ok_or_else(|| {
+-                    MdfError::BlockSerializationError(format!(
+-                        "merge: channel {} has {} values but the group has {} records",
+-                        ci,
+-                        ch_data.len(),
+-                        record_count
+-                    ))
+-                })?;
+-                vals.push(v);
++        let id_len = group.meta.record_id_len as usize;
++        writer.start_data_block_for_cg_raw(&cg_id, group.meta.record_id_len, group.samples_byte_nr, 0)?;
++        for (id, _) in &vlsd {
++            writer.start_signal_data_block(id)?;
++        }
++        let mut next = vec![0u64; vlsd.len()];
++        let mut patched = Vec::new();
++        for &(fi, dgi, cgi) in &group.parts {
++            let mdf = [&mdf1, &mdf2][fi];
++            let dg = &mdf.data_groups[dgi];
++            let cg = &dg.channel_groups[cgi];
++            let sections = dg.record_sections(cg, &mdf.mmap)?;
++            if vlsd.is_empty() && id_len == 0 {
++                sections.for_each_run(0, sections.record_count(), |run| writer.write_raw_records(&cg_id, run))?;
++                continue;
+             }
+-            writer.write_record(&cg_id, &vals)?;
++            let streams = vlsd.iter()
++                .map(|(_, ci)| VlsdStream::new(&mdf.mmap, cg.raw_channels[*ci].block.data))
++                .collect::<Result<Vec<_>, _>>()?;
++            sections.for_each(0, sections.record_count(), |record| {
++                patched.clear();
++                patched.extend_from_slice(record);
++                patched[..id_len].fill(0);
++                for (k, (id, ci)) in vlsd.iter().enumerate() {
++                    let block = &cg.raw_channels[*ci].block;
++                    let payload = vlsd_payload(block, record, id_len, cg.block.samples_byte_nr, &streams[k])?;
++                    writer.write_signal_data(id, &payload)?;
++                    let at = id_len + block.byte_offset as usize;
++                    patched.get_mut(at..at + 8).ok_or_else(|| MdfError::BlockLinkError("VLSD slot outside the record".into()))?
++                        .copy_from_slice(&next[k].to_le_bytes());
++                    next[k] += 4 + payload.len() as u64;
++                }
++                writer.write_raw_record(&cg_id, &patched)
++            })?;
++        }
++        for (id, _) in &vlsd {
++            writer.finish_signal_data_block(id)?;
+         }
+         writer.finish_data_block(&cg_id)?;
+     }
+diff --git a/src/parsing/decoder.rs b/src/parsing/decoder.rs
+index a557fd0..16e6955 100644
+--- a/src/parsing/decoder.rs
++++ b/src/parsing/decoder.rs
+@@ -501,3 +501,60 @@ fn decode_value_internal(
+         _ => Some(DecodedValue::Unknown),
+     }
+ }
++
++/// Byte-aligned little-endian numeric layout whose type dispatch can be done once per run.
++#[derive(Clone, Copy)]
++pub(crate) enum Fixed { F64, F32, U8, U16, U32, U64, I8, I16, I32, I64 }
++
++impl Fixed {
++    pub(crate) fn of(ch: &ChannelBlock) -> Option<Self> {
++        if ch.bit_offset != 0 || (ch.channel_type == 1 && ch.data != 0) {
++            return None;
++        }
++        Some(match (&ch.data_type, ch.bit_count) {
++            (DataType::FloatLE, 64) => Fixed::F64,
++            (DataType::FloatLE, 32) => Fixed::F32,
++            (DataType::UnsignedIntegerLE, 8) => Fixed::U8,
++            (DataType::UnsignedIntegerLE, 16) => Fixed::U16,
++            (DataType::UnsignedIntegerLE, 32) => Fixed::U32,
++            (DataType::UnsignedIntegerLE, 64) => Fixed::U64,
++            (DataType::SignedIntegerLE, 8) => Fixed::I8,
++            (DataType::SignedIntegerLE, 16) => Fixed::I16,
++            (DataType::SignedIntegerLE, 32) => Fixed::I32,
++            (DataType::SignedIntegerLE, 64) => Fixed::I64,
++            _ => return None,
++        })
++    }
++    pub(crate) fn width(self) -> usize {
++        match self {
++            Fixed::F64 | Fixed::U64 | Fixed::I64 => 8,
++            Fixed::F32 | Fixed::U32 | Fixed::I32 => 4,
++            Fixed::U16 | Fixed::I16 => 2,
++            Fixed::U8 | Fixed::I8 => 1,
++        }
++    }
++    /// Append `map(value)` of every `rs`-byte record of `run`; needs `off + width <= rs`.
++    #[inline]
++    pub(crate) fn f64s(self, run: &[u8], rs: usize, off: usize, out: &mut Vec<f64>, map: impl Fn(f64) -> f64) {
++        macro_rules! go { ($t:ty) => { out.extend(run.chunks_exact(rs).map(|r| {
++            map(<$t>::from_le_bytes(r[off..off + size_of::<$t>()].try_into().unwrap()) as f64)
++        })) } }
++        match self {
++            Fixed::F64 => go!(f64), Fixed::F32 => go!(f32),
++            Fixed::U8 => go!(u8), Fixed::U16 => go!(u16), Fixed::U32 => go!(u32), Fixed::U64 => go!(u64),
++            Fixed::I8 => go!(i8), Fixed::I16 => go!(i16), Fixed::I32 => go!(i32), Fixed::I64 => go!(i64),
++        }
++    }
++    pub(crate) fn decoded(self, run: &[u8], rs: usize, off: usize, out: &mut Vec<Option<DecodedValue>>) {
++        macro_rules! go { ($t:ty, $v:ident, $w:ty) => { out.extend(run.chunks_exact(rs).map(|r| {
++            Some(DecodedValue::$v(<$t>::from_le_bytes(r[off..off + size_of::<$t>()].try_into().unwrap()) as $w))
++        })) } }
++        match self {
++            Fixed::F64 => go!(f64, Float, f64), Fixed::F32 => go!(f32, Float, f64),
++            Fixed::U8 => go!(u8, UnsignedInteger, u64), Fixed::U16 => go!(u16, UnsignedInteger, u64),
++            Fixed::U32 => go!(u32, UnsignedInteger, u64), Fixed::U64 => go!(u64, UnsignedInteger, u64),
++            Fixed::I8 => go!(i8, SignedInteger, i64), Fixed::I16 => go!(i16, SignedInteger, i64),
++            Fixed::I32 => go!(i32, SignedInteger, i64), Fixed::I64 => go!(i64, SignedInteger, i64),
++        }
++    }
++}
+diff --git a/src/parsing/record_stream.rs b/src/parsing/record_stream.rs
+index 0a31586..3d309ed 100644
+--- a/src/parsing/record_stream.rs
++++ b/src/parsing/record_stream.rs
+@@ -225,6 +225,22 @@ impl<'a> RecordSections<'a> {
+         start: u64,
+         end: u64,
+         mut f: impl FnMut(&[u8]) -> Result<(), MdfError>,
++    ) -> Result<(), MdfError> {
++        let rs = self.joined_size();
++        self.for_each_run(start, end, |run| run.chunks_exact(rs.max(1)).try_for_each(&mut f))
++    }
++
++    /// Size of a record as passed on (data and invalidation bytes joined).
++    pub(crate) fn joined_size(&self) -> usize {
++        self.record_size + self.invalidation.as_ref().map_or(0, |i| i.record_size)
++    }
++
++    /// Like `for_each`, passing runs of whole adjacent records.
++    pub(crate) fn for_each_run(
++        &self,
++        start: u64,
++        end: u64,
++        mut f: impl FnMut(&[u8]) -> Result<(), MdfError>,
+     ) -> Result<(), MdfError> {
+         let end = end.min(self.records);
+         if start >= end {
+@@ -266,8 +282,8 @@ impl<'a> RecordSections<'a> {
+                 let wanted = usize::try_from(end_pos - pos).unwrap_or(usize::MAX);
+                 let span = available.min(wanted);
+                 let whole = span / rs * rs;
+-                for record in section[offset..offset + whole].chunks_exact(rs) {
+-                    f(record)?;
++                if whole > 0 {
++                    f(&section[offset..offset + whole])?;
+                 }
+                 carry.extend_from_slice(&section[offset + whole..offset + span]);
+                 pos += span as u64;
+diff --git a/src/writer/mdf_writer/data.rs b/src/writer/mdf_writer/data.rs
+index f161016..8d81ecc 100644
+--- a/src/writer/mdf_writer/data.rs
++++ b/src/writer/mdf_writer/data.rs
+@@ -197,6 +197,9 @@ fn encode_values(
+ /// VLSD channels of the same record are rolled back, so a refused record
+ /// leaves no trace in the `##SD` streams.
+ fn encode_record(dt: &mut super::OpenDataBlock, values: &[DecodedValue]) -> Result<(), MdfError> {
++    if !dt.encoders.iter().any(|e| matches!(e, ChannelEncoder::VlsdOffset { .. })) {
++        return encode_values(&dt.encoders, &mut dt.record_buf, values);
++    }
+     let payload_lengths: Vec<Option<usize>> =
+         dt.vlsd_payloads.iter().map(|p| p.as_ref().map(Vec::len)).collect();
+     let result = encode_record_values(dt, values);
+@@ -512,28 +515,21 @@ impl MdfWriter {
+ 
+     /// Append one record to the currently open DTBLOCK for the given channel group.
+     pub fn write_record(&mut self, cg_id: &str, values: &[DecodedValue]) -> Result<(), MdfError> {
+-        let potential_new_block = {
+-            let dt = self.open_dts.get(cg_id).ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
+-            if values.len() != dt.channels.len() {
+-                return Err(MdfError::BlockSerializationError("value count mismatch".into()));
+-            }
+-            dt.record_count > 0
+-                && 24 + dt.record_size * (dt.record_count as usize + 1) > MAX_DT_BLOCK_SIZE
+-        };
+-
++        let dt = self.open_dts.get_mut(cg_id).ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
++        if values.len() != dt.channels.len() {
++            return Err(MdfError::BlockSerializationError("value count mismatch".into()));
++        }
+         // Encode first: a refused record must not start a new block.
+-        {
++        dt.record_buf.copy_from_slice(&dt.record_template);
++        encode_record(dt, values)?;
++        if dt.record_count > 0 && 24 + dt.record_size * (dt.record_count as usize + 1) > MAX_DT_BLOCK_SIZE {
++            self.split_dt_block(cg_id, &mut Vec::new())?;
+             let dt = self.open_dts.get_mut(cg_id).unwrap();
+-            dt.record_buf.copy_from_slice(&dt.record_template);
+-            encode_record(dt, values)?;
+-        }
+-
+-        if potential_new_block {
+-            let mut empty = Vec::new();
+-            self.split_dt_block(cg_id, &mut empty)?;
++            self.file.write_all(&dt.record_buf)?;
++            dt.record_count += 1;
++            self.offset += dt.record_buf.len() as u64;
++            return Ok(());
+         }
+-
+-        let dt = self.open_dts.get_mut(cg_id).unwrap();
+         self.file.write_all(&dt.record_buf)?;
+         dt.record_count += 1;
+         self.offset += dt.record_buf.len() as u64;
+@@ -576,6 +572,26 @@ impl MdfWriter {
+         Ok(())
+     }
+ 
++    /// Append a run of whole raw records (see `write_raw_record`), split into data blocks.
++    pub(crate) fn write_raw_records(&mut self, cg_id: &str, mut run: &[u8]) -> Result<(), MdfError> {
++        while !run.is_empty() {
++            let dt = self.open_dts.get_mut(cg_id)
++                .ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
++            let room = ((MAX_DT_BLOCK_SIZE - 24) / dt.record_size).max(1) - dt.record_count as usize;
++            if room == 0 {
++                self.split_dt_block(cg_id, &mut Vec::new())?;
++                continue;
++            }
++            let n = room.min(run.len() / dt.record_size);
++            let (now, rest) = run.split_at(n * dt.record_size);
++            dt.record_count += n as u64;
++            self.file.write_all(now)?;
++            self.offset += now.len() as u64;
++            run = rest;
++        }
++        Ok(())
++    }
++
+     /// Fast path for uniform unsigned integer channel groups.
+     pub fn write_record_u64(&mut self, cg_id: &str, values: &[u64]) -> Result<(), MdfError> {
+         let potential_new_block = {
+@@ -907,7 +923,7 @@ impl MdfWriter {
+         let max_per_dt = ((MAX_DT_BLOCK_SIZE - 24) / record_size).max(1);
+ 
+         // Pre-allocate the write buffer once at maximum chunk size.
+-        let mut buf = vec![0u8; max_per_dt * record_size];
++        let mut buf = vec![0u8; max_per_dt.min(nrows) * record_size];
+ 
+         let mut row = 0usize;
+         while row < nrows {
+@@ -1041,7 +1057,7 @@ impl MdfWriter {
+         }
+ 
+         let max_per_dt = ((MAX_DT_BLOCK_SIZE - 24) / record_size).max(1);
+-        let mut buf = vec![0u8; max_per_dt * record_size];
++        let mut buf = vec![0u8; max_per_dt.min(nrows) * record_size];
+ 
+         let mut row = 0usize;
+         while row < nrows {
+@@ -1064,6 +1080,9 @@ impl MdfWriter {
+                 }
+             }
+ 
++            let tile = (32 * 1024 / record_size).max(1);
++            for from in (0..chunk_size).step_by(tile) {
++            let to = (from + tile).min(chunk_size);
+             for (col_idx, col) in columns.iter().enumerate() {
+                 let (off, nbytes) = enc_info[col_idx];
+                 if nbytes == 0 {
+@@ -1071,26 +1090,26 @@ impl MdfWriter {
+                 }
+                 match col {
+                     ColumnData::F64(vals) => {
+-                        for r in 0..chunk_size {
++                        for r in from..to {
+                             let base = r * record_size + off;
+                             buf[base..base + 8].copy_from_slice(&vals[row + r].to_le_bytes());
+                         }
+                     }
+                     ColumnData::F32(vals) => {
+-                        for r in 0..chunk_size {
++                        for r in from..to {
+                             let base = r * record_size + off;
+                             buf[base..base + 4].copy_from_slice(&vals[row + r].to_le_bytes());
+                         }
+                     }
+                     ColumnData::U64(vals) => {
+-                        for r in 0..chunk_size {
++                        for r in from..to {
+                             let base = r * record_size + off;
+                             let b = vals[row + r].to_le_bytes();
+                             buf[base..base + nbytes].copy_from_slice(&b[..nbytes]);
+                         }
+                     }
+                     ColumnData::I64(vals) => {
+-                        for r in 0..chunk_size {
++                        for r in from..to {
+                             let base = r * record_size + off;
+                             let b = vals[row + r].to_le_bytes();
+                             buf[base..base + nbytes].copy_from_slice(&b[..nbytes]);
+@@ -1098,6 +1117,7 @@ impl MdfWriter {
+                     }
+                 }
+             }
++            }
+ 
+             self.file.write_all(&buf[..buf_len])?;
+             self.offset += buf_len as u64;
+@@ -1120,7 +1140,7 @@ impl MdfWriter {
+         self.update_block_u64(cg_id, 80, dt.total_record_count)?;
+ 
+         if dt.dt_ids.len() > 1 {
+-            let dl_count = self.block_positions.keys().filter(|k| k.starts_with("dl_")).count();
++            let dl_count = self.count_ids("dl_");
+             let dl_id = format!("dl_{}", dl_count);
+             // Per MDF 4.1, dl_equal_length is the length of each fragment's
+             // DATA SECTION, i.e. the block length minus the 24-byte header.
+@@ -1146,7 +1166,7 @@ impl MdfWriter {
+             let mut sd_bytes = header.to_bytes()?;
+             sd_bytes.extend_from_slice(&payload);
+ 
+-            let sd_count = self.block_positions.keys().filter(|k| k.starts_with("sd_")).count();
++            let sd_count = self.count_ids("sd_");
+             let sd_id = format!("sd_{}", sd_count);
+             self.write_block_with_id(&sd_bytes, &sd_id)?;
+             let cn_data_offset = 64u64;
+diff --git a/src/writer/mdf_writer/init.rs b/src/writer/mdf_writer/init.rs
+index 82a4bf5..678c066 100644
+--- a/src/writer/mdf_writer/init.rs
++++ b/src/writer/mdf_writer/init.rs
+@@ -106,7 +106,7 @@ impl MdfWriter {
+ 
+     /// Adds a data group block to the file and links it from the header block.
+     pub fn add_data_group(&mut self, prev_dg_id: Option<&str>) -> Result<String, MdfError> {
+-        let dg_count = self.block_positions.keys().filter(|k| k.starts_with("dg_")).count();
++        let dg_count = self.count_ids("dg_");
+         let dg_id = format!("dg_{}", dg_count);
+         let dg_block = DataGroupBlock::default();
+         let dg_bytes = dg_block.to_bytes()?;
+@@ -135,7 +135,7 @@ impl MdfWriter {
+     where
+         F: FnOnce(&mut ChannelGroupBlock),
+     {
+-        let cg_count = self.block_positions.keys().filter(|k| k.starts_with("cg_")).count();
++        let cg_count = self.count_ids("cg_");
+         let cg_id = format!("cg_{}", cg_count);
+ 
+         let mut cg_block = ChannelGroupBlock::default();
+@@ -192,7 +192,7 @@ impl MdfWriter {
+         channel_id: Option<&str>,
+     ) -> Result<(String, u64), MdfError> {
+         self.ensure_no_open_data_block("write_value_to_text_conversion")?;
+-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
++        let cc_count = self.count_ids("cc_");
+         let cc_id = format!("cc_{}", cc_count);
+ 
+         let mut refs = Vec::new();
+@@ -252,7 +252,7 @@ impl MdfWriter {
+         channel_id: Option<&str>,
+     ) -> Result<(String, u64), MdfError> {
+         self.ensure_no_open_data_block("write_linear_conversion")?;
+-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
++        let cc_count = self.count_ids("cc_");
+         let cc_id = format!("cc_{}", cc_count);
+         let block = ConversionBlock {
+             header: BlockHeader { id: "##CC".into(), reserved0: 0, block_len: 0, links_nr: 0 },
+@@ -371,7 +371,7 @@ impl MdfWriter {
+     where
+         F: FnOnce(&mut ChannelBlock),
+     {
+-        let cn_count = self.block_positions.keys().filter(|k| k.starts_with("cn_")).count();
++        let cn_count = self.count_ids("cn_");
+         let cn_id = format!("cn_{}", cn_count);
+ 
+         let mut ch = ChannelBlock::default();
+diff --git a/src/writer/mdf_writer/io.rs b/src/writer/mdf_writer/io.rs
+index 6d11386..13a91cc 100644
+--- a/src/writer/mdf_writer/io.rs
++++ b/src/writer/mdf_writer/io.rs
+@@ -7,8 +7,6 @@ use byteorder::{LittleEndian, WriteBytesExt};
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::fs::File;
+ #[cfg(not(target_arch = "wasm32"))]
+-use std::io::BufWriter;
+-#[cfg(not(target_arch = "wasm32"))]
+ use memmap2::MmapMut;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -60,6 +58,88 @@ impl Seek for MmapWriter {
+     }
+ }
+ 
++/// Buffered append-mostly file writer: seeking never flushes, and a write
++/// into the still-buffered tail (a link patch) is applied in memory.
++#[cfg(not(target_arch = "wasm32"))]
++struct PatchWriter {
++    file: File,
++    buf: Vec<u8>,
++    /// File offset of `buf[0]`, and the logical write position.
++    start: u64,
++    pos: u64,
++    cap: usize,
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl PatchWriter {
++    fn new(file: File, cap: usize) -> Self {
++        PatchWriter { file, buf: Vec::with_capacity(cap), start: 0, pos: 0, cap }
++    }
++    fn flush_buf(&mut self) -> std::io::Result<()> {
++        if !self.buf.is_empty() {
++            self.file.seek(SeekFrom::Start(self.start))?;
++            self.file.write_all(&self.buf)?;
++            self.start += self.buf.len() as u64;
++            self.buf.clear();
++        }
++        Ok(())
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl Write for PatchWriter {
++    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
++        let end = self.start + self.buf.len() as u64;
++        if self.pos == end {
++            if self.buf.len() + data.len() > self.cap {
++                self.flush_buf()?;
++            }
++            if data.len() >= self.cap {
++                self.file.seek(SeekFrom::Start(self.pos))?;
++                self.file.write_all(data)?;
++                self.start += data.len() as u64;
++            } else {
++                self.buf.extend_from_slice(data);
++            }
++        } else if self.pos >= self.start && self.pos + data.len() as u64 <= end {
++            let at = (self.pos - self.start) as usize;
++            self.buf[at..at + data.len()].copy_from_slice(data);
++        } else {
++            if self.pos + data.len() as u64 > self.start {
++                self.flush_buf()?;
++                self.start = self.start.max(self.pos + data.len() as u64);
++            }
++            self.file.seek(SeekFrom::Start(self.pos))?;
++            self.file.write_all(data)?;
++        }
++        self.pos += data.len() as u64;
++        Ok(data.len())
++    }
++    fn flush(&mut self) -> std::io::Result<()> {
++        self.flush_buf()?;
++        self.file.flush()
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl Seek for PatchWriter {
++    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
++        self.pos = match to {
++            SeekFrom::Start(p) => p,
++            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or_else(|| std::io::Error::other("invalid seek"))?,
++            SeekFrom::End(_) => { self.flush_buf()?; self.file.seek(to)? }
++        };
++        Ok(self.pos)
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl Drop for PatchWriter {
++    fn drop(&mut self) {
++        let _ = self.flush_buf();
++    }
++}
++
+ impl MdfWriter {
+     /// Creates a new MdfWriter from any `Write + Seek` backend.
+     ///
+@@ -71,6 +151,7 @@ impl MdfWriter {
+             file: Box::new(w),
+             offset: 0,
+             block_positions: HashMap::new(),
++            id_counts: HashMap::new(),
+             open_dts: HashMap::new(),
+             sd_buffers: HashMap::new(),
+             dt_counter: 0,
+@@ -99,11 +180,12 @@ impl MdfWriter {
+     #[cfg(not(target_arch = "wasm32"))]
+     pub fn new_with_capacity(path: &str, capacity: usize) -> Result<Self, MdfError> {
+         let file = File::create(path)?;
+-        let file = BufWriter::with_capacity(capacity, file);
++        let file = PatchWriter::new(file, capacity);
+         Ok(MdfWriter {
+             file: Box::new(file),
+             offset: 0,
+             block_positions: HashMap::new(),
++            id_counts: HashMap::new(),
+             open_dts: HashMap::new(),
+             sd_buffers: HashMap::new(),
+             dt_counter: 0,
+@@ -131,6 +213,7 @@ impl MdfWriter {
+             file: Box::new(writer),
+             offset: 0,
+             block_positions: HashMap::new(),
++            id_counts: HashMap::new(),
+             open_dts: HashMap::new(),
+             sd_buffers: HashMap::new(),
+             dt_counter: 0,
+@@ -163,10 +246,21 @@ impl MdfWriter {
+     /// Writes a block to the file and tracks its position with the given ID.
+     pub fn write_block_with_id(&mut self, block_bytes: &[u8], block_id: &str) -> Result<u64, MdfError> {
+         let block_start = self.write_block(block_bytes)?;
+-        self.block_positions.insert(block_id.to_string(), block_start);
++        if self.block_positions.insert(block_id.to_string(), block_start).is_none()
++            && let Some(end) = block_id.find('_')
++        {
++            match self.id_counts.get_mut(&block_id[..=end]) {
++                Some(n) => *n += 1,
++                None => drop(self.id_counts.insert(block_id[..=end].to_string(), 1)),
++            }
++        }
+         Ok(block_start)
+     }
+ 
++    pub(super) fn count_ids(&self, prefix: &str) -> usize {
++        self.id_counts.get(prefix).copied().unwrap_or(0)
++    }
++
+     /// Retrieves the file position of a previously written block.
+     pub fn get_block_position(&self, block_id: &str) -> Option<u64> {
+         self.block_positions.get(block_id).copied()
+diff --git a/src/writer/mdf_writer/mod.rs b/src/writer/mdf_writer/mod.rs
+index b76181f..f42c7b9 100644
+--- a/src/writer/mdf_writer/mod.rs
++++ b/src/writer/mdf_writer/mod.rs
+@@ -52,6 +52,8 @@ pub struct MdfWriter {
+     file: Box<dyn WriteSeek>,
+     offset: u64,
+     block_positions: HashMap<String, u64>,
++    /// Ids tracked per prefix (`"cn_"`, …), so new ids need no key scan.
++    id_counts: HashMap<String, usize>,
+     open_dts: HashMap<String, OpenDataBlock>,
+     /// In-memory VLSD payload buffers keyed by channel id. Each entry holds
+     /// the concatenated `[u32 length][bytes]…` stream collected between
+diff --git a/src/writer/mdf_writer/simple.rs b/src/writer/mdf_writer/simple.rs
+index dd49e3c..e752db2 100644
+--- a/src/writer/mdf_writer/simple.rs
++++ b/src/writer/mdf_writer/simple.rs
+@@ -243,7 +243,7 @@ impl MdfWriter {
+         payload: &[u8],
+     ) -> Result<(usize, u64), MdfError> {
+         self.check_attachment_allowed()?;
+-        let index = self.block_positions.keys().filter(|k| k.starts_with(ATTACHMENT_ID_PREFIX)).count();
++        let index = self.count_ids(ATTACHMENT_ID_PREFIX);
+         let at_id = format!("{ATTACHMENT_ID_PREFIX}{index}");
+         let block = AttachmentBlock { next_at_addr: 0, ..block.clone() };
+         let position = self.write_block_with_id(&block.to_bytes(payload)?, &at_id)?;
+diff --git a/src/writer/mdf_writer/vlsd.rs b/src/writer/mdf_writer/vlsd.rs
+index 977dd7f..eca2bab 100644
+--- a/src/writer/mdf_writer/vlsd.rs
++++ b/src/writer/mdf_writer/vlsd.rs
+@@ -144,20 +144,12 @@ impl MdfWriter {
+     }
+ 
+     fn next_sd_id(&self) -> String {
+-        let n = self
+-            .block_positions
+-            .keys()
+-            .filter(|k| k.starts_with("sd_"))
+-            .count();
++        let n = self.count_ids("sd_");
+         format!("sd_{}", n)
+     }
+ 
+     fn next_dl_id(&self) -> String {
+-        let n = self
+-            .block_positions
+-            .keys()
+-            .filter(|k| k.starts_with("dl_"))
+-            .count();
++        let n = self.count_ids("dl_");
+         format!("dl_{}", n)
+     }
+ }

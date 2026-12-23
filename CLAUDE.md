@@ -17,6 +17,8 @@ Details for each area are in `.claude/rules/*.md` and load when you open a match
 
 **Keeping this file short:** when a feature adds knowledge that the code does not make obvious, put it in the matching rule file. Add to this file only what applies to every task. Don't record line counts, test lists or method lists; they go stale.
 
+Open findings from the December 2026 audit (safety, duplication, architecture, speed) are in `review/2026-12-audit/README.md`, with evidence, fixes and a status per finding. Update the status when you resolve one.
+
 ## Commit and PR titles
 
 PRs are squash-merged, so **the PR title becomes the commit on `main`**, and `.github/workflows/release.yml` parses it to compute the version bump, then tags and publishes to all three registries. `.github/workflows/pr-title.yml` lints it.

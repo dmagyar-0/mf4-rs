@@ -1,0 +1,12 @@
+# Audit programs. Not part of the published crate or its workspace.
+[package]
+name = "mf4-audit-repro"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+mf4-rs = { path = "../../.." }
+memmap2 = "0.9"
+
+[workspace]
