@@ -1,0 +1,39 @@
+---
+paths:
+  - "src/writer/**"
+---
+
+# Writer (`src/writer/mdf_writer/`)
+
+- Split into `init.rs` (structure creation and linking), `data.rs` (record encoding and DT block management), `io.rs` (low-level file I/O, alignment, link patching), `vlsd.rs` and `simple.rs`
+- Guarantees: little-endian encoding, 8-byte alignment, zero-padding
+- `simple.rs` holds the **contract writer API** (name-based, shared by all three languages): `set_start_time(ns)`, `add_channel_group(name)`, `add_channel(group, name, DataType)`, `add_time_channel` / `add_float_channel` / `add_float32_channel` / `add_int_channel` / `add_sint_channel` / `add_string_channel`, `add_linear_conversion(channel, offset, factor)`, `add_value_to_text_conversion(channel, mapping, default)`, `start_data_block(group)`. Channel linking is tracked by the writer itself (`cg_channel_ids`), so the bindings keep no ID maps.
+- Underneath: the closure-based building blocks `add_channel_group_with(prev, |cg| …)`, `add_channel_with(cg, prev, |ch| …)`, `set_start_time_with(…)`, `write_linear_conversion` / `write_value_to_text_conversion`, `start_data_block_with(dg, cg, record_id_len, channels)` / `start_data_block_for_cg(cg, record_id_len)`
+- Maintains `block_positions: HashMap<String, u64>` for patching links after blocks are written; `write_block_with_id()` records positions in it. A forgotten link patch produces a broken file
+- Auto-splits data blocks when they exceed `MAX_DT_BLOCK_SIZE` (4MB), creating `DataListBlock` chains
+- Supports two I/O backends: `BufWriter<File>` (default, 1MB buffer) and `MmapMut` (via `new_mmap`)
+- `ChannelEncoder` enum provides fast per-channel encoding without dynamic dispatch per value
+- `set_record_template()` allows precomputing constant channel values to avoid redundant encoding
+- `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
+- `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs
+- `finalize()` only flushes the underlying writer - ensure all data blocks are finished first via `finish_data_block()`
+- `OpenDataBlock` tracks all state for an in-progress data block including DT fragment positions for later DL creation
+
+## Building blocks
+
+The contract writer methods (`add_float_channel(&cg, "Temperature")`, …) cover the common cases. Underneath, the `*_with` building blocks configure channels and channel groups using closures that receive a mutable reference to a default block:
+```rust
+writer.add_channel_with(&cg, parent, |ch| {
+    ch.data_type = DataType::FloatLE;
+    ch.name = Some("Temperature".to_string());
+    ch.bit_count = 64;
+})?;
+```
+If `bit_count` is left at 0, it defaults to `DataType::default_bits()`. Byte offsets are auto-calculated from previously added channels in the same group.
+
+## Master channels built with the building blocks
+
+Masters have `channel_type == 2` and `sync_type == 1`. `add_time_channel` handles this; with `add_channel_with`:
+1. Create the master/time channel first via `add_channel_with()`
+2. Call `writer.set_time_channel(&time_ch_id)?` (patches channel_type and sync_type in the file)
+3. Pass the time channel ID as `prev_cn_id` when creating subsequent data channels (for the linked list)

@@ -142,4 +142,6 @@ Icon
 *.bak
 *.backup
 *.old
-.claude/
+# Local Claude Code state, except the shared path-scoped rules.
+.claude/*
+!.claude/rules/
