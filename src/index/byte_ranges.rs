@@ -28,12 +28,12 @@ impl MdfIndex {
         let group = self
             .channel_groups
             .get(group_index)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid group index".to_string()))?;
 
         let channel = group
             .channels
             .get(channel_index)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
 
         // VLSD channels not supported for byte range calculation
         Self::ensure_not_vlsd(channel)?;
@@ -65,24 +65,24 @@ impl MdfIndex {
         let group = self
             .channel_groups
             .get(group_index)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid group index".to_string()))?;
 
         let channel = group
             .channels
             .get(channel_index)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
 
         // Validate record range with checked arithmetic (forged inputs must
         // error, not wrap), and without underflowing when record_count == 0.
         let end_record = start_record.checked_add(record_count).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::InvalidArgument(format!(
                 "Record range overflow: start {} + count {}",
                 start_record, record_count
             ))
         })?;
         let total = self.records(group)?;
         if end_record > total {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidArgument(format!(
                 "Record range starting at {start_record} for {record_count} records exceeds total records {total}"
             )));
         }
@@ -147,7 +147,7 @@ impl MdfIndex {
 
         for data_block in &group.data_blocks {
             if data_block.is_compressed {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::Unsupported(
                     "Compressed blocks not supported for byte range calculation".to_string(),
                 ));
             }
@@ -240,8 +240,8 @@ impl MdfIndex {
             ranges.extend(blocks(&self.channel_groups[mg]));
         }
         if let Some((offset, size)) = ranges.iter().find(|(_, size)| *size < 24) {
-            return Err(MdfError::BlockSerializationError(format!(
-                "invalid index: data block at offset {offset} has size {size} (smaller than the \
+            return Err(MdfError::InvalidIndex(format!(
+                "data block at offset {offset} has size {size} (smaller than the \
                  24-byte block header)"
             )));
         }

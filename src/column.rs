@@ -150,6 +150,7 @@ impl Default for ColumnOptions {
 
 /// Summary of a column-oriented conversion.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct ColumnReport {
     /// Channel groups found in the source (excluding VLSD storage groups).
     pub source_groups: usize,
@@ -225,6 +226,7 @@ impl<W: std::io::Write + std::io::Seek> std::fmt::Debug for SeekSink<W> {
 }
 
 impl<W: std::io::Write + std::io::Seek> SeekSink<W> {
+    /// A sink writing to `inner`, from its start.
     pub fn new(inner: W) -> Self {
         Self { inner, pos: None }
     }
@@ -276,7 +278,7 @@ pub fn to_column_oriented(
     let path = input
         .as_ref()
         .to_str()
-        .ok_or_else(|| err("input path is not valid UTF-8"))?;
+        .ok_or_else(|| MdfError::InvalidArgument("input path is not valid UTF-8".into()))?;
     crate::output_file::replace_file(output.as_ref(), &[input.as_ref()], |file| {
         // Plain positional reads rather than a memory map: the data is copied
         // out in chunks either way, and this keeps the resident set small.
@@ -314,7 +316,7 @@ where
     S: ColumnSink + ?Sized,
 {
     if options.block_size == 0 {
-        return Err(err("block_size must be greater than zero"));
+        return Err(MdfError::InvalidArgument("block_size must be greater than zero".into()));
     }
     let chunk = options.read_chunk_size.clamp(64 * 1024, 1 << 30) as usize;
 
@@ -355,7 +357,7 @@ where
 // ---------------------------------------------------------------------------
 
 fn err(msg: impl Into<String>) -> MdfError {
-    MdfError::BlockSerializationError(msg.into())
+    MdfError::InvalidFile(msg.into())
 }
 
 fn align8(v: u64) -> u64 {
@@ -725,7 +727,7 @@ where
             cg_addr = next_cg;
         }
         if src_dg.list_data && src_dg.rec_id_len != 0 {
-            return Err(err(format!(
+            return Err(MdfError::Unsupported(format!(
                 "##LD data at {dg_addr:#x} in a data group with record ids is not supported"
             )));
         }
@@ -808,7 +810,9 @@ where
             ] {
                 for &l in links {
                     if l == 0 {
-                        return Err(err("##LD with a NIL data or ##DI link is not supported"));
+                        return Err(MdfError::Unsupported(
+                            "##LD with a NIL data or ##DI link is not supported".into(),
+                        ));
                     }
                     let h = read_header(reader, l)?;
                     let leaf = |found: &[u8]| (found == id.as_bytes()).then_some(BlockKind::Dv);

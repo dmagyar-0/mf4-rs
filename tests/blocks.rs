@@ -1,3 +1,4 @@
+use mf4_rs::MdfError;
 use mf4_rs::blocks::channel_block::ChannelBlock;
 use mf4_rs::blocks::channel_group_block::ChannelGroupBlock;
 use mf4_rs::blocks::common::{BlockHeader, BlockParse, DataType};
@@ -10,7 +11,6 @@ use mf4_rs::blocks::metadata_block::MetadataBlock;
 use mf4_rs::blocks::signal_data_block::SignalDataBlock;
 use mf4_rs::blocks::source_block::SourceBlock;
 use mf4_rs::blocks::text_block::TextBlock;
-use mf4_rs::error::MdfError;
 
 fn header(id: &str, len: u64, links: u64) -> BlockHeader {
     BlockHeader {

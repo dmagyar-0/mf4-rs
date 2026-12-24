@@ -36,11 +36,11 @@
 //! 4 MB split threshold), so no `##DL` fragment chains appear; raise
 //! `records_per_group` past ~61 700 if you want to exercise those too.
 
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::blocks::common::{BlockHeader, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::blocks::text_block::TextBlock;
-use mf4_rs::error::MdfError;
-use mf4_rs::writer::MdfWriter;
 
 /// Link-section byte offsets inside a `##CN` block (24-byte header + 8 links).
 const CN_LINK_SOURCE: u64 = 48;

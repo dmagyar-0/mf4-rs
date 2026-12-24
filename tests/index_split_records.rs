@@ -15,8 +15,8 @@ mod common;
 use common::{pad8, put_u64, tmp, u64_at};
 use std::cell::RefCell;
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::MdfError;
 use mf4_rs::index::{MdfIndex, SliceRangeReader};
 use mf4_rs::writer::{ColumnData, MdfWriter};
 use mf4_rs::{DecodedValue, Mdf, ReadOptions, Signal, TimeRange};

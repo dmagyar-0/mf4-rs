@@ -4,12 +4,12 @@
 mod common;
 
 use common::tmp_path;
+use mf4_rs::DataType;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::ReadOptions;
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
 use mf4_rs::index::{FileRangeReader, MdfIndex, MmapRangeReader};
-use mf4_rs::writer::MdfWriter;
 
 /// Write a test file with N records of 4 x f64 channels
 fn write_f64_file(path: &std::path::Path, n: usize) -> Result<(), MdfError> {
@@ -87,7 +87,7 @@ fn setup_f64_writer(path: &std::path::Path) -> Result<(MdfWriter, String), MdfEr
 
 #[test]
 fn verify_write_columns_f64_correctness() -> Result<(), MdfError> {
-    use mf4_rs::api::mdf::Mdf;
+    use mf4_rs::Mdf;
 
     let n = 1000usize;
     let path = tmp_path("verify_col_f64");
@@ -131,7 +131,7 @@ fn verify_write_columns_f64_correctness() -> Result<(), MdfError> {
 
 #[test]
 fn verify_write_records_f64_correctness() -> Result<(), MdfError> {
-    use mf4_rs::api::mdf::Mdf;
+    use mf4_rs::Mdf;
 
     let n = 1000usize;
     let path = tmp_path("verify_rec_f64");
@@ -300,7 +300,7 @@ fn chunked_write_across_dt_boundaries() -> Result<(), MdfError> {
 /// Verify correctness: all public read paths produce identical results.
 #[test]
 fn index_read_paths_consistency() -> Result<(), MdfError> {
-    use mf4_rs::parsing::decoder::DecodedValue;
+    use mf4_rs::DecodedValue;
 
     let path = tmp_path("idx_consistency");
     let n = 1000usize;
@@ -355,7 +355,7 @@ fn index_read_paths_consistency() -> Result<(), MdfError> {
 /// is: a group continues in a new block after another one wrote.
 #[test]
 fn groups_can_be_written_alternately() -> Result<(), MdfError> {
-    use mf4_rs::parsing::decoder::DecodedValue;
+    use mf4_rs::DecodedValue;
     use mf4_rs::writer::ColumnData;
     let path = tmp_path("open_blocks.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;

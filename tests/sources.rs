@@ -103,14 +103,15 @@ fn source(
     bus_type: &str,
     simulated: bool,
 ) -> SourceInfo {
-    SourceInfo {
-        name: Some(name.into()),
-        path: Some(path.into()),
-        comment: comment.map(Into::into),
-        source_type: source_type.into(),
-        bus_type: bus_type.into(),
-        simulated,
-    }
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "path": path,
+        "comment": comment,
+        "sourceType": source_type,
+        "busType": bus_type,
+        "simulated": simulated,
+    }))
+    .unwrap()
 }
 
 fn channel_source(groups: &[GroupInfo], group: &str, channel: &str) -> Option<SourceInfo> {

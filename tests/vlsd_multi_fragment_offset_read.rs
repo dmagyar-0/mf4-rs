@@ -17,13 +17,13 @@
 //! invisible to the existing test suite. This test simulates an offset-based
 //! reader explicitly to lock in the fix.
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
 use mf4_rs::blocks::common::{BlockHeader, BlockParse, DataType};
 use mf4_rs::blocks::data_list_block::DataListBlock;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const RECORD_LEN: usize = 16; // 8 bytes time + 8 bytes VLSD slot
 

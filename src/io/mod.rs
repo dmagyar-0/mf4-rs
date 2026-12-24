@@ -14,6 +14,7 @@ use crate::error::MdfError;
 
 /// Trait for reading byte ranges from different sources (files, HTTP, etc.)
 pub trait ByteRangeReader {
+    /// What a failed read returns.
     type Error;
 
     /// Read bytes from the specified range
@@ -82,6 +83,7 @@ pub struct FileRangeReader {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FileRangeReader {
+    /// Open the file at `file_path`.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
         let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
         Ok(Self { file })
@@ -173,6 +175,7 @@ impl std::fmt::Debug for SliceRangeReader {
 }
 
 impl SliceRangeReader {
+    /// Read from `data`, the bytes of a whole file.
     pub fn new(data: Vec<u8>) -> Self {
         Self { data }
     }
@@ -345,15 +348,6 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
     /// Number of read calls fully satisfied from cache.
     pub fn cache_hits(&self) -> u64 {
         self.cache_hits
-    }
-
-    /// Pre-fetch a contiguous range into the cache.
-    #[deprecated(note = "read the range with `read_range` instead; it is cached the same way")]
-    pub fn prefetch(&mut self, offset: u64, length: u64) -> Result<(), MdfError> {
-        if length == 0 {
-            return Ok(());
-        }
-        self.read_range(offset, length).map(|_| ())
     }
 
     /// Try to satisfy a read entirely from chunks already in the cache,

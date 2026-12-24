@@ -233,7 +233,7 @@ where
                 let cn_bytes = if cn_header.links_nr > 8 {
                     let len = cn_header.links_nr.min(MAX_CN_LINKS) * 8 + 24 + 72;
                     if ch_addr.checked_add(len).is_none_or(|end| end > file_size) {
-                        return Err(MdfError::BlockSerializationError(format!(
+                        return Err(MdfError::InvalidFile(format!(
                             "##CN block at {ch_addr:#x} reaches past the end of the file"
                         )));
                     }
@@ -306,7 +306,7 @@ where
         // index: every CG would be indexed against the same interleaved
         // records. Reject them with a clear error instead.
         if dg.record_id_len > 0 && cg_count > 1 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "unsorted data groups (record IDs with multiple channel groups) \
                  are not supported by the index"
                     .to_string(),

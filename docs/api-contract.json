@@ -65,7 +65,7 @@
           "add_channel_preserving_offsets", "channel_data_types",
           "write_linear_conversion", "write_value_to_text_conversion",
           "start_data_block_with", "start_data_block_for_cg", "start_data_block_for_cg_raw",
-          "set_record_template", "write_raw_record", "write_record_u64", "write_records",
+          "write_raw_record", "write_record_u64", "write_records",
           "write_records_u64", "write_records_f64", "write_columns_f64",
           "start_signal_data_block", "write_signal_data", "finish_signal_data_block",
           "write_block", "write_block_with_id", "get_block_position", "update_link",

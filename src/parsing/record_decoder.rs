@@ -261,7 +261,7 @@ impl<'a> RecordDecoder<'a> {
     pub(crate) fn decode_run<T: Sample>(&self, run: &[u8], out: &mut Vec<T>) -> Result<(), MdfError> {
         let size = self.layout.size();
         if size == 0 || !run.len().is_multiple_of(size) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "internal error: {} bytes are not a whole number of {size}-byte records",
                 run.len()
             )));

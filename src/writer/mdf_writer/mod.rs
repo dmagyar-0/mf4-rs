@@ -10,6 +10,7 @@ use crate::blocks::channel_block::ChannelBlock;
 use crate::error::MdfError;
 use crate::writer::mdf_writer::data::ChannelEncoder;
 
+/// Data blocks and records.
 pub mod data;
 mod init;
 mod io;

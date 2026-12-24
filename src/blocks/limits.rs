@@ -39,7 +39,7 @@ impl CopyBudget {
         if self.take(bytes) {
             return Ok(());
         }
-        Err(MdfError::BlockSerializationError(
+        Err(MdfError::Unsupported(
             "the file's channels and groups share more texts or blocks than fit in memory".to_string(),
         ))
     }

@@ -6,10 +6,14 @@
 
 // Without files (cut, merge, `from_file`) some of their helpers are unused; the
 // native build reports code that is unused everywhere.
+#![warn(missing_docs)]
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 pub(crate) mod attachment;
 pub mod block_layout;
+/// The blocks of an MDF file. Internal: not covered by semantic versioning.
+#[doc(hidden)]
+#[allow(missing_docs)]
 pub mod blocks;
 pub mod column;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +21,7 @@ pub(crate) mod copy;
 /// File-cutting utilities (native only; not available on `wasm32-unknown-unknown`).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cut;
+/// The error type.
 pub mod error;
 pub(crate) mod fragments;
 pub mod index;
@@ -34,6 +39,9 @@ mod value;
 pub mod writer;
 
 mod parallel;
+/// Reading blocks and records. Internal: not covered by semantic versioning.
+#[doc(hidden)]
+#[allow(missing_docs)]
 pub mod parsing {
     pub mod decoder;
     pub mod mdf_file;
@@ -46,9 +54,13 @@ pub mod parsing {
     pub mod source_info;
 }
 
+/// Reading a file that is mapped or in memory.
 pub mod api {
+    /// One channel.
     pub mod channel;
+    /// One channel group.
     pub mod channel_group;
+    /// The whole file.
     pub mod mdf;
 }
 
@@ -77,10 +89,12 @@ pub use writer::{ColumnData, MdfWriter};
 
 // Python bindings module
 #[cfg(feature = "pyo3")]
+#[allow(missing_docs)]
 pub mod python;
 
 // WebAssembly (wasm-bindgen) bindings module
 #[cfg(feature = "wasm")]
+#[allow(missing_docs)]
 pub mod wasm;
 
 // Re-export the Python module when building as an extension

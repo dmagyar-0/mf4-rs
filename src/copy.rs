@@ -131,7 +131,7 @@ pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Resu
     let mut copied = HashSet::new();
     for data in &mdf.data_groups {
         if data.channel_groups.len() > 1 {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::Unsupported(format!(
                 "{operation}: data groups with multiple channel groups (unsorted files) are not supported"
             )));
         }
@@ -148,7 +148,7 @@ pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Resu
                 stored = stored.saturating_add(VlsdStream::new(&mdf.mmap, signal)?.copy_cost(&mut copied));
             }
             if !budget.take(stored) {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::Unsupported(format!(
                     "{operation}: the channel groups share more data blocks than can be copied for each"
                 )));
             }
@@ -270,7 +270,7 @@ pub(crate) fn copy_group(
     }
 
     let data_bytes = u32::try_from(layout.data_bytes + if layout.stores_index { 8 } else { 0 })
-        .map_err(|_| MdfError::BlockSerializationError("the records are too long to copy".to_string()))?;
+        .map_err(|_| MdfError::Unsupported("the records are too long to copy".to_string()))?;
     writer.start_data_block_for_cg_raw(
         &cg_id,
         layout.id_bytes as u8,
@@ -391,7 +391,9 @@ impl<'a> SourceRecords<'a> {
             return Ok(());
         }
         self.sections.for_each_run(0, self.count, |run| {
-            run.chunks(TIMES_AT_ONCE * length).try_for_each(|run| {
+            // `length` comes from the file: the product must not overflow.
+            let records = TIMES_AT_ONCE.min(run.len() / length).max(1);
+            run.chunks(records * length).try_for_each(|run| {
                 let next = position + (run.len() / length) as u64;
                 select(run, position..next)?;
                 position = next;
@@ -527,14 +529,14 @@ fn end_signals(
 fn store_offset(field: &mut [u8], block: &ChannelBlock, offset: u64) -> Result<(), MdfError> {
     let (shift, bits) = (block.bit_offset as usize, block.bit_count);
     if bits < 64 && offset >> bits != 0 {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::Unsupported(format!(
             "the copied signal data is too long for the {bits}-bit offsets of its channel"
         )));
     }
     let mask = (u64::MAX >> (64 - bits)) as u128;
     let bytes = (shift + bits as usize).div_ceil(8);
     let Some(field) = field.get_mut(..bytes) else {
-        return Err(MdfError::BlockSerializationError(
+        return Err(MdfError::InvalidFile(
             "a variable-length channel lies outside its records".to_string(),
         ));
     };
@@ -628,7 +630,7 @@ impl<'a> EntryCopier<'a> {
         }
         self.copied += length;
         if self.copied > self.stream.len() {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "the entries of a variable-length channel overlap".to_string(),
             ));
         }

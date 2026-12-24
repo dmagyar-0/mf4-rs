@@ -78,7 +78,7 @@ impl BlockParse<'_> for AttachmentBlock {
         };
         // The payload must fit inside the block.
         if block.embedded_size > block.header.block_len - fixed_len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##AT block declares {} embedded bytes but only has room for {}",
                 block.embedded_size,
                 block.header.block_len - fixed_len
@@ -99,7 +99,7 @@ impl AttachmentBlock {
             .and_then(|l| l.checked_add(24 + AT_FIXED_DATA))
             .filter(|&len| header.links_nr >= AT_LINKS && len <= header.block_len)
             .ok_or_else(|| {
-                MdfError::BlockSerializationError(format!(
+                MdfError::InvalidFile(format!(
                     "##AT block with {} links and length {} is malformed",
                     header.links_nr, header.block_len
                 ))

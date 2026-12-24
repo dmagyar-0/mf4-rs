@@ -86,7 +86,7 @@ impl<'a> RawChannel {
             Invalidation::Inline => channel_group.block.invalidation_bytes_nr as usize,
             Invalidation::None => 0,
             Invalidation::Separate(_) => {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::Unsupported(
                     "the records of this ##LD channel group keep their invalidation bytes in \
                      separate ##DI blocks, so RawChannel::records cannot return them as slices \
                      of the file — read the channel through Channel::decoded_values / Mdf::read"
@@ -123,7 +123,7 @@ impl<'a> RawChannel {
                 let raw = data_block.data;
                 let whole = (raw.len() / record_size) * record_size;
                 let split = (i < last && whole < raw.len()).then(|| {
-                    Err(MdfError::BlockSerializationError(
+                    Err(MdfError::Unsupported(
                         "a record spans two data blocks of the ##DL list; RawChannel::records \
                          cannot return it as one slice — read the channel through \
                          Channel::decoded_values / Mdf::read, which reassemble it"
@@ -147,7 +147,7 @@ impl<'a> RawChannel {
 /// `RawChannel::records` hands out slices of the file, which compressed
 /// data is not.
 fn compressed_error() -> MdfError {
-    MdfError::BlockSerializationError(
+    MdfError::Unsupported(
         "the channel's data is compressed (##DZ blocks), so RawChannel::records cannot return \
          it as slices of the file — read the channel through Channel::decoded_values / Mdf::read"
             .to_string(),

@@ -78,12 +78,12 @@ impl MdfWriter {
         if first == 0 || last == 0 {
             return Ok(());
         }
-        let own = self.get_block_position(FILE_HISTORY_ID).ok_or_else(|| {
-            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
-        })?;
-        let hd = self.get_block_position("hd_block").ok_or_else(|| {
-            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
-        })?;
+        let own = self
+            .get_block_position(FILE_HISTORY_ID)
+            .ok_or_else(|| MdfError::InvalidArgument("prepend_file_history: call init_mdf_file first".into()))?;
+        let hd = self
+            .get_block_position("hd_block")
+            .ok_or_else(|| MdfError::InvalidArgument("prepend_file_history: call init_mdf_file first".into()))?;
         // fh_fh_next of the chain's last entry, then hd_fh_first.
         self.update_link(last + 24, own)?;
         self.update_link(hd + 32, first)
@@ -309,7 +309,7 @@ impl MdfWriter {
         if self.open_dts.is_empty() {
             return Ok(());
         }
-        Err(MdfError::BlockSerializationError(format!(
+        Err(MdfError::InvalidArgument(format!(
             "{what} must be called before start_data_block (a data block is open)"
         )))
     }

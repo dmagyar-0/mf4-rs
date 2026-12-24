@@ -45,7 +45,7 @@ impl RawDataGroup {
             Invalidation::None => RecordSections::new(blocks, data_size),
             Invalidation::Separate(di) => {
                 if data_size == 0 {
-                    return Err(MdfError::BlockSerializationError(
+                    return Err(MdfError::Unsupported(
                         "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
                     ));
                 }
@@ -58,7 +58,7 @@ impl RawDataGroup {
                             && i.len() % inval_size == 0
                     });
                 if !paired {
-                    return Err(MdfError::BlockSerializationError(
+                    return Err(MdfError::InvalidFile(
                         "##LD ##DV and ##DI blocks do not hold the same records".to_string(),
                     ));
                 }
@@ -139,7 +139,7 @@ impl RawDataGroup {
             .iter()
             .map(|section| {
                 section.as_block().cloned().ok_or_else(|| {
-                    MdfError::BlockSerializationError(
+                    MdfError::Unsupported(
                         "the data group is compressed (##DZ blocks), which data_blocks() cannot \
                          return as slices of the file — read it through Mdf / Channel"
                             .to_string(),
@@ -160,7 +160,7 @@ impl RawDataGroup {
         // Metadata access (names, channels) is unaffected — only record/data
         // access goes through here.
         if self.block.record_id_len > 0 && self.channel_groups.len() > 1 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "unsorted data groups (multiple channel groups per data group) are not supported".to_string(),
             ));
         }
@@ -183,7 +183,7 @@ impl RawDataGroup {
             // An ##LD chain continues with ##LD blocks only: a ##DT/##DL here
             // would be framed without its inline invalidation bytes.
             if !matches!(invalidation, Invalidation::Inline) && block_header.id != "##LD" {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::InvalidFile(format!(
                     "##LD chained to a {} block",
                     block_header.id
                 )));
@@ -200,14 +200,14 @@ impl RawDataGroup {
                     let list = ListDataBlock::from_bytes(block)?;
                     // ##DV blocks hold no record id (MDF 4.2).
                     if self.block.record_id_len != 0 {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::Unsupported(
                             "##LD data in a data group with record ids is not supported".to_string(),
                         ));
                     }
                     if current_block_address != self.block.data_block_addr
                         && matches!(invalidation, Invalidation::Inline)
                     {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::InvalidFile(
                             "##LD chained after another data block type".to_string(),
                         ));
                     }
@@ -216,7 +216,7 @@ impl RawDataGroup {
                         _ => None,
                     };
                     if list.has_invalidation() && di.is_none() && !collected_blocks.is_empty() {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::InvalidFile(
                             "##LD chain mixes lists with and without ##DI blocks".to_string(),
                         ));
                     }
@@ -224,7 +224,7 @@ impl RawDataGroup {
                         let di = di.get_or_insert_with(Vec::new);
                         for &addr in &list.invalidation_links {
                             if addr == 0 {
-                                return Err(MdfError::BlockSerializationError(
+                                return Err(MdfError::Unsupported(
                                     "##LD with a NIL ##DI link (all values of one block valid) \
                                      is not supported"
                                         .to_string(),
@@ -236,7 +236,7 @@ impl RawDataGroup {
                         // Like the index and the converter: only lists that
                         // follow data blocks must agree on ##DI.
                         if di.is_some() && !collected_blocks.is_empty() {
-                            return Err(MdfError::BlockSerializationError(
+                            return Err(MdfError::InvalidFile(
                                 "##LD chain mixes lists with and without ##DI blocks".to_string(),
                             ));
                         }
@@ -246,7 +246,7 @@ impl RawDataGroup {
                         // A NIL data link would shift every later ##DV record
                         // against its ##DI bytes.
                         if addr == 0 {
-                            return Err(MdfError::BlockSerializationError(
+                            return Err(MdfError::Unsupported(
                                 "##LD with a NIL data block link is not supported".to_string(),
                             ));
                         }

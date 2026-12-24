@@ -17,10 +17,10 @@ use common::tmp;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::parsing::mdf_file::MdfFile;
-use mf4_rs::writer::MdfWriter;
 use mf4_rs::{DecodedValue, Mdf};
 
 struct Counting;
@@ -107,7 +107,7 @@ fn vlsd_record_reads_do_not_hold_every_record_in_memory() -> Result<(), MdfError
     let dg = &file.data_groups[0];
     let cg = &dg.channel_groups[0];
     let (first, growth) = peak_growth(|| {
-        let mut records = cg.raw_channels[1].records(dg, cg, &file.mmap).unwrap();
+        let mut records = cg.raw_channels[1].records(dg, cg, file.bytes()).unwrap();
         records.next().map(|r| r.map(<[u8]>::to_vec))
     });
     assert_eq!(first.unwrap()?, b"m0".to_vec());
@@ -117,7 +117,7 @@ fn vlsd_record_reads_do_not_hold_every_record_in_memory() -> Result<(), MdfError
         "records() + next() grew the heap by {growth} bytes for {RECORDS} records"
     );
 
-    let (count, growth) = peak_growth(|| cg.raw_channels[1].records(dg, cg, &file.mmap).unwrap().count());
+    let (count, growth) = peak_growth(|| cg.raw_channels[1].records(dg, cg, file.bytes()).unwrap().count());
     assert_eq!(count, RECORDS);
     eprintln!("records() iterated: peak heap growth {growth} bytes");
     assert!(

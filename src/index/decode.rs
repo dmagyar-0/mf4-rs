@@ -20,7 +20,7 @@ impl MdfIndex {
     /// fully supported; only byte-range calculation refuses VLSD channels.
     pub(super) fn ensure_not_vlsd(channel: &IndexedChannel) -> Result<(), MdfError> {
         if channel.channel_type == 1 {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::Unsupported(format!(
                 "byte ranges cannot represent offset-indirected VLSD channel '{}'; \
                  use read()/values() instead",
                 channel.name.as_deref().unwrap_or("<unnamed>")
@@ -223,7 +223,7 @@ impl MdfIndex {
             .channel_groups
             .get(g)
             .and_then(|grp| grp.channels.get(c))
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
         Ok(self.resolve_conversion(channel, reader)?.map(Cow::into_owned))
     }
 
@@ -317,8 +317,21 @@ impl MdfIndex {
         // The SD fragments' data sections form one virtual stream (an entry
         // may continue from one fragment into the next).
         let mut stream: Vec<u8> = Vec::new();
+        let mut first_err = None;
         for db in &channel.vlsd_data_blocks {
-            stream.extend_from_slice(&Self::read_vlsd_fragment(reader, db)?);
+            match Self::read_vlsd_fragment(reader, db) {
+                Ok(data) => stream.extend_from_slice(&data),
+                // Ask for the other fragments too, so that a probing reader
+                // records all gaps in one pass.
+                Err(e) if reader.is_probing() => {
+                    first_err.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(e) = first_err {
+            Self::for_each_whole_records(reader, group, |_| Ok(()))?;
+            return Err(e);
         }
         let record_size = Self::checked_record_size(group)?;
         let mut samples = Vec::with_capacity(Self::whole_read_records(group)?.min(1 << 24));
@@ -338,7 +351,7 @@ impl MdfIndex {
     fn vlsd_entry(stream: &[u8], offset: u64) -> Result<&[u8], MdfError> {
         let entry = usize::try_from(offset).ok().and_then(|at| stream.get(at..));
         let Some((len, rest)) = entry.and_then(<[u8]>::split_first_chunk) else {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} is truncated: no room for its length prefix \
                  in the {}-byte signal-data stream",
                 stream.len()
@@ -346,7 +359,7 @@ impl MdfIndex {
         };
         let len = u32::from_le_bytes(*len);
         rest.get(..len as usize).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which runs past the end \
                  of the {}-byte signal-data stream",
                 stream.len()
@@ -362,12 +375,12 @@ impl MdfIndex {
         // built before VLSD chains were captured.
         if channel.vlsd_data_blocks.is_empty() {
             if channel.vlsd_data_address.is_none() {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::InvalidFile(format!(
                     "VLSD channel '{}' has no signal data (its ##SD data link is 0)",
                     channel.name.as_deref().unwrap_or("<unnamed>")
                 )));
             }
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidIndex(format!(
                 "VLSD channel '{}' has no signal-data fragments recorded in the index; \
                  rebuild the index with this version to read it",
                 channel.name.as_deref().unwrap_or("<unnamed>")
@@ -409,7 +422,7 @@ impl MdfIndex {
         for db in &channel.vlsd_data_blocks {
             frag_starts.push(stream_len);
             stream_len = stream_len.checked_add(Self::data_section_size(db)?).ok_or_else(|| {
-                MdfError::BlockSerializationError("VLSD ##SD chain total size overflows the address space".to_string())
+                MdfError::InvalidFile("VLSD ##SD chain total size overflows the address space".to_string())
             })?;
         }
         let present = || offsets.iter().flatten().copied();
@@ -417,7 +430,7 @@ impl MdfIndex {
             return Ok(offsets.iter().map(|_| T::from_value(None)).collect());
         };
         let prefix_end = hi.checked_add(4).filter(|&e| e <= stream_len).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::InvalidFile(format!(
                 "VLSD inline offset {hi} leaves no room for a length prefix in the {stream_len}-byte signal-data stream"
             ))
         })?;
@@ -431,7 +444,7 @@ impl MdfIndex {
             .max()
             .unwrap_or(prefix_end);
         if end > stream_len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry ending at virtual offset {end} is past the end of the {stream_len}-byte signal-data stream"
             )));
         }

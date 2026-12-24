@@ -72,7 +72,7 @@ impl BlockParse<'_> for ListDataBlock {
         let with_inval = flags & LD_FLAG_INVALIDATION_PRESENT != 0;
         let needed_links = 1 + count * if with_inval { 2 } else { 1 };
         if header.links_nr < needed_links {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##LD lists {count} data blocks but has only {} links",
                 header.links_nr
             )));
@@ -180,7 +180,7 @@ impl ListDataBlock {
             )));
         }
         if self.flags & (LD_FLAG_TIME_VALUES | LD_FLAG_ANGLE_VALUES | LD_FLAG_DISTANCE_VALUES) != 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "writing ##LD time/angle/distance values is not supported".to_string(),
             ));
         }

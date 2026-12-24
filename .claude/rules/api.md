@@ -17,4 +17,8 @@ paths:
 - `src/lib.rs` declares the `api` and `parsing` modules inline: add new submodules there. The crate-root `pub use` list is part of the contract (`module_exports.rust` in `docs/api-contract.json`).
 - Errors (`src/error.rs`):
   - `ChannelNotFound { name, group }` - Raised by every data operation for an unknown channel (the contract's one error rule); build with `MdfError::channel_not_found(name, group)`
-  - `InvalidArgument` - Unusable `ReadOptions` (mixed windows, record window past the end) or an unknown data-type name
+  - `InvalidArgument` - Unusable `ReadOptions` (mixed windows, record window past the end) or an unknown data-type name; also calling a writer method at the wrong time
+  - `InvalidFile` - The file is damaged or breaks the specification; `Unsupported` - valid, but not handled here; `InvalidIndex` - damaged, old or for another file; `Http { message, status, source }`; `Json` (keeps the serde error). `BlockSerializationError` is only for a block that cannot be *written*. Never use it for a failed read
+  - The bindings turn every variant but `ChannelNotFound` into the base exception with the same text; `js/src/errors.ts` recognises *channel not found* by its message
+- What is public: the crate root, `api`, `index`, `types`, `signal`, `column`, `block_layout`, `cut`, `merge`, `writer`, `error`. `blocks` and `parsing` are `#[doc(hidden)]`: reachable for the tests, but internal and free to change. Result types and `MdfError` are `#[non_exhaustive]`, so adding a field or variant is not breaking; types users build (`ColumnOptions`, `TimeRange`) or match in full (`DecodedValue`, `ColumnData`) are not. `missing_docs` is on for everything public
+- CI runs `cargo semver-checks` against the base branch and fails a PR that breaks the Rust API without `!` in its title

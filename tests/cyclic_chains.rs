@@ -10,7 +10,7 @@ mod common;
 
 use common::{put_u64, tmp, u64_at};
 use mf4_rs::Mdf;
-use mf4_rs::error::MdfError;
+use mf4_rs::MdfError;
 use mf4_rs::index::{ByteRangeReader, MdfIndex, SliceRangeReader};
 use mf4_rs::writer::{ColumnData, MdfWriter};
 

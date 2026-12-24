@@ -17,6 +17,7 @@ use crate::types::AttachmentInfo;
 /// One file attachment of an index: its metadata and where its embedded
 /// data starts in the file (`info.embedded_size` bytes).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct IndexedAttachment {
     /// The attachment's contract metadata.
     pub info: AttachmentInfo,
@@ -71,7 +72,7 @@ where
         }
         let beyond = |len: u64| {
             addr.checked_add(len).is_none_or(|end| end > file_size).then(|| {
-                MdfError::BlockSerializationError(format!(
+                MdfError::InvalidFile(format!(
                     "##AT block at {addr:#x} reaches past the end of the file ({file_size} bytes)"
                 ))
             })
@@ -92,7 +93,7 @@ where
             });
         }
         if header.links_nr > MAX_AT_LINKS {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##AT block at {addr:#x} declares {} links",
                 header.links_nr
             )));
@@ -157,22 +158,21 @@ pub(crate) fn decode(info: &AttachmentInfo, stored: Vec<u8>) -> Result<Vec<u8>, 
     }
     let data = if info.compressed {
         if info.original_size > info.embedded_size.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(64) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "attachment original size {} is impossible for {} compressed bytes",
                 info.original_size, info.embedded_size
             )));
         }
         let limit = usize::try_from(info.original_size).map_err(|_| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::Unsupported(format!(
                 "attachment original size {} does not fit in memory",
                 info.original_size
             ))
         })?;
-        let data = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&stored, limit).map_err(|e| {
-            MdfError::BlockSerializationError(format!("cannot decompress attachment data: {:?}", e.status))
-        })?;
+        let data = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&stored, limit)
+            .map_err(|e| MdfError::InvalidFile(format!("cannot decompress attachment data: {:?}", e.status)))?;
         if data.len() as u64 != info.original_size {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "decompressed attachment is {} bytes, expected {}",
                 data.len(),
                 info.original_size
@@ -185,7 +185,7 @@ pub(crate) fn decode(info: &AttachmentInfo, stored: Vec<u8>) -> Result<Vec<u8>, 
     if let Some(expected) = &info.md5 {
         let actual = hex(&Md5::digest(&data));
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "attachment MD5 checksum mismatch (stored {expected}, computed {actual})"
             )));
         }

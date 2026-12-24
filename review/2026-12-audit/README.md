@@ -44,6 +44,29 @@ Effort: S is small, M is medium, L is large.
 | `scripts/` | Python scans for panicking calls, unused `pub` items and the module graph. Run from the repo root |
 | `speed-prototype.patch` | Proof of concept behind the SPEED numbers. Applies to `3546d3f` with `git apply` |
 
+## Outcome
+
+All findings are resolved. The text below describes the code as it was audited. Measured on the same machine, the audited code and the fixed one in turn (minimum, ms):
+
+| Case | Before | After |
+|---|---|---|
+| `Mdf::values`, 1M f64 / integer with linear conversion | 5.9 / 10.0 | 1.2 / 1.1 |
+| `Mdf::read`, 1M f64 | 25.6 | 6.4 |
+| `Mdf::read_many`, 4 channels of 1M | 133 | 8.2 |
+| `Mdf::values`, 1M samples in transposed `##DZ` blocks | 235 | 55 |
+| `MdfIndex::values`, each of 2,000 small channels | 54 | 5.8 |
+| Cut 10% of 40 MB | 24.9 | 9.1 |
+| Merge two 40 MB files | 871 | 64 |
+| Write 8,000 channels / 2,000 groups | 259 / 648 | 20 / 19 |
+
+What stays as it was, on purpose:
+
+- A small file whose conversion or shared signal data really decodes to a huge result still needs that much memory.
+- Truncating a mapped file from outside can still end the process. It is documented wherever a file is mapped.
+- The metadata walkers (DUP-5) stay separate: they read in different ways, and `file_layout` is lenient by design.
+- Cut and merge drop structure members, the header comment and the links of synchronisation channels (`cn_type` 4 and 5), as before.
+- Cut and merge refuse more than 16,777,216 records that no stored data confirms, and shared metadata of more than 1 GiB (or the file's size, if larger).
+
 ## All findings
 
 | ID | Severity | Effort | Evidence | Finding | Status |
@@ -58,7 +81,7 @@ Effort: S is small, M is medium, L is large.
 | PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | done |
 | PRAC-3 | medium | S | confirmed | No lint or format checks in CI | done |
 | PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | done |
-| PRAC-5 | low | M | measured | Thin docs and package metadata | open |
+| PRAC-5 | low | M | measured | Thin docs and package metadata | done |
 | DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | done |
 | DUP-2 | high | M | confirmed | Merge loses data that cut keeps | done |
 | DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | done |
@@ -66,13 +89,13 @@ Effort: S is small, M is medium, L is large.
 | DUP-5 | medium | L | read | Two decode engines, four file walkers | done (decoder and small copies; the walkers differ on purpose) |
 | DUP-6 | medium | M | read | Batch write functions are copy-pasted | done |
 | DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | done |
-| DUP-8 | low | S | reproduced | Leftover file, field and public items | done except removals (next major) |
+| DUP-8 | low | S | reproduced | Leftover file, field and public items | done |
 | DUP-9 | low | S | read | Out-of-date documents | done |
 | ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | done |
 | ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | done |
-| ARCH-3 | medium | M | read | Too many internals are public | open |
+| ARCH-3 | medium | M | read | Too many internals are public | done |
 | ARCH-4 | medium | M | measured | Long functions with literal link offsets | done |
-| ARCH-5 | medium | M | measured | One error variant covers too many failures | open |
+| ARCH-5 | medium | M | measured | One error variant covers too many failures | done |
 | ARCH-6 | low | S | read | Some logic sits in the bindings | done |
 | SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | done |
 | SPEED-2 | high | M | confirmed | Writing is quadratic in channels and groups | done |

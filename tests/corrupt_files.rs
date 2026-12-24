@@ -4,11 +4,11 @@
 
 use std::panic::catch_unwind;
 
+use mf4_rs::DataType;
+use mf4_rs::MdfError;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
 use mf4_rs::column::to_column_oriented_bytes;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
 use mf4_rs::merge::merge_files;
 use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions, Signal};

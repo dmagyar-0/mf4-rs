@@ -105,7 +105,7 @@ impl DzInfo {
         };
         let end = (base as u64 + 24).checked_add(info.data_length);
         if end.is_none_or(|e| e > header.block_len) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##DZ block declares {} compressed bytes but is only {} bytes long",
                 info.data_length, header.block_len
             )));
@@ -114,7 +114,7 @@ impl DzInfo {
         // original length is corrupt; refusing it here keeps every sum of
         // original lengths far from overflow.
         if info.org_data_length > info.data_length.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(1024) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##DZ block declares {} original bytes for {} compressed bytes, more than deflate can produce",
                 info.org_data_length, info.data_length
             )));
@@ -199,13 +199,13 @@ pub(crate) const MAX_DEFLATE_RATIO: u64 = 1040;
 /// (see [`DzBlock::decompress`]).
 pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
     let org_len = usize::try_from(info.org_data_length).map_err(|_| {
-        MdfError::BlockSerializationError(format!(
+        MdfError::Unsupported(format!(
             "##DZ block declares {} original bytes, more than this platform can address",
             info.org_data_length
         ))
     })?;
     if !matches!(info.zip_type, ZIP_TYPE_DEFLATE | ZIP_TYPE_TRANSPOSE_DEFLATE) {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::Unsupported(format!(
             "##DZ block uses unsupported zip type {} (only 0 = deflate and 1 = transposition + deflate are defined)",
             info.zip_type
         )));
@@ -214,9 +214,9 @@ pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
     // size it declares (the output grows as it inflates, so a bogus
     // declared size does not allocate up front).
     let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len)
-        .map_err(|e| MdfError::BlockSerializationError(format!("##DZ block does not inflate: {:?}", e.status)))?;
+        .map_err(|e| MdfError::InvalidFile(format!("##DZ block does not inflate: {:?}", e.status)))?;
     if out.len() != org_len {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::InvalidFile(format!(
             "##DZ block inflates to {} bytes but declares {}",
             out.len(),
             org_len
@@ -353,7 +353,7 @@ fn untranspose(data: &[u8], cols: usize) -> Vec<u8> {
     let mut out = vec![0u8; data.len()];
     // A few hundred records at a time, so that their bytes stay in the cache
     // while every column adds one byte to each.
-    for (tile, records) in out[..body].chunks_mut(TILE_ROWS * cols).enumerate() {
+    for (tile, records) in out[..body].chunks_mut(TILE_ROWS.min(rows) * cols).enumerate() {
         for (c, column) in data[..body].chunks_exact(rows).enumerate() {
             let column = &column[tile * TILE_ROWS..];
             for (record, &byte) in records.chunks_exact_mut(cols).zip(column) {
@@ -426,7 +426,7 @@ impl BlockParse<'_> for HeaderListBlock {
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = Self::parse_header(bytes)?;
         if header.links_nr == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "##HL block must have at least one link (hl_dl_first)".to_string(),
             ));
         }

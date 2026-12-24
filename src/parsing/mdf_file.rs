@@ -21,12 +21,17 @@ pub struct MdfFile {
     /// Backing byte store. On native targets this is a memory-mapped file;
     /// on wasm32 (and when using `parse_from_bytes`) it is an owned `Vec<u8>`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub mmap: memmap2::Mmap,
+    pub(crate) mmap: memmap2::Mmap,
     #[cfg(target_arch = "wasm32")]
-    pub mmap: Vec<u8>,
+    pub(crate) mmap: Vec<u8>,
 }
 
 impl MdfFile {
+    /// The bytes of the whole file.
+    pub fn bytes(&self) -> &[u8] {
+        &self.mmap
+    }
+
     /// Error if any channel group keeps its master in another channel group
     /// (MDF 4.2 remote master, as in column-oriented files): `operation`
     /// (cut / merge) works per group and would lose or misplace the time axis.
@@ -36,7 +41,7 @@ impl MdfFile {
                 || cg.block.flags & crate::blocks::channel_group_block::CG_FLAG_REMOTE_MASTER != 0
         });
         if remote {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::Unsupported(format!(
                 "{operation} does not support files whose channel groups use a remote master \
                  (MDF 4.2 column-oriented files); convert the source file instead"
             )));

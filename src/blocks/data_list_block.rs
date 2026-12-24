@@ -28,7 +28,7 @@ impl BlockParse<'_> for DataListBlock {
         // A DLBLOCK always carries at least the 'next' link. links_nr == 0
         // would underflow the data-link count below.
         if header.links_nr == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "DataListBlock must have links_nr >= 1 (the 'next' link)".to_string(),
             ));
         }

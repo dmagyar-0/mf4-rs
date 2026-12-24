@@ -1490,17 +1490,17 @@ impl ByteRangeReader for JsCallbackReader<'_> {
                 &JsValue::from_f64(offset as f64),
                 &JsValue::from_f64(length as f64),
             )
-            .map_err(|e| MdfError::BlockSerializationError(format!("read callback threw: {:?}", e)))?;
+            .map_err(|e| MdfError::IOError(std::io::Error::other(format!("read callback threw: {:?}", e))))?;
         let array: Uint8Array = result
             .dyn_into()
-            .map_err(|_| MdfError::BlockSerializationError("read callback must return a Uint8Array".into()))?;
+            .map_err(|_| MdfError::IOError(std::io::Error::other("read callback must return a Uint8Array")))?;
         if array.length() as u64 != length {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::IOError(std::io::Error::other(format!(
                 "read callback returned {} bytes for a {}-byte request at offset {}",
                 array.length(),
                 length,
                 offset
-            )));
+            ))));
         }
         Ok(array.to_vec())
     }
@@ -1515,9 +1515,7 @@ struct JsCallbackSink<'a> {
 impl crate::column::ColumnSink for JsCallbackSink<'_> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), MdfError> {
         if offset + bytes.len() as u64 > MAX_SAFE_INTEGER {
-            return Err(MdfError::BlockSerializationError(
-                "output exceeds Number.MAX_SAFE_INTEGER".into(),
-            ));
+            return Err(MdfError::Unsupported("output exceeds Number.MAX_SAFE_INTEGER".into()));
         }
         self.write
             .call2(
@@ -1525,7 +1523,7 @@ impl crate::column::ColumnSink for JsCallbackSink<'_> {
                 &JsValue::from_f64(offset as f64),
                 &Uint8Array::from(bytes).into(),
             )
-            .map_err(|e| MdfError::BlockSerializationError(format!("write callback threw: {:?}", e)))?;
+            .map_err(|e| MdfError::IOError(std::io::Error::other(format!("write callback threw: {:?}", e))))?;
         Ok(())
     }
 }

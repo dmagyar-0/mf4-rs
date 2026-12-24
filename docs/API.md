@@ -22,7 +22,10 @@ fails when a binding and the contract disagree (see [Keeping it in sync](#keepin
    `float64` numbers** (invalid or non-numeric samples are `NaN`).
 5. **One error rule.** Metadata lookups (`group`, `channel`) return *nothing*
    for an unknown name. Data operations (`read`, `values`, `time_range`,
-   `conversion`, `byte_ranges`) fail with a *channel not found* error.
+   `conversion`, `byte_ranges`) fail with a *channel not found* error. In Rust
+   the other failures have kinds too: `MdfError::InvalidFile`, `InvalidIndex`,
+   `Unsupported`, `InvalidArgument`, `Http` (with the status), `Json` and
+   `IOError`; Python and TypeScript report them as one error with the same text.
 
 The only differences between languages are the ones the language forces:
 

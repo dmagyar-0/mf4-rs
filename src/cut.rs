@@ -28,7 +28,7 @@ pub fn cut_mdf_by_utc(input_path: &str, output_path: &str, start_ns: i64, end_ns
     let mdf_for_anchor = MdfFile::parse_from_file(input_path)?;
     let file_start_ns: u64 = mdf_for_anchor.header.abs_time;
     if file_start_ns == 0 {
-        return Err(MdfError::BlockSerializationError(
+        return Err(MdfError::InvalidArgument(
             "source file has no absolute start time (HD.abs_time = 0); \
              cannot cut by UTC timestamps"
                 .into(),

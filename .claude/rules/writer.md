@@ -17,7 +17,6 @@ paths:
 - `ChannelEncoder` enum provides fast per-channel encoding without dynamic dispatch per value
 - Block ids come from `next_id(prefix)`, a counter per prefix; never count `block_positions`
 - All record writes go through `write_one` / `write_batch` / `write_columns` / `write_raw_records` and start new blocks with `OpenDataBlock::room` + `split_dt_block`
-- `set_record_template()` has no effect (deprecated)
 - `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
 - `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs
 - Several groups may have an open data block. Records always go to the end of the file, so a group whose current `##DT` is no longer last (`room_at`) continues in a new one, listed by offset when the blocks differ in length. Alternating per record costs a block per record; write in batches

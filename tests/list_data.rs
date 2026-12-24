@@ -9,11 +9,11 @@
 mod common;
 
 use common::{cn_data, raw_block};
-use mf4_rs::blocks::common::DataType;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfWriter;
 use mf4_rs::column::{ColumnOptions, to_column_oriented, to_column_oriented_bytes};
 use mf4_rs::index::{ByteRangeReader, SliceRangeReader};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 use mf4_rs::{FileLayout, Mdf, MdfError, MdfIndex, ReadOptions, Signal};
 
 const N: u64 = 10;

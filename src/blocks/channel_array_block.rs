@@ -170,7 +170,7 @@ impl BlockParse<'_> for ChannelArrayBlock {
         let block_len = usize::try_from(header.block_len).unwrap_or(usize::MAX);
         let links_nr = usize::try_from(header.links_nr).unwrap_or(usize::MAX);
         if links_nr == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "##CA block without its ca_composition link".to_string(),
             ));
         }
@@ -182,7 +182,7 @@ impl BlockParse<'_> for ChannelArrayBlock {
             .checked_add(16)
             .ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
         if block_len < fixed_end {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##CA block_len {block_len} is shorter than its {fixed_end}-byte link and fixed data sections"
             )));
         }

@@ -63,15 +63,18 @@ fn write_file(path: &str) -> Result<(), MdfError> {
 /// payload and the MD5 of the big payload are checked separately.
 fn expected() -> Vec<AttachmentInfo> {
     let info =
-        |name: &str, mime: Option<&str>, comment: Option<&str>, compressed, size, md5: Option<&str>| AttachmentInfo {
-            file_name: Some(name.into()),
-            mime_type: mime.map(Into::into),
-            comment: comment.map(Into::into),
-            embedded: true,
-            compressed,
-            original_size: size,
-            embedded_size: 0,
-            md5: md5.map(Into::into),
+        |name: &str, mime: Option<&str>, comment: Option<&str>, compressed: bool, size: u64, md5: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "fileName": name,
+                "mimeType": mime,
+                "comment": comment,
+                "embedded": true,
+                "compressed": compressed,
+                "originalSize": size,
+                "embeddedSize": 0,
+                "md5": md5,
+            }))
+            .unwrap()
         };
     vec![
         // MD5 test vectors (RFC 1321 style digests of "hello" and "").

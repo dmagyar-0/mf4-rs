@@ -26,11 +26,11 @@
 //! must report misses spanning more than one group, proving the walk no
 //! longer stops at the first gap.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const GROUPS: usize = 6;
 const CHANNELS_PER_GROUP: usize = 4; // 1 master + 3 data, all f64

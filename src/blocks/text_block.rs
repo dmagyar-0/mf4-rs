@@ -58,15 +58,6 @@ impl TextBlock {
         }
     }
 
-    /// Creates an empty TextBlock with a minimal valid size.
-    ///
-    /// # Returns
-    /// A new TextBlock with an empty text string
-    #[deprecated(note = "use `TextBlock::new(\"\")`")]
-    pub fn new_empty() -> Self {
-        Self::new("")
-    }
-
     /// Serializes the TextBlock to bytes according to MDF 4.1 specification.
     ///
     /// TextBlock structure consists of:

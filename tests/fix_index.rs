@@ -14,11 +14,11 @@
 mod common;
 
 use common::tmp_path;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, FileRangeReader, MdfIndex, SliceRangeReader};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// Write a small file with a VLSD string channel (channel_type = 1) next to
 /// a float time channel, using the SD-block writer API.

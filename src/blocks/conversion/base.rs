@@ -19,30 +19,46 @@ fn serialize_sorted<V: serde::Serialize, S: serde::Serializer>(
     }
 }
 
+/// How stored values become physical ones (`##CC`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConversionBlock {
+    /// Id, length and number of links.
     pub header: BlockHeader,
 
     // Link section
+    /// Address of the name.
     pub cc_tx_name: Option<u64>,
+    /// Address of the unit of the converted value.
     pub cc_md_unit: Option<u64>,
+    /// Address of the comment.
     pub cc_md_comment: Option<u64>,
+    /// Address of the inverse conversion.
     pub cc_cc_inverse: Option<u64>,
+    /// Addresses of the texts and conversions it refers to.
     pub cc_ref: Vec<u64>,
 
     // Data
+    /// How the value is converted.
     pub cc_type: ConversionType,
+    /// Decimal places to show, if the flag for it is set.
     pub cc_precision: u8,
+    /// Bit 0: precision valid, bit 1: range valid, bit 2: status text.
     pub cc_flags: u16,
+    /// Number of references.
     pub cc_ref_count: u16,
+    /// Number of parameters.
     pub cc_val_count: u16,
+    /// Smallest converted value.
     #[serde(default, with = "f64_lossless::opt")]
     pub cc_phy_range_min: Option<f64>,
+    /// Largest converted value.
     #[serde(default, with = "f64_lossless::opt")]
     pub cc_phy_range_max: Option<f64>,
+    /// The parameters; their meaning depends on `cc_type`.
     #[serde(default, with = "f64_lossless::vec")]
     pub cc_val: Vec<f64>,
 
+    /// Text of an algebraic conversion.
     pub formula: Option<String>,
 
     // Resolved data for self-contained conversions (populated during index creation)
@@ -86,7 +102,7 @@ impl BlockParse<'_> for ConversionBlock {
                 });
             }
             None => {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::InvalidFile(format!(
                     "##CC block declares {} links (at least 4 are required)",
                     header.links_nr
                 )));

@@ -235,7 +235,7 @@ impl MdfIndex {
             // the same interleaved records as if they were all its own.
             let raw_dg = group.raw_data_group();
             if raw_dg.block.record_id_len > 0 && raw_dg.channel_groups.len() > 1 {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::Unsupported(
                     "unsorted data groups (record IDs with multiple channel groups) \
                      are not supported by the index"
                         .to_string(),
@@ -459,7 +459,7 @@ impl MdfIndex {
             let block_header = crate::blocks::common::BlockHeader::from_bytes(&header_bytes)?;
             // An ##LD chain continues with ##LD blocks only (as `Mdf` requires).
             if out.list_data && block_header.id != "##LD" {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::InvalidFile(format!(
                     "##LD chained to a {} block",
                     block_header.id
                 )));
@@ -534,7 +534,7 @@ impl MdfIndex {
                     // Like `Mdf`: an ##LD must be the data group's first data
                     // block or follow another ##LD.
                     if !out.list_data && current_block_address != data_block_addr {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::InvalidFile(
                             "##LD chained after another data block type".to_string(),
                         ));
                     }
@@ -544,13 +544,13 @@ impl MdfIndex {
                         && !out.data_blocks.is_empty()
                         && list.has_invalidation() != !out.invalidation_blocks.is_empty()
                     {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::InvalidFile(
                             "##LD chain mixes lists with and without ##DI blocks".to_string(),
                         ));
                     }
                     out.list_data = true;
                     if list.invalidation_links.contains(&0) || list.data_links.contains(&0) {
-                        return Err(MdfError::BlockSerializationError(
+                        return Err(MdfError::Unsupported(
                             "##LD with a NIL data or ##DI link is not supported".to_string(),
                         ));
                     }
@@ -781,7 +781,7 @@ impl MdfIndex {
                             && let Some(&declared) = offsets.get(i)
                             && declared != running_offset
                         {
-                            return Err(MdfError::BlockSerializationError(format!(
+                            return Err(MdfError::Unsupported(format!(
                                 "non-contiguous VLSD ##SD chain is unsupported: \
                                          fragment at offset {} declares virtual start {} \
                                          but the running data-section sum is {}",
@@ -796,16 +796,14 @@ impl MdfIndex {
                             None => frag_header.block_len.checked_sub(24),
                         }
                         .ok_or_else(|| {
-                            MdfError::BlockSerializationError(format!(
+                            MdfError::InvalidFile(format!(
                                 "VLSD fragment at offset {} has size {} \
                                  (smaller than the 24-byte block header)",
                                 fragment_address, frag_header.block_len
                             ))
                         })?;
                         running_offset = running_offset.checked_add(data_section).ok_or_else(|| {
-                            MdfError::BlockSerializationError(
-                                "VLSD ##SD chain total size overflows the address space".to_string(),
-                            )
+                            MdfError::InvalidFile("VLSD ##SD chain total size overflows the address space".to_string())
                         })?;
 
                         data_blocks.push(block);

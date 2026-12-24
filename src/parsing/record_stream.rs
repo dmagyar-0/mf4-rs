@@ -65,7 +65,7 @@ impl std::ops::Deref for SectionData<'_> {
 
 impl Zipped<'_> {
     fn error(&self, e: &str) -> MdfError {
-        MdfError::BlockSerializationError(format!("compressed data block at {:#x}: {e}", self.addr))
+        MdfError::InvalidFile(format!("compressed data block at {:#x}: {e}", self.addr))
     }
 }
 
@@ -621,7 +621,7 @@ impl<'a> VlsdStream<'a> {
     pub(crate) fn entry_in_file(&self, offset: u64) -> Result<&'a [u8], MdfError> {
         let (index, pos) = self.locate(offset)?;
         let Some(block) = self.fragments[index].as_block() else {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "the signal data is compressed (##DZ); read it through Channel / Mdf".to_string(),
             ));
         };
@@ -631,7 +631,7 @@ impl<'a> VlsdStream<'a> {
     /// Fragment index and position in it of virtual `offset`.
     fn locate(&self, offset: u64) -> Result<(usize, usize), MdfError> {
         if offset >= self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD inline offset {offset} is past the end of the {}-byte signal-data stream",
                 self.len
             )));
@@ -651,7 +651,7 @@ impl<'a> VlsdStream<'a> {
         let prefix = self.read(offset, 4)?;
         let len = u32::from_le_bytes(prefix[..].try_into().unwrap()) as u64;
         if offset + 4 + len > self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which runs past the \
                  end of the {}-byte signal-data stream",
                 self.len
@@ -664,7 +664,7 @@ impl<'a> VlsdStream<'a> {
     fn read(&self, from: u64, len: u64) -> Result<Vec<u8>, MdfError> {
         let to = from + len;
         if to > self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {from} is truncated: the {}-byte signal-data stream \
                  ends inside it",
                 self.len
@@ -684,14 +684,14 @@ impl<'a> VlsdStream<'a> {
 
     fn payload(fragment: &[u8], offset: u64, index: usize, pos: usize) -> Result<&[u8], MdfError> {
         let Some(prefix) = fragment.get(pos..pos + 4) else {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} is truncated: no room for its length \
                  prefix in fragment {index}"
             )));
         };
         let len = u32::from_le_bytes(prefix.try_into().unwrap()) as usize;
         fragment.get(pos + 4..).and_then(|rest| rest.get(..len)).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::Unsupported(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which exceeds \
                  fragment {index} (size {}); RawChannel::records cannot return an entry split \
                  between fragments as one slice — read it through Channel / Mdf",

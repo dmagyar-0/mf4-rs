@@ -26,8 +26,7 @@ impl MdfIndex {
 
     /// Serialize the index to a JSON string (available on all targets).
     pub fn to_json(&self) -> Result<String, MdfError> {
-        serde_json::to_string_pretty(self)
-            .map_err(|e| MdfError::BlockSerializationError(format!("JSON serialization failed: {}", e)))
+        serde_json::to_string_pretty(self).map_err(MdfError::Json)
     }
 
     /// Deserialize an index from a JSON string (available on all targets).
@@ -35,8 +34,7 @@ impl MdfIndex {
     /// The deserialized index is [validated](Self::validate) so hostile or
     /// stale index data errors here instead of panicking later during reads.
     pub fn from_json(json: &str) -> Result<Self, MdfError> {
-        let index: Self = serde_json::from_str(json)
-            .map_err(|e| MdfError::BlockSerializationError(format!("JSON deserialization failed: {}", e)))?;
+        let index: Self = serde_json::from_str(json).map_err(MdfError::Json)?;
         index.validate()?;
         Ok(index)
     }
@@ -51,15 +49,15 @@ impl MdfIndex {
             let group_name = group.name.as_deref().unwrap_or("<unnamed>");
             for db in group.data_blocks.iter().chain(&group.invalidation_blocks) {
                 if db.size < 24 {
-                    return Err(MdfError::BlockSerializationError(format!(
-                        "invalid index: group '{}' data block at offset {} has size {} \
+                    return Err(MdfError::InvalidIndex(format!(
+                        "group '{}' data block at offset {} has size {} \
                          (smaller than the 24-byte block header)",
                         group_name, db.file_offset, db.size
                     )));
                 }
                 if db.file_offset.checked_add(db.size).is_none() {
-                    return Err(MdfError::BlockSerializationError(format!(
-                        "invalid index: group '{}' data block at offset {} with size {} \
+                    return Err(MdfError::InvalidIndex(format!(
+                        "group '{}' data block at offset {} with size {} \
                          overflows the file address space",
                         group_name, db.file_offset, db.size
                     )));
@@ -82,8 +80,8 @@ impl MdfIndex {
                 .chain(group.channels.iter().map(|c| ("a channel", c.source)))
             {
                 if source.is_some_and(|i| i >= sources) {
-                    return Err(MdfError::BlockSerializationError(format!(
-                        "invalid index: {owner} of group '{group_name}' refers to source {} \
+                    return Err(MdfError::InvalidIndex(format!(
+                        "{owner} of group '{group_name}' refers to source {} \
                          but the index has {sources}",
                         source.unwrap_or_default()
                     )));
@@ -92,15 +90,15 @@ impl MdfIndex {
             for channel in &group.channels {
                 for db in &channel.vlsd_data_blocks {
                     if db.size < 24 {
-                        return Err(MdfError::BlockSerializationError(format!(
-                            "invalid index: group '{}' VLSD data block at offset {} has size {} \
+                        return Err(MdfError::InvalidIndex(format!(
+                            "group '{}' VLSD data block at offset {} has size {} \
                              (smaller than the 24-byte block header)",
                             group_name, db.file_offset, db.size
                         )));
                     }
                     if db.file_offset.checked_add(db.size).is_none() {
-                        return Err(MdfError::BlockSerializationError(format!(
-                            "invalid index: group '{}' VLSD data block at offset {} with size {} \
+                        return Err(MdfError::InvalidIndex(format!(
+                            "group '{}' VLSD data block at offset {} with size {} \
                              overflows the file address space",
                             group_name, db.file_offset, db.size
                         )));

@@ -48,7 +48,7 @@ impl BlockParse<'_> for ChannelGroupBlock {
             .filter(|&d| header.links_nr >= 6 && d.checked_add(32).is_some_and(|end| end <= header.block_len))
             .and_then(|d| usize::try_from(d).ok())
             .ok_or_else(|| {
-                MdfError::BlockSerializationError(format!(
+                MdfError::InvalidFile(format!(
                     "##CG block has {} links but is {} bytes long",
                     header.links_nr, header.block_len
                 ))

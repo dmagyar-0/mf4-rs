@@ -13,11 +13,11 @@
 //! `RecordingRangeReader`, asserting both the request-count bound and that the
 //! incrementally built index is identical to a direct `from_bytes` build.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// A reader that serves reads from accumulated fragments and *gathers* the
 /// ranges it still needs instead of fetching on demand — the native mirror of

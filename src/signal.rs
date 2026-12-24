@@ -15,6 +15,7 @@ use crate::value::DecodedValue;
 /// master (a master signal indexes itself). `values` always has one entry per
 /// record (`None` marks an invalid sample), with conversions applied.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Signal {
     /// Channel name.
     pub name: String,

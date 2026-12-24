@@ -1,12 +1,12 @@
 //! Record- and time-window reads through the index, master self-timestamps,
 //! virtual masters and channel comments.
 
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, FileRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// Counts the bytes requested through it.
 struct Counting<R> {

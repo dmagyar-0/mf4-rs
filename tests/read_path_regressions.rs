@@ -16,11 +16,11 @@
 mod common;
 
 use common::{pad8, put_u64, tmp, u64_at};
+use mf4_rs::MdfError;
+use mf4_rs::MdfIndex;
 use mf4_rs::blocks::channel_block::ChannelBlock;
 use mf4_rs::blocks::common::{BlockParse, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
-use mf4_rs::error::MdfError;
-use mf4_rs::index::MdfIndex;
 use mf4_rs::parsing::decoder::{decode_channel_value, decode_f64_from_record};
 use mf4_rs::writer::{ColumnData, MdfWriter};
 use mf4_rs::{ColumnOptions, DecodedValue, Mdf, ReadOptions, Signal};
@@ -229,7 +229,7 @@ fn raw_record_iterator_refuses_split_records_instead_of_dropping_them() -> Resul
     let file = mf4_rs::parsing::mdf_file::MdfFile::parse_from_file(&path)?;
     let dg = &file.data_groups[0];
     let cg = &dg.channel_groups[0];
-    let records: Vec<Result<&[u8], MdfError>> = cg.raw_channels[1].records(dg, cg, &file.mmap)?.collect();
+    let records: Vec<Result<&[u8], MdfError>> = cg.raw_channels[1].records(dg, cg, file.bytes())?.collect();
     let whole: Vec<&[u8]> = records.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
     // Either every record comes back intact, or the split is reported — never
     // a short list of records that silently skips the split one.
@@ -323,7 +323,7 @@ fn raw_records_and_cut_reassemble_split_vlsd_records() -> Result<(), MdfError> {
     let dg = &file.data_groups[0];
     let cg = &dg.channel_groups[0];
     let payloads = cg.raw_channels[1]
-        .records(dg, cg, &file.mmap)?
+        .records(dg, cg, file.bytes())?
         .collect::<Result<Vec<_>, _>>()?;
     // The invalid record 1 still points at a real entry, which is returned.
     assert_eq!(payloads, vec![&b"z"[..], &b"y"[..], &b"x"[..], &b"y"[..]]);

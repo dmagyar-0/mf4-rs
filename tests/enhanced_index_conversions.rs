@@ -1,10 +1,10 @@
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfIndex;
+use mf4_rs::MdfWriter;
 use mf4_rs::blocks::common::{BlockHeader, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
-use mf4_rs::error::MdfError;
-use mf4_rs::index::{IndexedChannel, IndexedChannelGroup, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 use std::fs;
 
 #[test]
@@ -266,46 +266,15 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
     resolved_texts.insert(0, "Resolved Text".to_string());
     conversion.resolved_texts = Some(resolved_texts);
 
-    let indexed_channel = IndexedChannel {
-        name: Some("Test Channel".to_string()),
-        unit: Some("V".to_string()),
-        comment: None,
-        source: None,
-        data_type: DataType::FloatLE,
-        byte_offset: 0,
-        bit_offset: 0,
-        bit_count: 32,
-        channel_type: 0,
-        flags: 0,
-        pos_invalidation_bit: 0,
-        conversion: Some(conversion),
-        conversion_addr: 0,
-        vlsd_data_address: None,
-        vlsd_data_blocks: Vec::new(),
-    };
-
-    let indexed_group = IndexedChannelGroup {
-        name: Some("Test Group".to_string()),
-        comment: None,
-        source: None,
-        record_id_len: 0,
-        record_size: 4,
-        invalidation_bytes: 0,
-        record_count: 1,
-        channels: vec![indexed_channel],
-        data_blocks: vec![],
-        master_group: None,
-        list_data: false,
-        invalidation_blocks: Vec::new(),
-    };
-
-    // Any index will do; its group is replaced.
+    // Any index with one channel will do; its conversion is replaced.
     let path = temp_index_path.with_extension("mf4");
     let mut writer = MdfWriter::new(path.to_str().unwrap())?;
     writer.init_mdf_file()?;
+    let group = writer.add_channel_group(Some("Test Group"))?;
+    writer.add_float32_channel(&group, "Test Channel")?;
     writer.finalize()?;
     let mut index = MdfIndex::from_file(path.to_str().unwrap())?;
-    index.channel_groups = vec![indexed_group];
+    index.channel_groups[0].channels[0].conversion = Some(conversion);
 
     // Test serialization
     index.save(temp_index_path.to_str().unwrap())?;

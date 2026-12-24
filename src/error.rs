@@ -1,6 +1,8 @@
 use thiserror::Error;
 
+/// What went wrong. More variants may be added.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MdfError {
     /// No channel with that name (optionally: in that group) exists.
     ///
@@ -9,50 +11,106 @@ pub enum MdfError {
     /// return `None` instead.
     #[error("{}", channel_not_found_message(.name, .group))]
     ChannelNotFound {
+        /// The channel name looked up.
         name: String,
         /// The group the lookup was restricted to: its name, or
         /// `#<position>` for a [`GroupRef::Index`](crate::GroupRef::Index).
         group: Option<String>,
     },
 
-    /// A `ReadOptions` value (or another argument) is not usable.
+    /// A `ReadOptions` value (or another argument) is not usable, or a method
+    /// was called at the wrong time (a record written before its data block
+    /// is started).
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// The file, or a part of it that was read, ends too early.
     #[error("Buffer too small at {file}:{line}: need at least {expected} bytes, got {actual}")]
     TooShortBuffer {
+        /// Bytes there are.
         actual: usize,
+        /// Bytes needed.
         expected: usize,
+        /// Source file of this crate that noticed it.
         file: &'static str,
+        /// Line in that source file.
         line: u32,
     },
 
+    /// The file does not start with `MDF     `.
     #[error(r#"Invalid file identifier: Expected "MDF     ", found {0}"#)]
     FileIdentifierError(String),
 
+    /// The file is an MDF version older than 4.1.
     #[error(r#"File version too low: Expected "> 4.1", found {0}"#)]
     FileVersioningError(String),
 
+    /// A link leads to a block of another type.
     #[error("Invalid block identifier: Expected {expected:?}, got {actual:?}")]
-    BlockIDError { actual: String, expected: String },
+    BlockIDError {
+        /// The id found.
+        actual: String,
+        /// The id or ids allowed.
+        expected: String,
+    },
 
+    /// The file is damaged or breaks the MDF specification.
+    #[error("Invalid file: {0}")]
+    InvalidFile(String),
+
+    /// A valid file, or request, that this crate cannot handle.
+    #[error("Not supported: {0}")]
+    Unsupported(String),
+
+    /// An index that is damaged, was made by an older version, or does not
+    /// fit the file it is used with.
+    #[error("Invalid index: {0}")]
+    InvalidIndex(String),
+
+    /// A request to a file's URL failed.
+    #[error("{message}")]
+    Http {
+        /// What failed.
+        message: String,
+        /// Status of the response, if the server's answer was the problem.
+        status: Option<u16>,
+        /// The underlying transport or TLS error, if there was one.
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
+
+    /// JSON that could not be read or written.
+    #[error("JSON error: {0}")]
+    Json(#[source] serde_json::Error),
+
+    /// Reading or writing a file failed.
     #[error("I/O error: {0}")]
     IOError(#[from] std::io::Error),
 
+    /// The version in the file's first block is not a number.
     #[error("Invalid version string: {0}")]
     InvalidVersionString(String),
 
+    /// Links that form a cycle, or a block that cannot hold its links.
     #[error("Block linking error: {0}")]
     BlockLinkError(String),
 
+    /// A block with contradictory fields cannot be written.
     #[error("Block serialization error: {0}")]
     BlockSerializationError(String),
 
+    /// Conversions refer to each other over too many levels.
     #[error("Conversion chain too deep: maximum depth of {max_depth} exceeded")]
-    ConversionChainTooDeep { max_depth: usize },
+    ConversionChainTooDeep {
+        /// Levels allowed.
+        max_depth: usize,
+    },
 
+    /// A conversion refers to itself.
     #[error("Conversion chain cycle detected at block address {address:#x}")]
-    ConversionChainCycle { address: u64 },
+    ConversionChainCycle {
+        /// File offset of the conversion.
+        address: u64,
+    },
 }
 
 fn channel_not_found_message(name: &str, group: &Option<String>) -> String {
@@ -71,6 +129,26 @@ impl MdfError {
             expected: usize::try_from(expected).unwrap_or(usize::MAX),
             file: file!(),
             line: line!(),
+        }
+    }
+
+    /// An [`MdfError::Http`] without a status or source.
+    #[cfg(feature = "http")]
+    pub(crate) fn http(message: impl Into<String>) -> Self {
+        MdfError::Http {
+            message: message.into(),
+            status: None,
+            source: None,
+        }
+    }
+
+    /// The error for a response with a failure `status`.
+    #[cfg(feature = "http")]
+    pub(crate) fn http_status(status: u16) -> Self {
+        MdfError::Http {
+            message: format!("HTTP request failed with status {status}"),
+            status: Some(status),
+            source: None,
         }
     }
 

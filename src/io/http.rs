@@ -35,6 +35,7 @@ impl std::fmt::Debug for HttpRangeReader {
 
 #[cfg(feature = "http")]
 impl HttpRangeReader {
+    /// Read the file at `url` (`http://` or `https://`). Sends nothing yet.
     pub fn new(url: impl Into<String>) -> Result<Self, MdfError> {
         Ok(Self {
             agent: shared_http_agent()?,
@@ -71,11 +72,8 @@ impl HttpRangeReader {
                 handles
                     .into_iter()
                     .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(MdfError::BlockSerializationError(
-                                "HTTP fetch thread panicked".to_string(),
-                            ))
-                        })
+                        h.join()
+                            .unwrap_or_else(|_| Err(MdfError::http("HTTP fetch thread panicked")))
                     })
                     .collect()
             });
@@ -141,13 +139,9 @@ impl HttpRangeReader {
         if let Some(len) = total {
             Ok(len)
         } else if status == 200 {
-            content_length.ok_or_else(|| {
-                MdfError::BlockSerializationError("size probe: server ignored Range and sent no Content-Length".into())
-            })
+            content_length.ok_or_else(|| MdfError::http("size probe: server ignored Range and sent no Content-Length"))
         } else {
-            Err(MdfError::BlockSerializationError(
-                "size probe: 206 response missing Content-Range total".into(),
-            ))
+            Err(MdfError::http("size probe: 206 response missing Content-Range total"))
         }
     }
 
@@ -197,8 +191,11 @@ fn shared_http_agent() -> Result<ureq::Agent, MdfError> {
     // ureq's native-tls feature is not auto-wired (unlike rustls): the
     // connector must be constructed and attached explicitly, otherwise
     // HTTPS requests fail with "no TLS backend is configured".
-    let connector = native_tls::TlsConnector::new()
-        .map_err(|e| MdfError::BlockSerializationError(format!("failed to init TLS backend: {e}")))?;
+    let connector = native_tls::TlsConnector::new().map_err(|e| MdfError::Http {
+        message: format!("failed to init TLS backend: {e}"),
+        status: None,
+        source: Some(Box::new(e)),
+    })?;
     let agent = ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(connector))
         .max_idle_connections_per_host(MAX_PARALLEL_REQUESTS)
@@ -268,19 +265,19 @@ fn classify_call_error(error: ureq::Error) -> HttpFailure {
     match error {
         ureq::Error::Status(status, resp) if is_transient_status(status) => {
             let after = retry_after(&resp);
-            HttpFailure::Transient(
-                MdfError::BlockSerializationError(format!("HTTP request failed with status {status}")),
-                after,
-            )
+            HttpFailure::Transient(MdfError::http_status(status), after)
         }
-        ureq::Error::Status(status, _) => HttpFailure::Fatal(MdfError::BlockSerializationError(format!(
-            "HTTP request failed with status {status}"
-        ))),
+        ureq::Error::Status(status, _) => HttpFailure::Fatal(MdfError::http_status(status)),
         ureq::Error::Transport(transport) => {
-            let error = MdfError::BlockSerializationError(format!("HTTP request failed: {transport}"));
+            let kind = transport.kind();
+            let error = MdfError::Http {
+                message: format!("HTTP request failed: {transport}"),
+                status: None,
+                source: Some(Box::new(transport)),
+            };
             // A dropped or refused connection is worth another try; a bad
             // URL, an unknown host or a proxy misconfiguration is not.
-            match transport.kind() {
+            match kind {
                 ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Io | ureq::ErrorKind::ProxyConnect => {
                     HttpFailure::Transient(error, None)
                 }
@@ -304,10 +301,15 @@ fn with_retries<T>(mut attempt: impl FnMut() -> Result<T, HttpFailure>) -> Resul
             Err(HttpFailure::Transient(e, after)) => {
                 if retries == HTTP_MAX_RETRIES {
                     return Err(match e {
-                        MdfError::BlockSerializationError(msg) => MdfError::BlockSerializationError(format!(
-                            "{msg} (gave up after {} attempts)",
-                            HTTP_MAX_RETRIES + 1
-                        )),
+                        MdfError::Http {
+                            message,
+                            status,
+                            source,
+                        } => MdfError::Http {
+                            message: format!("{message} (gave up after {} attempts)", HTTP_MAX_RETRIES + 1),
+                            status,
+                            source,
+                        },
                         other => other,
                     });
                 }
@@ -372,7 +374,7 @@ fn http_get_range_once(
             if let (Some(expected), Some(actual)) = (expected_size, total) {
                 check_resource_size(url, expected, actual).map_err(Fatal)?;
             }
-            return Err(Fatal(MdfError::BlockSerializationError(format!(
+            return Err(Fatal(MdfError::http(format!(
                 "HTTP range {offset}..{} is past the end of {url}{}",
                 offset + length,
                 total.map(|t| format!(" ({t} bytes)")).unwrap_or_default()
@@ -392,7 +394,7 @@ fn http_get_range_once(
         let want_end = offset + length - 1;
         // (A shorter range at end-of-file is caught by the short-body check below.)
         if start != offset || end > want_end {
-            return Err(Fatal(MdfError::BlockSerializationError(format!(
+            return Err(Fatal(MdfError::http(format!(
                 "HTTP server returned bytes {start}-{end} for requested range {offset}-{want_end}"
             ))));
         }
@@ -408,7 +410,7 @@ fn http_get_range_once(
         206 => {}
         200 => {
             if offset != 0 {
-                return Err(Fatal(MdfError::BlockSerializationError(format!(
+                return Err(Fatal(MdfError::http(format!(
                     "HTTP server ignored Range request (status 200) for offset {}; \
                      refusing to return bytes from the wrong position",
                     offset
@@ -416,7 +418,7 @@ fn http_get_range_once(
             }
         }
         other => {
-            return Err(Fatal(MdfError::BlockSerializationError(format!(
+            return Err(Fatal(MdfError::http(format!(
                 "HTTP range request returned unexpected status {other}"
             ))));
         }

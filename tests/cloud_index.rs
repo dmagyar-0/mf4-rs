@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{CachingRangeReader, HttpRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const GROUPS: usize = 10;
 const CHANNELS_PER_GROUP: usize = 10; // 1 master + 9 data
@@ -501,5 +501,47 @@ fn caching_range_reader_collapses_small_reads() -> Result<(), MdfError> {
     let _ = cached.read_range((1 << 20) - 5, 20)?;
     assert!(cached.underlying_requests() <= 2);
 
+    Ok(())
+}
+
+/// Every gap of a read is found in one pass, however many blocks the signal
+/// data is spread over. One round per block failed above 1,000 blocks.
+#[test]
+fn a_whole_vlsd_read_over_http_does_not_take_a_round_per_block() -> Result<(), MdfError> {
+    const N: usize = 1500;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("texts.mf4");
+    let mut writer = MdfWriter::new(path.to_str().unwrap())?;
+    writer.init_mdf_file()?;
+    let group = writer.add_channel_group(Some("G"))?;
+    writer.add_time_channel(&group, "Time")?;
+    writer.add_string_channel(&group, "Text")?;
+    writer.start_data_block(&group)?;
+    for i in 0..N {
+        let text = DecodedValue::String(format!("text {i:04}"));
+        writer.write_record(&group, &[DecodedValue::Float(i as f64), text])?;
+    }
+    writer.finish_data_block(&group)?;
+    writer.finalize()?;
+
+    let (url, _server) = spawn_range_server(path.clone())?;
+    let mut index = MdfIndex::from_url(&url)?;
+    // The same stream, as one fragment per entry.
+    let blocks = &mut index.channel_groups[0].channels[1].vlsd_data_blocks;
+    let whole = blocks[0].clone();
+    let entry = (whole.size - 24) / N as u64;
+    *blocks = (0..N as u64)
+        .map(|i| {
+            let mut block = whole.clone();
+            block.file_offset += i * entry;
+            block.size = 24 + entry;
+            block
+        })
+        .collect();
+    let read = index.read("Text", None)?;
+    let expected = mf4_rs::Mdf::from_file(path.to_str().unwrap())?.read("Text", None)?;
+    assert_eq!(read.values.len(), N);
+    assert_eq!(read.values, expected.values);
+    assert_eq!(read.timestamps, expected.timestamps);
     Ok(())
 }

@@ -107,7 +107,7 @@ impl ChannelEncoder {
             // non-negative; a negative value cannot be represented.
             (ChannelEncoder::UInt { offset, bytes, bits }, DecodedValue::SignedInteger(v)) => {
                 if *v < 0 {
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::InvalidArgument(format!(
                         "cannot encode negative value {} into an unsigned integer channel",
                         v
                     )));
@@ -127,7 +127,7 @@ impl ChannelEncoder {
             // fit in the signed range.
             (ChannelEncoder::Int { offset, bytes, bits }, DecodedValue::UnsignedInteger(v)) => {
                 if *v > i64::MAX as u64 {
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::InvalidArgument(format!(
                         "cannot encode unsigned value {} into a signed integer channel (out of range)",
                         v
                     )));
@@ -153,9 +153,7 @@ impl ChannelEncoder {
                 buf[*offset..*offset + n].copy_from_slice(&data[..n]);
                 Ok(())
             }
-            // Only `set_record_template` gets here, which writes no payload.
-            (ChannelEncoder::VlsdOffset { .. }, _) => Ok(()),
-            (enc, val) => Err(MdfError::BlockSerializationError(format!(
+            (enc, val) => Err(MdfError::InvalidArgument(format!(
                 "value {:?} does not match channel encoder type ({})",
                 val,
                 enc.kind()
@@ -266,7 +264,7 @@ impl OpenDataBlock {
 
     fn check_count(&self, count: usize) -> Result<(), MdfError> {
         if count != self.encoders.len() {
-            return Err(MdfError::BlockSerializationError("value count mismatch".into()));
+            return Err(MdfError::InvalidArgument("value count mismatch".into()));
         }
         Ok(())
     }
@@ -275,9 +273,7 @@ impl OpenDataBlock {
     /// `usable` accepts.
     fn check_encoders(&self, usable: fn(&ChannelEncoder) -> bool, expected: &str) -> Result<(), MdfError> {
         if !self.encoders.iter().all(usable) {
-            return Err(MdfError::BlockSerializationError(format!(
-                "channel types not {expected}"
-            )));
+            return Err(MdfError::InvalidArgument(format!("channel types not {expected}")));
         }
         Ok(())
     }
@@ -383,7 +379,7 @@ fn encode_record_values(dt: &mut OpenDataBlock, values: &[DecodedValue]) -> Resu
                         &encoded
                     }
                     other => {
-                        return Err(MdfError::BlockSerializationError(format!(
+                        return Err(MdfError::InvalidArgument(format!(
                             "value {:?} cannot be written to a VLSD channel (expected String or ByteArray)",
                             other
                         )));
@@ -413,7 +409,7 @@ impl MdfWriter {
         channels: &[ChannelBlock],
     ) -> Result<(), MdfError> {
         if self.open_dts.contains_key(cg_id) {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidArgument(
                 "data block already open for this channel group".into(),
             ));
         }
@@ -426,7 +422,7 @@ impl MdfWriter {
         for (i, ch) in channels.iter().enumerate() {
             let name = ch.name.clone().unwrap_or_else(|| format!("channel #{}", i));
             if ch.bit_offset != 0 {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::Unsupported(format!(
                     "channel '{}' has bit_offset {} — the writer does not support bit-shifted encoding",
                     name, ch.bit_offset
                 )));
@@ -444,14 +440,14 @@ impl MdfWriter {
                 | DataType::MimeStream => {}
                 DataType::FloatLE => {
                     if ch.bit_count != 32 && ch.bit_count != 64 {
-                        return Err(MdfError::BlockSerializationError(format!(
+                        return Err(MdfError::InvalidArgument(format!(
                             "channel '{}' has FloatLE bit_count {} — only 32 or 64 are supported",
                             name, ch.bit_count
                         )));
                     }
                 }
                 ref other => {
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::Unsupported(format!(
                         "channel '{}' has data type {:?} which the record encoder cannot write \
                          (fixed-length string, big-endian, CANopen and complex types are unsupported); \
                          use a VLSD channel for strings or start_data_block_for_cg_raw for raw copies",
@@ -550,12 +546,12 @@ impl MdfWriter {
         let dg = self
             .cg_to_dg
             .get(cg_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("unknown channel group".into()))?
+            .ok_or_else(|| MdfError::InvalidArgument("unknown channel group".into()))?
             .clone();
         let channels = self
             .cg_channels
             .get(cg_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("no channels for channel group".into()))?
+            .ok_or_else(|| MdfError::InvalidArgument("no channels for channel group".into()))?
             .clone();
         self.start_data_block_with(&dg, cg_id, record_id_len, &channels)
     }
@@ -580,19 +576,19 @@ impl MdfWriter {
         invalidation_bytes: u32,
     ) -> Result<(), MdfError> {
         if self.open_dts.contains_key(cg_id) {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidArgument(
                 "data block already open for this channel group".into(),
             ));
         }
         let dg_id = self
             .cg_to_dg
             .get(cg_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("unknown channel group".into()))?
+            .ok_or_else(|| MdfError::InvalidArgument("unknown channel group".into()))?
             .clone();
         let channels = self
             .cg_channels
             .get(cg_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("no channels for channel group".into()))?
+            .ok_or_else(|| MdfError::InvalidArgument("no channels for channel group".into()))?
             .clone();
 
         // Raw records are written as they come: no encoders. `data_bytes` may
@@ -623,19 +619,6 @@ impl MdfWriter {
         let result = write(self, &mut dt);
         self.open_dts.insert(key, dt);
         result
-    }
-
-    /// Checks `values` against the channels of a group. It has no other effect:
-    /// every way to write records sets all channels.
-    #[deprecated(note = "has no effect; pass every value to `write_record`")]
-    pub fn set_record_template(&mut self, cg_id: &str, values: &[DecodedValue]) -> Result<(), MdfError> {
-        let dt = self.typed_dt(cg_id)?;
-        dt.check_count(values.len())?;
-        let mut record = vec![0u8; dt.record_size];
-        dt.encoders
-            .iter()
-            .zip(values)
-            .try_for_each(|(encoder, value)| encoder.encode(&mut record, value))
     }
 
     /// Append one record to the currently open DTBLOCK for the given channel group.
@@ -682,7 +665,7 @@ impl MdfWriter {
     pub fn write_raw_record(&mut self, cg_id: &str, raw: &[u8]) -> Result<(), MdfError> {
         let dt = self.open_dt(cg_id)?;
         if raw.len() != dt.record_size {
-            return Err(MdfError::BlockSerializationError("raw record size mismatch".into()));
+            return Err(MdfError::InvalidArgument("raw record size mismatch".into()));
         }
         if raw.is_empty() {
             dt.record_count += 1;
@@ -699,7 +682,7 @@ impl MdfWriter {
             let dt = self.open_dt(cg_id)?;
             let size = dt.record_size;
             if size == 0 || !records.len().is_multiple_of(size) {
-                return Err(MdfError::BlockSerializationError("raw record size mismatch".into()));
+                return Err(MdfError::InvalidArgument("raw record size mismatch".into()));
             }
             let count = dt.room_at(offset).min(records.len() / size);
             if count == 0 {
@@ -722,7 +705,7 @@ impl MdfWriter {
                 dt.record_count += records;
                 Ok(())
             }
-            _ => Err(MdfError::BlockSerializationError("raw record size mismatch".into())),
+            _ => Err(MdfError::InvalidArgument("raw record size mismatch".into())),
         }
     }
 
@@ -886,7 +869,7 @@ impl MdfWriter {
         let mut dt = self
             .open_dts
             .remove(cg_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("no open DT block for this channel group".into()))?;
         let size = dt.block_len();
         self.update_link(dt.start_pos + 8, size)?;
         dt.dt_sizes.push(size);
@@ -936,7 +919,7 @@ impl MdfWriter {
 }
 
 fn opened(dt: Option<&mut OpenDataBlock>) -> Result<&mut OpenDataBlock, MdfError> {
-    dt.ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))
+    dt.ok_or_else(|| MdfError::InvalidArgument("no open DT block for this channel group".into()))
 }
 
 /// The open data block for writing channel values: refused for one opened with
@@ -944,7 +927,7 @@ fn opened(dt: Option<&mut OpenDataBlock>) -> Result<&mut OpenDataBlock, MdfError
 fn typed(dt: Option<&mut OpenDataBlock>) -> Result<&mut OpenDataBlock, MdfError> {
     let dt = opened(dt)?;
     if dt.record_buf.len() != dt.record_size {
-        return Err(MdfError::BlockSerializationError(
+        return Err(MdfError::InvalidArgument(
             "the data block was opened for raw records: use write_raw_record".into(),
         ));
     }
@@ -959,7 +942,7 @@ fn check_all_unsigned(dt: &OpenDataBlock) -> Result<(), MdfError> {
 /// Values that do not fit are refused here, before anything is written.
 fn check_columns(dt: &OpenDataBlock, columns: &[ColumnData<'_>]) -> Result<usize, MdfError> {
     if columns.len() != dt.encoders.len() {
-        return Err(MdfError::BlockSerializationError(
+        return Err(MdfError::InvalidArgument(
             "column count does not match encoder count".into(),
         ));
     }

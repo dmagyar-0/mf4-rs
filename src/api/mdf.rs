@@ -678,7 +678,7 @@ impl Mdf {
                 Some(name) => names.push(name.as_deref()),
                 None => {
                     self.group_at(g).name()?;
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::InvalidFile(format!(
                         "the name of channel group {g} cannot be read"
                     )));
                 }

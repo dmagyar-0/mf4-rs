@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 
+use mf4_rs::DecodedValue;
 use mf4_rs::blocks::common::BlockHeader;
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
-use mf4_rs::parsing::decoder::DecodedValue;
 
 /// Build a minimal in-memory conversion block.
 fn cc(cc_type: ConversionType, cc_val: Vec<f64>, cc_ref: Vec<u64>) -> ConversionBlock {

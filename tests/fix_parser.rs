@@ -3,6 +3,7 @@
 //! bugs (float bit_offset, interior-NUL strings, bit_count == 0, VLSD short
 //! payloads) must be handled correctly.
 
+use mf4_rs::MdfError;
 use mf4_rs::blocks::channel_block::ChannelBlock;
 use mf4_rs::blocks::channel_group_block::ChannelGroupBlock;
 use mf4_rs::blocks::common::{BlockParse, DataType, read_string_block};
@@ -13,7 +14,6 @@ use mf4_rs::blocks::header_block::HeaderBlock;
 use mf4_rs::blocks::identification_block::IdentificationBlock;
 use mf4_rs::blocks::source_block::{SourceBlock, read_source_block};
 use mf4_rs::blocks::text_block::TextBlock;
-use mf4_rs::error::MdfError;
 use mf4_rs::parsing::decoder::{DecodedValue, decode_channel_value};
 use mf4_rs::parsing::mdf_file::MdfFile;
 use mf4_rs::parsing::raw_channel_group::RawChannelGroup;
@@ -423,7 +423,7 @@ fn unsorted_data_group_data_access_errors() {
     };
     let result = raw_dg.data_blocks(&[]);
     assert!(
-        matches!(result, Err(MdfError::BlockSerializationError(_))),
+        matches!(result, Err(MdfError::Unsupported(_))),
         "unsorted data group must refuse data access, got {:?}",
         result.map(|v| v.len())
     );

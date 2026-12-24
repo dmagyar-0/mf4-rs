@@ -9,11 +9,11 @@
 mod common;
 
 use common::tmp_path;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{FileRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const RECORD_LEN: usize = 16; // 8 bytes time + 8 bytes VLSD offset slot
 

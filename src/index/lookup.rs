@@ -24,11 +24,11 @@ impl MdfIndex {
         let group = self
             .channel_groups
             .get(g)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid group index".to_string()))?;
         let channel = group
             .channels
             .get(c)
-            .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
         Ok((group, channel))
     }
 
@@ -293,7 +293,7 @@ impl MdfIndex {
     /// attachment walk.
     pub(crate) fn attachment_entries(&self) -> Result<&[IndexedAttachment], MdfError> {
         match &self.attachment_error {
-            Some(error) => Err(MdfError::BlockSerializationError(error.clone())),
+            Some(error) => Err(MdfError::InvalidFile(error.clone())),
             None => Ok(&self.attachments),
         }
     }
@@ -344,7 +344,7 @@ impl MdfIndex {
                     .map(Cow::into_owned))
             }
             #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
+            Source::File(_) => Err(MdfError::Unsupported(
                 "file sources are not available on wasm32".to_string(),
             )),
             #[cfg(feature = "http")]

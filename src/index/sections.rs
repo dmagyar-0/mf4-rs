@@ -87,7 +87,7 @@ impl MdfIndex {
             Self::data_section_size(&blocks[i])?;
             let mut end = start
                 .checked_add(blocks[i].size)
-                .ok_or_else(|| MdfError::BlockSerializationError("data block offset overflows".to_string()))?;
+                .ok_or_else(|| MdfError::InvalidIndex("data block offset overflows".to_string()))?;
             let mut j = i + 1;
             while j < blocks.len() {
                 let b = &blocks[j];
@@ -143,7 +143,7 @@ impl MdfIndex {
                 }
                 let len = Self::verified_data_len(header, b, check.id)?;
                 if check.exact && len != Self::data_section_size(b)? {
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::InvalidIndex(format!(
                         "data block at offset {} holds {} data bytes but the index expects {} \
                          (inconsistent file; rebuild the index)",
                         b.file_offset,
@@ -195,7 +195,7 @@ impl MdfIndex {
         if id_ok && h.block_len >= 24 {
             return Ok(h.block_len - 24);
         }
-        Err(MdfError::BlockSerializationError(format!(
+        Err(MdfError::InvalidIndex(format!(
             "data block at offset {} is {} with length {} but the index expects an \
              uncompressed {} block of {} bytes (compressed or inconsistent \
              file; rebuild the index)",
@@ -215,8 +215,8 @@ impl MdfIndex {
         let size =
             group.record_id_len as usize + group.record_size as usize + group.stored_invalidation_bytes() as usize;
         if size == 0 {
-            return Err(MdfError::BlockSerializationError(format!(
-                "invalid index: channel group '{}' has record size 0",
+            return Err(MdfError::InvalidIndex(format!(
+                "channel group '{}' has record size 0",
                 group.name.as_deref().unwrap_or("<unnamed>")
             )));
         }
@@ -228,7 +228,7 @@ impl MdfIndex {
     pub(super) fn data_section_size(data_block: &DataBlockInfo) -> Result<u64, MdfError> {
         if data_block.is_compressed {
             return data_block.uncompressed_size.ok_or_else(|| {
-                MdfError::BlockSerializationError(format!(
+                MdfError::InvalidIndex(format!(
                     "the index does not record the inflated size of the compressed block at \
                      offset {} (built by an older version); rebuild the index",
                     data_block.file_offset
@@ -236,8 +236,8 @@ impl MdfIndex {
             });
         }
         data_block.size.checked_sub(24).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
-                "invalid index: data block at offset {} has size {} \
+            MdfError::InvalidIndex(format!(
+                "data block at offset {} has size {} \
                  (smaller than the 24-byte block header)",
                 data_block.file_offset, data_block.size
             ))
@@ -275,10 +275,10 @@ impl MdfIndex {
         check: BlockCheck,
     ) -> Result<std::sync::Arc<[u8]>, MdfError> {
         let data = data.map_err(|e| {
-            MdfError::BlockSerializationError(format!("compressed data block at offset {}: {e}", block.file_offset))
+            MdfError::InvalidFile(format!("compressed data block at offset {}: {e}", block.file_offset))
         })?;
         if (check.exact || block.is_compressed) && data.len() as u64 != Self::data_section_size(block)? {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidIndex(format!(
                 "compressed data block at offset {} inflates to {} bytes but the index expects {} \
                  (inconsistent file; rebuild the index)",
                 block.file_offset,
@@ -331,7 +331,7 @@ impl MdfIndex {
         F: FnMut(&[u8]) -> Result<(), MdfError>,
     {
         let size = record_size as u64;
-        let overflow = || MdfError::BlockSerializationError("record window overflows".to_string());
+        let overflow = || MdfError::InvalidArgument("record window overflows".to_string());
         let window_start = start.checked_mul(size).ok_or_else(overflow)?;
         let window_end = start
             .checked_add(count)
@@ -351,8 +351,8 @@ impl MdfIndex {
                 // Offsets below stay inside `[file_offset, file_offset + size]`,
                 // so this one check rules out overflow for a forged index.
                 if block.file_offset.checked_add(block.size).is_none() {
-                    return Err(MdfError::BlockSerializationError(format!(
-                        "invalid index: data block at offset {} with size {} overflows the file address space",
+                    return Err(MdfError::InvalidIndex(format!(
+                        "data block at offset {} with size {} overflows the file address space",
                         block.file_offset, block.size
                     )));
                 }
@@ -433,7 +433,7 @@ impl MdfIndex {
             match read {
                 Ok((buf, first_header)) if first_err.is_none() => {
                     if buf.len() as u64 != end - base {
-                        return Err(MdfError::BlockSerializationError(format!(
+                        return Err(MdfError::InvalidIndex(format!(
                             "short read at offset {base}: {} of {} bytes",
                             buf.len(),
                             end - base
@@ -453,7 +453,7 @@ impl MdfIndex {
                         }
                         let real_len = Self::verified_data_len(header, block, check.id)?;
                         if rel + len > real_len || (check.exact && real_len != Self::data_section_size(block)?) {
-                            return Err(MdfError::BlockSerializationError(format!(
+                            return Err(MdfError::InvalidIndex(format!(
                                 "data block at offset {} holds {} data bytes but the index \
                                  expects {} (inconsistent file; rebuild the index)",
                                 block.file_offset,
@@ -482,7 +482,7 @@ impl MdfIndex {
                     .ok()
                     .and_then(|end| data.get(rel as usize..end));
                 let Some(slice) = slice else {
-                    return Err(MdfError::BlockSerializationError(format!(
+                    return Err(MdfError::InvalidIndex(format!(
                         "compressed data block at offset {} holds {} data bytes but the index \
                          expects {} (inconsistent file; rebuild the index)",
                         block.file_offset,
@@ -500,7 +500,7 @@ impl MdfIndex {
             return Err(e);
         }
         if block_start < window_end {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidArgument(format!(
                 "record window ending at {} exceeds the {} records held by the data blocks",
                 start + count,
                 block_start / size

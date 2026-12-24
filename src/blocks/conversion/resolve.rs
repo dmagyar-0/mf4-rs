@@ -100,7 +100,7 @@ impl<S: BlockSource> Resolver<S> {
     fn charge(&mut self, bytes: u64) -> Result<(), MdfError> {
         self.total = self.total.saturating_add(bytes).saturating_add(NODE_COST);
         if self.total > MAX_TOTAL {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::Unsupported(format!(
                 "conversion refers to too much data to resolve (over {} MiB)",
                 MAX_TOTAL >> 20
             )));

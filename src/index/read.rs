@@ -278,7 +278,7 @@ impl MdfIndex {
         let records = self.records(group)?;
         match end {
             Some(end) if end <= records => Ok(()),
-            _ => Err(MdfError::BlockSerializationError(format!(
+            _ => Err(MdfError::InvalidArgument(format!(
                 "record window starting at {start} for {count} records exceeds the group's {records} records"
             ))),
         }
@@ -380,7 +380,7 @@ impl MdfIndex {
             let mut signals = self.read_many_url(url, &[(g, c)], window, options.raw)?;
             return signals
                 .pop()
-                .ok_or_else(|| MdfError::BlockSerializationError("no signal read".to_string()));
+                .ok_or_else(|| MdfError::InvalidFile("no signal read".to_string()));
         }
         self.read_at(
             g,
@@ -435,7 +435,7 @@ impl MdfIndex {
                 })
             }
             #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
+            Source::File(_) => Err(MdfError::Unsupported(
                 "file sources are not available on wasm32".to_string(),
             )),
             #[cfg(feature = "http")]
@@ -567,7 +567,7 @@ impl MdfIndex {
                 store.push(*offset, bytes)?;
             }
         }
-        Err(MdfError::BlockSerializationError(
+        Err(MdfError::InvalidIndex(
             "batched read did not converge; the index or source may be inconsistent".to_string(),
         ))
     }
@@ -581,7 +581,7 @@ impl MdfIndex {
         let entry = crate::attachment::embedded(self.attachment_entries()?, index)?;
         let (offset, length) = (entry.data_offset, entry.info.embedded_size);
         if offset.checked_add(length).is_none_or(|end| end > self.file_size) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidIndex(format!(
                 "attachment {index} lies outside the indexed file"
             )));
         }
@@ -592,7 +592,7 @@ impl MdfIndex {
                 BorrowedSliceReader { data: &mmap }.read_range(offset, length)?
             }
             #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
+            Source::File(_) => Err(MdfError::Unsupported(
                 "file sources are not available on wasm32".to_string(),
             ))?,
             #[cfg(feature = "http")]
@@ -1047,7 +1047,7 @@ impl MdfIndex {
                 mmap: self.map_source_file(path)?,
             })),
             #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
+            Source::File(_) => Err(MdfError::Unsupported(
                 "file sources are not available on wasm32".to_string(),
             )),
             #[cfg(feature = "http")]
@@ -1097,7 +1097,7 @@ impl MdfIndex {
     /// Resolve the attached [`Source`], erroring with a helpful message if none.
     pub(super) fn require_source(&self) -> Result<&Source, MdfError> {
         let source = self.source.as_ref().ok_or_else(|| {
-            MdfError::BlockSerializationError(
+            MdfError::InvalidArgument(
                 "no data source attached to index; build with from_file/from_url or call set_source".to_string(),
             )
         })?;

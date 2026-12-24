@@ -5,8 +5,8 @@
 //! cargo run --release --example column_oriented -- input.mf4 output.mf4 [block_size_bytes]
 //! ```
 
+use mf4_rs::MdfError;
 use mf4_rs::column::{ColumnOptions, to_column_oriented};
-use mf4_rs::error::MdfError;
 
 fn main() -> Result<(), MdfError> {
     let args: Vec<String> = std::env::args().collect();

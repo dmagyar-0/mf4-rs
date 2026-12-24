@@ -23,7 +23,7 @@ impl MdfWriter {
     /// been closed. This keeps the on-disk DT block contiguous.
     pub fn start_signal_data_block(&mut self, cn_id: &str) -> Result<(), MdfError> {
         if self.sd_buffers.contains_key(cn_id) {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidArgument(
                 "signal data block already open for this channel".into(),
             ));
         }
@@ -36,7 +36,7 @@ impl MdfWriter {
         let buf = self
             .sd_buffers
             .get_mut(cn_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("no open signal data block for this channel".into()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("no open signal data block for this channel".into()))?;
         buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         buf.extend_from_slice(payload);
         Ok(())
@@ -52,7 +52,7 @@ impl MdfWriter {
         let buffer = self
             .sd_buffers
             .remove(cn_id)
-            .ok_or_else(|| MdfError::BlockSerializationError("no open signal data block for this channel".into()))?;
+            .ok_or_else(|| MdfError::InvalidArgument("no open signal data block for this channel".into()))?;
         let cn_pos = self
             .get_block_position(cn_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Channel block '{}' not found", cn_id)))?;
@@ -73,16 +73,14 @@ impl MdfWriter {
         while cursor < buffer.len() {
             // Read entry length prefix.
             if cursor + 4 > buffer.len() {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::InvalidArgument(
                     "VLSD buffer truncated mid-length-prefix".into(),
                 ));
             }
             let len = u32::from_le_bytes(buffer[cursor..cursor + 4].try_into().unwrap()) as usize;
             let entry_end = cursor + 4 + len;
             if entry_end > buffer.len() {
-                return Err(MdfError::BlockSerializationError(
-                    "VLSD buffer truncated mid-payload".into(),
-                ));
+                return Err(MdfError::InvalidArgument("VLSD buffer truncated mid-payload".into()));
             }
             // If adding this entry would exceed the fragment cap, flush the
             // current fragment first (without the new entry).

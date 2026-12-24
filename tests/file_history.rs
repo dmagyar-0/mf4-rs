@@ -5,16 +5,16 @@
 mod common;
 
 use common::tmp;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
 use mf4_rs::blocks::common::{BlockParse, DataType};
 use mf4_rs::blocks::file_history_block::FileHistoryBlock;
 use mf4_rs::blocks::header_block::HeaderBlock;
 use mf4_rs::blocks::metadata_block::MetadataBlock;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
 use mf4_rs::merge::merge_files;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// The `<FHcomment>` XML of each `##FH` entry, in chain order.
 fn history(path: &str) -> Vec<String> {

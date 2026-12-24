@@ -7,7 +7,6 @@ use crate::error::MdfError;
 use std::borrow::Cow;
 
 use crate::blocks::conversion::ConversionBlock;
-use crate::value::DecodedValue;
 
 /// Length of a `##CN` data section (format and range fields).
 const CN_DATA_LEN: usize = 72;
@@ -76,7 +75,7 @@ impl BlockParse<'_> for ChannelBlock {
         // with flag bit 12, three default-X links: the data section starts
         // after all of them.
         if header.links_nr < 8 {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##CN block declares {} links; at least 8 are required",
                 header.links_nr
             )));
@@ -288,27 +287,6 @@ impl ChannelBlock {
             None if self.conversion_addr != 0 => self.parse_conversion(bytes).map(|c| Some(Cow::Owned(c))),
             None => Ok(None),
         }
-    }
-
-    /// Apply the stored conversion to a decoded value.
-    ///
-    /// If no conversion block is attached the input value is returned
-    /// unchanged.
-    ///
-    /// # Arguments
-    /// * `raw` - The raw decoded value as returned by [`decode_channel_value`](crate::parsing::decoder::decode_channel_value).
-    /// * `file_data` - Memory mapped MDF data used to resolve formulas.
-    ///
-    /// # Returns
-    /// The converted value or the original value on failure.
-    #[deprecated(note = "use `ConversionBlock::apply_decoded` on the `conversion` field instead")]
-    pub fn apply_conversion_value(&self, raw: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
-        let decoded = if let Some(conv) = &self.conversion {
-            conv.apply_decoded(raw, file_data)?
-        } else {
-            raw
-        };
-        Ok(decoded)
     }
 }
 

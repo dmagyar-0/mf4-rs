@@ -13,14 +13,14 @@
 //! The test prints a summary so the diagnostic is visible with `cargo test
 //! -- --nocapture`, and also asserts these invariants.
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::parsing::mdf_file::MdfFile;
-use mf4_rs::writer::MdfWriter;
 
 const VLSD_SLOT_OFF: usize = 8;
 const VLSD_SLOT_LEN: usize = 8;
@@ -99,7 +99,7 @@ fn build_source(path: &str) -> Result<Vec<Vec<u8>>, MdfError> {
 /// fragments referenced by its `##DT`/`##DL` chain.
 fn collect_records(mdf: &MdfFile, dg_idx: usize, record_size: usize) -> Vec<Vec<u8>> {
     let dg = &mdf.data_groups[dg_idx];
-    let blocks = dg.data_blocks(&mdf.mmap).expect("data_blocks");
+    let blocks = dg.data_blocks(mdf.bytes()).expect("data_blocks");
     let mut out = Vec::new();
     for db in blocks {
         for chunk in db.data.chunks_exact(record_size) {

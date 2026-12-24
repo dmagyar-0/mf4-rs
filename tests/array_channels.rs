@@ -19,8 +19,8 @@
 mod common;
 
 use common::{cn_data, raw_block};
+use mf4_rs::DecodedValue;
 use mf4_rs::index::SliceRangeReader;
-use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::{FileLayout, Mdf, MdfError, MdfIndex, ReadOptions};
 
 const N: u64 = 8;

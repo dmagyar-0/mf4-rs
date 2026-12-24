@@ -17,15 +17,15 @@
 
 use std::collections::BTreeMap;
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
 use mf4_rs::blocks::common::{BlockHeader, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::blocks::text_block::TextBlock;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// Hand-serialise a minimal `##SI` source block (3 links, type/bus/flags).
 /// Layout: 24 B header + 3*8 B links + 1+1+1+5 B data/padding = 56 B.

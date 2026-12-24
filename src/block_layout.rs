@@ -34,6 +34,7 @@ use crate::error::MdfError;
 
 /// A named link inside a block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LinkInfo {
     /// Human-readable name of the link field (e.g. `first_dg_addr`).
     pub name: String,
@@ -45,6 +46,7 @@ pub struct LinkInfo {
 
 /// A single block visited while walking the file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BlockInfo {
     /// Absolute file offset where the block starts.
     pub offset: u64,
@@ -66,15 +68,21 @@ pub struct BlockInfo {
 
 /// A stretch of the file that was not covered by any visited block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GapInfo {
+    /// Offset of its first byte.
     pub start: u64,
+    /// Offset after its last byte.
     pub end: u64,
+    /// Its length in bytes.
     pub size: u64,
 }
 
 /// Full layout of an MDF file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FileLayout {
+    /// Size of the file in bytes.
     pub file_size: u64,
     /// Blocks sorted by offset.
     pub blocks: Vec<BlockInfo>,
@@ -178,7 +186,7 @@ impl FileLayout {
 
     /// Serialize the layout to a pretty JSON string.
     pub fn to_json(&self) -> Result<String, MdfError> {
-        serde_json::to_string_pretty(self).map_err(|e| MdfError::BlockSerializationError(format!("layout JSON: {e}")))
+        serde_json::to_string_pretty(self).map_err(MdfError::Json)
     }
 
     /// Write the text listing to `path`.

@@ -19,6 +19,7 @@ const CC_FLAG_PHYSICAL_RANGE_VALID: u16 = 1 << 1;
 /// Metadata of one channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ChannelInfo {
     /// Channel name.
     pub name: Option<String>,
@@ -49,6 +50,7 @@ pub struct ChannelInfo {
 /// tool-specific path / namespace); the other fields describe it further.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SourceInfo {
     /// Source name (`si_tx_name`), e.g. the ECU name.
     pub name: Option<String>,
@@ -108,6 +110,7 @@ impl SourceInfo {
 /// bytes of the attachment at that position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct AttachmentInfo {
     /// File name (path) of the attached file.
     pub file_name: Option<String>,
@@ -131,6 +134,7 @@ pub struct AttachmentInfo {
 /// Metadata of one channel group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct GroupInfo {
     /// Group (acquisition) name.
     pub name: Option<String>,
@@ -303,7 +307,9 @@ impl From<&GroupRef> for GroupRef {
 /// First and last master (time) value of a channel's group.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TimeRange {
+    /// Time of the first record.
     pub start: f64,
+    /// Time of the last record.
     pub end: f64,
 }
 
@@ -320,6 +326,7 @@ pub struct TimeRange {
 /// `refs[i]`) and index `values.len()` is the default.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ConversionInfo {
     /// Conversion type name.
     #[serde(rename = "type")]
@@ -403,6 +410,7 @@ impl From<&ConversionBlock> for ConversionInfo {
 /// channel its keys instead of the texts). Only the requested channel is
 /// affected: `timestamps` and time windows still use the physical (converted)
 /// time axis. `unit` is the channel's (physical) unit, unchanged.
+#[must_use]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReadOptions {
     /// The group(s) to search: a name, or a position in `groups()`, to

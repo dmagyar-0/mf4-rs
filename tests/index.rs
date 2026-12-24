@@ -1,9 +1,9 @@
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::index::MdfIndex;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfIndex;
+use mf4_rs::MdfWriter;
 use std::fs;
 
 #[test]
@@ -597,8 +597,8 @@ fn test_channel_group_name_lookup() -> Result<(), MdfError> {
 /// timestamps still selects identical records.
 #[test]
 fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::error::MdfError> {
-    use mf4_rs::error::MdfError;
-    use mf4_rs::parsing::decoder::DecodedValue;
+    use mf4_rs::DecodedValue;
+    use mf4_rs::MdfError;
     use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions};
 
     let dir = tempfile::tempdir()?;
@@ -665,7 +665,7 @@ fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::e
 /// source names its path.
 #[test]
 fn source_that_does_not_match_the_index_is_refused() -> Result<(), mf4_rs::error::MdfError> {
-    use mf4_rs::error::MdfError;
+    use mf4_rs::MdfError;
     use mf4_rs::{MdfIndex, MdfWriter};
 
     let dir = tempfile::tempdir()?;

@@ -1,8 +1,8 @@
 //! Write speed: `cargo bench --bench write`.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
 use mf4_rs::writer::{ColumnData, MdfWriter};
 
 fn temp_path(name: &str) -> std::path::PathBuf {

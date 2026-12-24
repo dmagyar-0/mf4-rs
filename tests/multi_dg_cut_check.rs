@@ -14,13 +14,13 @@
 //! shared-DG source would NOT round-trip through cut with the same
 //! topology — see the README of this test for details.
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 fn count_blocks(layout: &FileLayout, kind: &str) -> usize {
     layout.blocks.iter().filter(|b| b.block_type == kind).count()

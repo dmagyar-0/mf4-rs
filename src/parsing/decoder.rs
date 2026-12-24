@@ -59,7 +59,7 @@ pub(crate) fn vlsd_offset(
         Some(field) if bit_count > 0 && bit_count <= MAX_INTEGER_BITS && bit_offset <= 7 => {
             Ok(bits_le(field, bit_offset, bit_count))
         }
-        Some(_) => Err(crate::error::MdfError::BlockSerializationError(format!(
+        Some(_) => Err(crate::error::MdfError::InvalidFile(format!(
             "VLSD channel has a {bit_count}-bit offset field at bit offset {bit_offset}; \
              the offset must be an integer of at most 64 bits"
         ))),

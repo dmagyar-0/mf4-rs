@@ -1,13 +1,13 @@
 //! End-to-end checks that `cut_mdf_by_time` preserves the per-channel
 //! source/text/conversion blocks from the input file.
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::blocks::common::{BlockHeader, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::blocks::text_block::TextBlock;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 fn cleanup(path: &std::path::Path) {
     if path.exists() {

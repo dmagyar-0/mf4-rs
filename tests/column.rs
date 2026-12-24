@@ -8,15 +8,15 @@ use common::{cn_data, raw_block};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
 use mf4_rs::column::{ColumnOptions, ColumnReport, to_column_oriented, to_column_oriented_bytes};
-use mf4_rs::error::MdfError;
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::signal::Signal;
-use mf4_rs::writer::MdfWriter;
 
 const FAST: usize = 20_000;
 const SLOW: usize = 1_000;

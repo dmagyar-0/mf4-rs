@@ -63,7 +63,7 @@ impl BlockHeader {
 
         // Verify buffer is exactly 24 bytes
         if buffer.len() != 24 {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "BlockHeader must be exactly 24 bytes, got {}",
                 buffer.len()
             )));
@@ -118,25 +118,44 @@ pub trait BlockParse<'a>: Sized {
     fn from_bytes(bytes: &'a [u8]) -> Result<Self, MdfError>;
 }
 
+/// How a channel stores its values (`cn_data_type`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DataType {
+    /// Unsigned integer, little-endian.
     UnsignedIntegerLE,
+    /// Unsigned integer, big-endian.
     UnsignedIntegerBE,
+    /// Signed integer, little-endian.
     SignedIntegerLE,
+    /// Signed integer, big-endian.
     SignedIntegerBE,
+    /// Floating-point number (32 or 64 bits), little-endian.
     FloatLE,
+    /// Floating-point number (32 or 64 bits), big-endian.
     FloatBE,
+    /// Text in ISO-8859-1.
     StringLatin1,
+    /// Text in UTF-8.
     StringUtf8,
+    /// Text in UTF-16, little-endian.
     StringUtf16LE,
+    /// Text in UTF-16, big-endian.
     StringUtf16BE,
+    /// Bytes without a known meaning.
     ByteArray,
+    /// A sample of a MIME type.
     MimeSample,
+    /// A part of a stream of a MIME type.
     MimeStream,
+    /// CANopen date (7 bytes).
     CanOpenDate,
+    /// CANopen time (6 bytes).
     CanOpenTime,
+    /// Complex number, little-endian.
     ComplexLE,
+    /// Complex number, big-endian.
     ComplexBE,
+    /// A type this crate does not know.
     Unknown(()),
 }
 
@@ -302,7 +321,7 @@ pub(crate) fn bytes_from(data: &[u8], addr: u64, min: u64) -> Result<&[u8], MdfE
 pub(crate) fn block_at(data: &[u8], addr: u64) -> Result<(BlockHeader, &[u8]), MdfError> {
     let header = BlockHeader::from_bytes(slice_at(data, addr, 24)?)?;
     if header.block_len < 24 {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::InvalidFile(format!(
             "{} block at {addr:#x} declares {} bytes, less than its own header",
             header.id, header.block_len
         )));
@@ -321,7 +340,7 @@ pub(crate) fn body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8]
 /// its own header (a text that does is just empty).
 pub(crate) fn data_body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
     if header.block_len < 24 {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::InvalidFile(format!(
             "{} block declares {} bytes, less than its own header",
             header.id, header.block_len
         )));
@@ -399,7 +418,7 @@ where
 pub(crate) fn check_stored_lengths(stored: impl Iterator<Item = u64>, file_size: u64) -> Result<(), MdfError> {
     let total = stored.fold(0u64, u64::saturating_add);
     if file_size > 0 && total > file_size {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::InvalidFile(format!(
             "a data block list refers to {total} bytes, more than the file holds ({file_size}): \
              its blocks overlap or are listed repeatedly"
         )));

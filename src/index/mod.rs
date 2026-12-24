@@ -13,6 +13,7 @@ mod read;
 mod sections;
 
 pub use crate::attachment::IndexedAttachment;
+pub use crate::blocks::conversion::{ConversionBlock, ConversionType};
 #[cfg(feature = "http")]
 pub use crate::io::HttpRangeReader;
 pub use crate::io::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
@@ -21,7 +22,6 @@ pub use crate::io::{FileRangeReader, MmapRangeReader};
 pub use read::MdfReader;
 
 use crate::blocks::common::{BlockHeader, DataType};
-use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::dz_block::DzInfo;
 use crate::error::MdfError;
 use crate::types::{ChannelInfo, SourceInfo};
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 /// Represents the location and metadata of data blocks in the file
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DataBlockInfo {
     /// File offset where the data block starts
     pub file_offset: u64,
@@ -84,6 +85,7 @@ struct RecordLayout {
 
 /// Channel metadata needed for decoding values
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct IndexedChannel {
     /// Channel name
     pub name: Option<String>,
@@ -242,6 +244,7 @@ impl IndexedChannel {
 
 /// Channel group metadata and layout information
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct IndexedChannelGroup {
     /// Group name
     pub name: Option<String>,
@@ -308,12 +311,12 @@ impl IndexedChannelGroup {
             return Ok(());
         }
         if self.record_id_len != 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "##LD data in a data group with record ids is not supported".to_string(),
             ));
         }
         if !self.invalidation_blocks.is_empty() && self.record_size == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "##LD with ##DI blocks but no data bytes per record is not supported".to_string(),
             ));
         }
@@ -332,7 +335,7 @@ impl IndexedChannelGroup {
                     .zip(&self.invalidation_blocks)
                     .all(|(v, i)| records(v, data).is_some() && records(v, data) == records(i, inval));
             if !paired {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::InvalidIndex(
                     "##LD ##DV and ##DI blocks do not hold the same records".to_string(),
                 ));
             }
@@ -373,6 +376,7 @@ impl IndexedChannelGroup {
 /// index never reads sample data; the actual byte-range reads happen lazily on
 /// [`MdfIndex::read`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Source {
     /// A local file path, read via memory map.
     File(String),
@@ -427,6 +431,7 @@ impl From<String> for Source {
 
 /// Complete MDF file index
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MdfIndex {
     /// File size for validation
     pub file_size: u64,

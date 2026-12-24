@@ -54,15 +54,14 @@ pub(crate) fn merge_ranges_bridging(mut ranges: Vec<(u64, u64)>, bridge: u64) ->
 /// Narrow a `u64` byte count/offset to `usize`, erroring instead of truncating
 /// on a 32-bit (wasm) target where the value exceeds `usize::MAX`.
 pub(crate) fn u64_to_usize(v: u64) -> Result<usize, MdfError> {
-    usize::try_from(v)
-        .map_err(|_| MdfError::BlockSerializationError(format!("byte value {} exceeds addressable range", v)))
+    usize::try_from(v).map_err(|_| MdfError::InvalidArgument(format!("byte value {} exceeds addressable range", v)))
 }
 
 /// End offset of a fragment, erroring on overflow instead of wrapping.
 pub(crate) fn fragment_end(fstart: u64, len: usize) -> Result<u64, MdfError> {
     fstart
         .checked_add(len as u64)
-        .ok_or_else(|| MdfError::BlockSerializationError("fragment offset + length overflows u64".to_string()))
+        .ok_or_else(|| MdfError::InvalidArgument("fragment offset + length overflows u64".to_string()))
 }
 
 /// Outcome of trying to serve a read from a set of file fragments.
@@ -161,7 +160,7 @@ impl FragmentStore {
             return Ok(Coverage::Full(Vec::new()));
         }
         let req_end = offset.checked_add(length).ok_or_else(|| {
-            MdfError::BlockSerializationError("requested byte range offset + length overflows u64".to_string())
+            MdfError::InvalidArgument("requested byte range offset + length overflows u64".to_string())
         })?;
         let len = u64_to_usize(length)?;
         let window = self.candidates(offset, req_end);
@@ -230,7 +229,7 @@ impl ByteRangeReader for FragmentRangeReader {
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
         match self.store.assemble(offset, length)? {
             Coverage::Full(bytes) => Ok(bytes),
-            Coverage::Gap { offset: miss, .. } => Err(MdfError::BlockSerializationError(format!(
+            Coverage::Gap { offset: miss, .. } => Err(MdfError::InvalidArgument(format!(
                 "requested byte range {}..{} is not fully covered by the provided fragments \
                  (missing at offset {})",
                 offset,
@@ -295,7 +294,7 @@ impl<'a> ByteRangeReader for RecordingRangeReader<'a> {
                 } else {
                     (miss, needed)
                 });
-                Err(MdfError::BlockSerializationError(
+                Err(MdfError::InvalidArgument(
                     "range not yet available; fetch and retry".to_string(),
                 ))
             }
