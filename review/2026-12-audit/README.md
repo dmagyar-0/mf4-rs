@@ -60,9 +60,9 @@ Effort: S is small, M is medium, L is large.
 | PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | done |
 | PRAC-5 | low | M | measured | Thin docs and package metadata | open |
 | DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | done |
-| DUP-2 | high | M | confirmed | Merge loses data that cut keeps | open |
-| DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | open |
-| DUP-4 | medium | M | confirmed | Cut ignores some master channels | open |
+| DUP-2 | high | M | confirmed | Merge loses data that cut keeps | done |
+| DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | done |
+| DUP-4 | medium | M | confirmed | Cut ignores some master channels | done |
 | DUP-5 | medium | L | read | Two decode engines, four file walkers | open |
 | DUP-6 | medium | M | read | Batch write functions are copy-pasted | open |
 | DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | open |
@@ -71,10 +71,10 @@ Effort: S is small, M is medium, L is large.
 | ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | open |
 | ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | open |
 | ARCH-3 | medium | M | read | Too many internals are public | open |
-| ARCH-4 | medium | M | measured | Long functions with literal link offsets | open |
+| ARCH-4 | medium | M | measured | Long functions with literal link offsets | done |
 | ARCH-5 | medium | M | measured | One error variant covers too many failures | open |
 | ARCH-6 | low | S | read | Some logic sits in the bindings | open |
-| SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | open |
+| SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | done |
 | SPEED-2 | high | M | confirmed | Writing is quadratic in channels and groups | open |
 | SPEED-3 | high | M | confirmed | Numeric reads repeat checks per value | open |
 | SPEED-4 | medium | S | confirmed | Cut handles records one at a time | open |

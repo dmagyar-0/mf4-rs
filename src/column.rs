@@ -78,7 +78,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
-use crate::blocks::common::{BlockHeader, BlockParse, check_stored_lengths, read_string_block_via_reader};
+use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, check_stored_lengths, read_string_block_via_reader};
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DZ_HEADER_LEN, DzBlock, DzInfo};
 use crate::blocks::file_history_block::{FileHistoryBlock, file_history_comment, now_ns};
@@ -767,6 +767,19 @@ where
         }
         dgs.push(src_dg);
         dg_addr = dg.links[0];
+    }
+    // Groups that share data blocks each get a copy: limit what a small file
+    // can grow to.
+    let blocks = || {
+        dgs.iter()
+            .flat_map(|d| d.blocks.iter().chain(&d.inval_blocks))
+            .map(SrcBlock::stored)
+    };
+    let end = blocks().map(|(at, len)| at.saturating_add(len)).max().unwrap_or(0);
+    if !CopyBudget::new(end).take(blocks().fold(0, |n, (_, len)| n.saturating_add(len))) {
+        return Err(err(
+            "the channel groups share more data blocks than can be copied for each",
+        ));
     }
     Ok(Source { hd, dgs, groups })
 }

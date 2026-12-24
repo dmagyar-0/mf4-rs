@@ -12,6 +12,8 @@ pub(crate) mod attachment;
 pub mod block_layout;
 pub mod blocks;
 pub mod column;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod copy;
 /// File-cutting utilities (native only; not available on `wasm32-unknown-unknown`).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cut;

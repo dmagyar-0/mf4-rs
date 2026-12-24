@@ -619,6 +619,48 @@ impl MdfWriter {
         Ok(())
     }
 
+    /// Append whole records, as [`write_raw_record`](Self::write_raw_record)
+    /// does one at a time.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn write_raw_records(&mut self, cg_id: &str, mut records: &[u8]) -> Result<(), MdfError> {
+        while !records.is_empty() {
+            let dt = self
+                .open_dts
+                .get(cg_id)
+                .ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
+            let size = dt.record_size;
+            if size == 0 || !records.len().is_multiple_of(size) {
+                return Err(MdfError::BlockSerializationError("raw record size mismatch".into()));
+            }
+            let used = 24 + size * dt.record_count as usize;
+            let mut fit = MAX_DT_BLOCK_SIZE.saturating_sub(used) / size;
+            if fit == 0 && dt.record_count > 0 {
+                self.split_dt_block(cg_id, &mut Vec::new())?;
+                continue;
+            }
+            // A record larger than a block gets one of its own.
+            fit = fit.max(1).min(records.len() / size);
+            let (now, rest) = records.split_at(fit * size);
+            self.file.write_all(now)?;
+            self.offset += now.len() as u64;
+            self.open_dts.get_mut(cg_id).unwrap().record_count += fit as u64;
+            records = rest;
+        }
+        Ok(())
+    }
+
+    /// Count `records` records that store nothing: a group of virtual channels.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn add_empty_records(&mut self, cg_id: &str, records: u64) -> Result<(), MdfError> {
+        match self.open_dts.get_mut(cg_id) {
+            Some(dt) if dt.record_size == 0 => {
+                dt.record_count += records;
+                Ok(())
+            }
+            _ => Err(MdfError::BlockSerializationError("raw record size mismatch".into())),
+        }
+    }
+
     /// Fast path for uniform unsigned integer channel groups.
     pub fn write_record_u64(&mut self, cg_id: &str, values: &[u64]) -> Result<(), MdfError> {
         let potential_new_block = {

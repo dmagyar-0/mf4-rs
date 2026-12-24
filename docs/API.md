@@ -369,9 +369,9 @@ w.finalize()
 | Contract | Rust | Python | TypeScript | |
 |---|---|---|---|---|
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
-| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose time lies in `[start, end]` seconds. Attachments are kept whole. |
+| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. |
 | `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). |
-| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined. Both files' attachments are kept, an identical one once. |
+| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
 `to_column_oriented` options are `block_size`, `memory_budget`,

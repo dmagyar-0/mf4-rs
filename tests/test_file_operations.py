@@ -97,6 +97,66 @@ def test_matches_asammdf(d: str) -> None:
             check(out, expect(m), f"column, compression {compression}")
 
 
+def test_unusual_channels(d: str) -> None:
+    """Big-endian, invalid, odd-width, array and virtual time channels, whose
+    records cut and merge copy without decoding them."""
+    a, b, out = (os.path.join(d, n) for n in ("a.mf4", "b.mf4", "out.mf4"))
+    n = 2000
+
+    def write(path: str, first: float) -> None:
+        t = first + np.arange(n) * 0.5
+        k = np.arange(n)
+        with MDF(version="4.10") as mdf:
+            mdf.append(
+                [
+                    Signal((k * 1.5).astype(">f8"), t, name="Big", comment="big endian"),
+                    Signal((k * 7).astype(">u2"), t, name="BigInt"),
+                    Signal(k.astype(np.int32), t, name="Holes", invalidation_bits=k % 7 == 3),
+                    Signal((k % 32).astype(np.uint8), t, name="Bits", bit_count=5),
+                    Signal(np.array([b"\xff\xfe%d" % (i % 9) for i in range(n)]), t, name="Bytes",
+                           encoding="latin-1"),
+                ],
+                acq_name="Unusual",
+                comment="kept",
+            )
+            mdf.append([Signal(np.arange(12.0 * n).reshape(n, 3, 4), t, name="Matrix")])
+            mdf.save(path, overwrite=True)
+
+    names = ("Big", "BigInt", "Holes", "Bits", "Bytes", "Matrix")
+
+    def signals(mdf: MDF) -> dict:
+        # Without `ignore_invalidation_bits`, asammdf drops the invalid samples.
+        return {name: mdf.get(name) for name in names}
+
+    write(a, 0.0)
+    write(b, n * 0.5)
+    mf4_rs.cut_mdf_by_time(a, out, 100.0, 600.0)
+    with MDF(a) as m, MDF(out) as o:
+        ours = signals(o)
+        for name, s in signals(m).items():
+            keep = (s.timestamps >= 100.0) & (s.timestamps <= 600.0)
+            np.testing.assert_array_equal(ours[name].timestamps, s.timestamps[keep], err_msg=name)
+            np.testing.assert_array_equal(ours[name].samples, s.samples[keep], err_msg=name)
+            assert ours[name].comment == s.comment
+        assert o.groups[0].channel_group.comment == m.groups[0].channel_group.comment
+    mf4_rs.merge_files(out, a, b)
+    with MDF(a) as m, MDF(b) as m2, MDF(out) as o:
+        ours, first, second = signals(o), signals(m), signals(m2)
+        for name in names:
+            np.testing.assert_array_equal(
+                ours[name].samples,
+                np.concatenate([first[name].samples, second[name].samples]),
+                err_msg=name,
+            )
+            np.testing.assert_array_equal(
+                ours[name].timestamps,
+                np.concatenate([first[name].timestamps, second[name].timestamps]),
+                err_msg=name,
+            )
+        assert len(ours["Holes"].samples) < 2 * n
+        assert len(o.groups) == len(m.groups)
+
+
 def test_output_may_be_the_input(d: str) -> None:
     """Truncating the mapped input used to destroy it or kill the process."""
     src, other = os.path.join(d, "a.mf4"), os.path.join(d, "b.mf4")

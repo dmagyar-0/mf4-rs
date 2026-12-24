@@ -766,6 +766,42 @@ fn dump(reader: &mut dyn Reader, scenario: &Value) -> Value {
     }))
 }
 
+/// The stored records count, not the group's cycle count, which is 0 in a
+/// recording that was never finished: only the reported `record_count` differs.
+#[test]
+fn golden_reads_match_without_cycle_counts() -> Result<(), MdfError> {
+    let parse =
+        |path: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(root().join(path)).unwrap()).unwrap() };
+    let (scenario, golden) = (
+        parse("tests/contract/scenario.json"),
+        canonical(parse("tests/contract/golden.json")),
+    );
+    let dir = tempfile::tempdir().map_err(MdfError::IOError)?;
+    let path = dir.path().join("scenario.mf4");
+    build_scenario_file(&path)?;
+    let mut bytes = std::fs::read(&path).unwrap();
+    for at in (0..bytes.len() - 104).step_by(8) {
+        if bytes[at..].starts_with(b"##CG") {
+            bytes[at + 80..at + 88].fill(0);
+        }
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut mdf = Mdf::from_file(path)?;
+    let mut index = MdfIndex::from_file(path)?;
+    let readers: [&mut dyn Reader; 2] = [&mut mdf, &mut index];
+    for reader in readers {
+        let dump = dump(reader, &scenario);
+        for part in ["reads", "read_many"] {
+            assert_eq!(dump[part], golden[part], "{part}");
+        }
+        for (case, answers) in golden["channels"].as_object().unwrap() {
+            assert_eq!(dump["channels"][case]["time_range"], answers["time_range"], "{case}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn golden_dump_matches() -> Result<(), MdfError> {
     let scenario: Value =

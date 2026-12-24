@@ -12,6 +12,16 @@ use crate::parsing::decoder::DecodedValue;
 /// Length of a `##CN` data section (format and range fields).
 const CN_DATA_LEN: usize = 72;
 
+/// Offset of a `##CN` block's link to its signal data (`cn_data`).
+pub(crate) const CN_DATA_LINK: u64 = 64;
+
+/// `cn_flags` bits 0 and 1: all values are invalid, and the channel has an
+/// invalidation bit.
+pub(crate) const CN_FLAGS_INVALIDATION: u32 = 0b11;
+
+/// `cn_flags` bit 3: `min_raw_value` and `max_raw_value` hold the value range.
+pub(crate) const CN_FLAG_RANGE_VALID: u32 = 1 << 3;
+
 /// `cn_flags` bit 12: three `cn_default_x` links follow the attachment links.
 pub const CN_FLAG_DEFAULT_X: u32 = 1 << 12;
 

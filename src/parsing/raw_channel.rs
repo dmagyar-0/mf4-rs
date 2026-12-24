@@ -153,21 +153,3 @@ fn compressed_error() -> MdfError {
             .to_string(),
     )
 }
-
-/// The payload a VLSD record's offset points at in `stream` (empty for an
-/// invalid record whose offset does not resolve), as [`RawChannel::records`]
-/// yields it — but inflating compressed signal data.
-pub(crate) fn vlsd_payload<'s>(
-    block: &ChannelBlock,
-    record: &[u8],
-    record_id_len: usize,
-    cg_data_bytes: u32,
-    stream: &'s VlsdStream<'_>,
-) -> Result<std::borrow::Cow<'s, [u8]>, MdfError> {
-    let valid = check_value_validity(record, record_id_len, cg_data_bytes, block);
-    match vlsd_offset(block, record, record_id_len).and_then(|o| stream.entry(o)) {
-        Ok(payload) => Ok(payload),
-        Err(_) if !valid => Ok(std::borrow::Cow::Borrowed(&[])),
-        Err(e) => Err(e),
-    }
-}

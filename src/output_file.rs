@@ -18,8 +18,8 @@ use crate::error::MdfError;
 /// `write` must drop every mapping of the inputs before it returns: Windows
 /// refuses to replace a mapped file.
 ///
-/// An output that exists but is not a regular file (a device or a pipe)
-/// cannot be replaced, so it is written directly. So is an existing file in a
+/// An output that exists but is not a regular file (a device) cannot be
+/// replaced, so it is written directly; that fails where it cannot seek (a pipe). So is an existing file in a
 /// directory where the caller may not create or replace files, unless it is
 /// one of the `inputs`; a failed write then does lose its old contents.
 pub(crate) fn replace_file<T>(

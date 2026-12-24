@@ -1,0 +1,791 @@
+//! Copying from one MDF file into another without decoding: metadata blocks,
+//! attachments, the file history, and the records of whole channel groups.
+//! Cut and merge are thin layers over [`copy_group`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::api::channel::{Channel, PreparedChannel};
+use crate::blocks::channel_block::{CN_DATA_LINK, CN_FLAG_RANGE_VALID, CN_FLAGS_INVALIDATION, ChannelBlock};
+use crate::blocks::common::{BlockParse, CopyBudget, DataType, block_at};
+use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::source_block::SourceBlock;
+use crate::error::MdfError;
+use crate::index::{MAX_UNBACKED_RECORDS, unbacked_records_error};
+use crate::parsing::decoder::{check_value_validity, vlsd_offset};
+use crate::parsing::mdf_file::MdfFile;
+use crate::parsing::raw_channel_group::RawChannelGroup;
+use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::record_stream::{RecordSections, VlsdStream};
+use crate::writer::MdfWriter;
+
+/// Give the output the start time of `mdf`.
+pub(crate) fn copy_start_time(writer: &mut MdfWriter, mdf: &MdfFile) -> Result<(), MdfError> {
+    let header = &mdf.header;
+    writer.set_start_time_with(
+        header.abs_time,
+        header.tz_offset,
+        header.daylight_save_time,
+        header.time_flags,
+        header.time_quality,
+    )
+}
+
+/// A file that is copied from, with what was copied already.
+pub(crate) struct SourceFile<'a> {
+    mdf: &'a MdfFile,
+    /// Address of each copied metadata block and of its copy, so that a block
+    /// used in several places is written once.
+    copies: HashMap<u64, u64>,
+    /// The same for `##AT` blocks.
+    attachments: HashMap<u64, u64>,
+}
+
+impl<'a> SourceFile<'a> {
+    pub(crate) fn new(mdf: &'a MdfFile) -> Self {
+        SourceFile {
+            mdf,
+            copies: HashMap::new(),
+            attachments: HashMap::new(),
+        }
+    }
+
+    /// Copy the file history in front of the writer's own entry.
+    pub(crate) fn copy_history(&mut self, writer: &mut MdfWriter) -> Result<(), MdfError> {
+        copy_file_history_to_writer(
+            writer,
+            &self.mdf.mmap,
+            self.mdf.header.file_history_addr,
+            &mut self.copies,
+        )
+    }
+
+    /// Copy the attachments, before any group. One equal to an entry of
+    /// `reuse` is not written again. Returns the ones written, for the `reuse`
+    /// of another file.
+    pub(crate) fn copy_attachments(
+        &mut self,
+        writer: &mut MdfWriter,
+        reuse: &mut Vec<(AttachmentKey, u64)>,
+    ) -> Result<Vec<(AttachmentKey, u64)>, MdfError> {
+        let first = self.mdf.header.first_attachment_addr;
+        let (map, written) = copy_attachments_to_writer(writer, &self.mdf.mmap, first, &mut self.copies, reuse)?;
+        self.attachments = map;
+        Ok(written)
+    }
+
+    fn copy_block(&mut self, writer: &mut MdfWriter, addr: u64) -> Result<u64, MdfError> {
+        clone_block_to_writer(writer, &self.mdf.mmap, addr, &mut self.copies)
+    }
+
+    /// `channel` with links to copies of the blocks it refers to, and without
+    /// a link to signal data.
+    fn copy_channel_links(&mut self, writer: &mut MdfWriter, channel: &ChannelBlock) -> Result<ChannelBlock, MdfError> {
+        // An array element has a name of its own instead of a block.
+        let name_addr = match channel.name {
+            Some(_) => 0,
+            None => self.copy_block(writer, channel.name_addr)?,
+        };
+        Ok(ChannelBlock {
+            next_ch_addr: 0,
+            component_addr: 0,
+            name_addr,
+            source_addr: self.copy_block(writer, channel.source_addr)?,
+            conversion_addr: self.copy_block(writer, channel.conversion_addr)?,
+            data: 0,
+            unit_addr: self.copy_block(writer, channel.unit_addr)?,
+            comment_addr: self.copy_block(writer, channel.comment_addr)?,
+            attachment_addrs: channel
+                .attachment_addrs
+                .iter()
+                .filter_map(|a| self.attachments.get(a).copied())
+                .collect(),
+            conversion: None,
+            ..channel.clone()
+        })
+    }
+}
+
+/// A channel group of one of the source files.
+#[derive(Clone, Copy)]
+pub(crate) struct Group<'a> {
+    /// Position of its file among the source files.
+    pub(crate) file: usize,
+    pub(crate) mdf: &'a MdfFile,
+    pub(crate) data: &'a RawDataGroup,
+    pub(crate) raw: &'a RawChannelGroup,
+}
+
+/// The channel groups of `mdf`, the `file`-th source file. `operation` is
+/// named in the error for unsorted data groups, whose records of several
+/// channel groups are mixed. So are groups that share too many data blocks: each
+/// gets a copy, so a small file could make an output of any size.
+pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Result<Vec<Group<'a>>, MdfError> {
+    let mut groups = Vec::new();
+    let mut budget = CopyBudget::new(mdf.mmap.len() as u64);
+    for data in &mdf.data_groups {
+        if data.channel_groups.len() > 1 {
+            return Err(MdfError::BlockSerializationError(format!(
+                "{operation}: data groups with multiple channel groups (unsorted files) are not supported"
+            )));
+        }
+        for raw in &data.channel_groups {
+            let mut stored = data.record_sections(raw, &mdf.mmap)?.stored_len();
+            let signals: HashSet<u64> = raw
+                .raw_channels
+                .iter()
+                .map(|c| &c.block)
+                .filter(|c| is_vlsd(c))
+                .map(|c| c.data)
+                .collect();
+            for signal in signals {
+                stored = stored.saturating_add(VlsdStream::new(&mdf.mmap, signal)?.stored_len());
+            }
+            if !budget.take(stored) {
+                return Err(MdfError::BlockSerializationError(format!(
+                    "{operation}: the channel groups share more data blocks than can be copied for each"
+                )));
+            }
+            groups.push(Group { file, mdf, data, raw });
+        }
+    }
+    Ok(groups)
+}
+
+pub(crate) fn is_vlsd(channel: &ChannelBlock) -> bool {
+    channel.channel_type == 1 && channel.data != 0
+}
+
+pub(crate) fn is_virtual(channel: &ChannelBlock) -> bool {
+    matches!(channel.channel_type, 3 | 6)
+}
+
+/// The record of the output group.
+struct RecordLayout {
+    id_bytes: usize,
+    id: u64,
+    /// Data bytes copied from the source.
+    data_bytes: usize,
+    /// The record index follows the data as a `u64`: the value of the virtual
+    /// channels, which would start at 0 again in the output.
+    stores_index: bool,
+    invalidation_bytes: usize,
+}
+
+/// Copy `groups` into one new channel group, their records one after the
+/// other. The groups must have the same channels; the metadata is the first
+/// one's. With a `window` only the records whose master value lies in it
+/// (bounds included) are copied, or all when there is no master channel.
+pub(crate) fn copy_group(
+    writer: &mut MdfWriter,
+    files: &mut [SourceFile<'_>],
+    groups: &[Group<'_>],
+    window: Option<(f64, f64)>,
+) -> Result<(), MdfError> {
+    let Some(first) = groups.first() else {
+        return Ok(());
+    };
+    let channels = &first.raw.raw_channels;
+    let mut records = Vec::with_capacity(groups.len());
+    for group in groups {
+        records.push(SourceRecords::new(group, window)?);
+    }
+    let layout = RecordLayout {
+        id_bytes: first.data.block.record_id_len as usize,
+        id: first.raw.block.record_id,
+        data_bytes: first.raw.block.samples_byte_nr as usize,
+        stores_index: channels.iter().any(|c| is_virtual(&c.block))
+            && (groups.len() > 1 || records[0].master.is_some()),
+        invalidation_bytes: records[0].invalidation_bytes,
+    };
+
+    let file = &mut files[first.file];
+    let cg = &first.raw.block;
+    let (acq_name_addr, acq_source_addr, comment_addr) = (
+        file.copy_block(writer, cg.acq_name_addr)?,
+        file.copy_block(writer, cg.acq_source_addr)?,
+        file.copy_block(writer, cg.comment_addr)?,
+    );
+    let cg_id = writer.add_channel_group_with(None, |c| {
+        c.acq_name_addr = acq_name_addr;
+        c.acq_source_addr = acq_source_addr;
+        c.comment_addr = comment_addr;
+        c.record_id = cg.record_id;
+        // Whether this is a (plain) bus event group.
+        c.flags = cg.flags & 0b110;
+        c.path_separator = cg.path_separator;
+    })?;
+    let mut signals: Vec<SignalCopy> = Vec::new();
+    let mut previous: Option<String> = None;
+    for (i, channel) in channels.iter().enumerate() {
+        let source = &channel.block;
+        let mut block = file.copy_channel_links(writer, source)?;
+        for other in &groups[1..] {
+            join_value_ranges(&mut block, &other.raw.raw_channels[i].block);
+        }
+        if is_virtual(source) && layout.stores_index {
+            block.channel_type = if source.channel_type == 3 { 2 } else { 0 };
+            block.data_type = DataType::UnsignedIntegerLE;
+            block.byte_offset = layout.data_bytes as u32;
+            block.bit_offset = 0;
+            block.bit_count = 64;
+            block.flags &= !CN_FLAGS_INVALIDATION;
+        }
+        let cn_id = writer.add_channel_copy(&cg_id, previous.as_deref(), block)?;
+        if is_vlsd(source) {
+            // Channels that share their signal data do so in the output.
+            let shared = signals.iter_mut().find(|s| {
+                groups
+                    .iter()
+                    .all(|g| g.raw.raw_channels[s.channel].block.data == g.raw.raw_channels[i].block.data)
+            });
+            match shared {
+                Some(signal) => signal.users.push((i, cn_id.clone())),
+                None => signals.push(SignalCopy {
+                    channel: i,
+                    users: vec![(i, cn_id.clone())],
+                    out: Vec::new(),
+                }),
+            }
+        }
+        previous = Some(cn_id);
+    }
+
+    let data_bytes = u32::try_from(layout.data_bytes + if layout.stores_index { 8 } else { 0 })
+        .map_err(|_| MdfError::BlockSerializationError("the records are too long to copy".to_string()))?;
+    writer.start_data_block_for_cg_raw(
+        &cg_id,
+        layout.id_bytes as u8,
+        data_bytes,
+        layout.invalidation_bytes as u32,
+    )?;
+    for (group, records) in groups.iter().zip(&records) {
+        copy_records(writer, &cg_id, &layout, &mut signals, group, records)?;
+    }
+    writer.finish_data_block(&cg_id)?;
+    for signal in signals {
+        let address = writer.write_signal_stream(&signal.out)?;
+        for (_, cn_id) in &signal.users {
+            let position = writer
+                .get_block_position(cn_id)
+                .ok_or_else(|| MdfError::BlockLinkError(format!("cn '{cn_id}' not found")))?;
+            writer.update_link(position + CN_DATA_LINK, address)?;
+        }
+    }
+    Ok(())
+}
+
+/// Widen the value range `block` states to that of `other`, or drop it when
+/// `other` states none.
+fn join_value_ranges(block: &mut ChannelBlock, other: &ChannelBlock) {
+    if block.flags & other.flags & CN_FLAG_RANGE_VALID != 0 {
+        block.min_raw_value = block.min_raw_value.min(other.min_raw_value);
+        block.max_raw_value = block.max_raw_value.max(other.max_raw_value);
+    } else {
+        block.flags &= !CN_FLAG_RANGE_VALID;
+        block.min_raw_value = 0.0;
+        block.max_raw_value = 0.0;
+    }
+}
+
+/// The records of a source group and which of them to copy.
+struct SourceRecords<'a> {
+    sections: RecordSections<'a>,
+    invalidation_bytes: usize,
+    count: u64,
+    /// Whether stored data confirms `count`.
+    backed: bool,
+    /// The channel that decides which records are copied, and its range.
+    master: Option<(PreparedChannel<'a>, f64, f64)>,
+}
+
+impl<'a> SourceRecords<'a> {
+    fn new(group: &Group<'a>, window: Option<(f64, f64)>) -> Result<Self, MdfError> {
+        let Group { mdf, data, raw, .. } = *group;
+        let sections = data.record_sections(raw, &mdf.mmap)?;
+        let (count, backed) = data.records(raw, &mdf.data_groups, &mdf.mmap)?;
+        // The same master as the readers use.
+        let master = raw.raw_channels.iter().find(|c| matches!(c.block.channel_type, 2 | 3));
+        let master = match (window, master) {
+            (Some((start, end)), Some(master)) => {
+                let channel = Channel::in_file(&master.block, data, raw, &mdf.mmap, &mdf.data_groups);
+                // Keeps times accumulated like `i * 0.1` inside both bounds.
+                let tolerance = |t: f64| t.abs().max(1.0) * 1e-12;
+                Some((channel.prepare(false)?, start - tolerance(start), end + tolerance(end)))
+            }
+            _ => None,
+        };
+        Ok(SourceRecords {
+            invalidation_bytes: data.stored_invalidation_bytes(raw, &mdf.mmap)? as usize,
+            sections,
+            count,
+            backed,
+            master,
+        })
+    }
+
+    /// Whether to copy `record`, the `index`-th.
+    fn selects(&self, record: &[u8], index: u64) -> Result<bool, MdfError> {
+        match &self.master {
+            Some((master, start, end)) => {
+                let time = master.time_in(record, index)?;
+                Ok(time >= *start && time <= *end)
+            }
+            None => Ok(true),
+        }
+    }
+}
+
+/// Append the records of `group` to the open data block of `cg_id`.
+fn copy_records(
+    writer: &mut MdfWriter,
+    cg_id: &str,
+    layout: &RecordLayout,
+    signals: &mut [SignalCopy],
+    group: &Group<'_>,
+    records: &SourceRecords<'_>,
+) -> Result<(), MdfError> {
+    let length = records.sections.record_length();
+    let id_bytes = layout.id_bytes;
+    if length == 0 {
+        // Only virtual channels: nothing is stored.
+        if !layout.stores_index {
+            return writer.add_empty_records(cg_id, records.count);
+        }
+        if !records.backed && records.count > MAX_UNBACKED_RECORDS {
+            return Err(unbacked_records_error(records.count));
+        }
+        for index in 0..records.count {
+            if records.selects(&[], index)? {
+                writer.write_raw_records(cg_id, &index.to_le_bytes())?;
+            }
+        }
+        return Ok(());
+    }
+
+    let data_bytes = group.raw.block.samples_byte_nr as usize;
+    let same_layout = !layout.stores_index
+        && data_bytes == layout.data_bytes
+        && (id_bytes == 0 || group.raw.block.record_id == layout.id);
+    let mut index = 0;
+    if same_layout && signals.is_empty() {
+        return records.sections.for_each_run(0, records.count, |run| {
+            if records.master.is_none() {
+                return writer.write_raw_records(cg_id, run);
+            }
+            // Copy the selected records that lie next to each other at once.
+            let mut from = 0;
+            for (i, record) in run.chunks_exact(length).enumerate() {
+                if !records.selects(record, index)? {
+                    writer.write_raw_records(cg_id, &run[from..i * length])?;
+                    from = (i + 1) * length;
+                }
+                index += 1;
+            }
+            writer.write_raw_records(cg_id, &run[from..])
+        });
+    }
+
+    let mut readers = Vec::with_capacity(signals.len());
+    for signal in signals.iter() {
+        readers.push(EntryCopier::new(signal.stream(group)?));
+    }
+    // Data bytes both layouts have; what a shorter source record lacks is 0.
+    let shared = data_bytes.min(layout.data_bytes);
+    let mut out = Vec::new();
+    records.sections.for_each(0, records.count, |record| {
+        let position = index;
+        index += 1;
+        if !records.selects(record, position)? {
+            return Ok(());
+        }
+        let start = out.len();
+        out.extend_from_slice(&layout.id.to_le_bytes()[..id_bytes.min(8)]);
+        out.resize(start + id_bytes, 0);
+        out.extend_from_slice(&record[id_bytes..id_bytes + shared]);
+        out.resize(start + id_bytes + layout.data_bytes, 0);
+        if layout.stores_index {
+            out.extend_from_slice(&position.to_le_bytes());
+        }
+        out.extend_from_slice(&record[id_bytes + data_bytes..]);
+        for (signal, reader) in signals.iter_mut().zip(&mut readers) {
+            for (channel, _) in &signal.users {
+                let block = &group.raw.raw_channels[*channel].block;
+                let valid = check_value_validity(record, id_bytes, data_bytes as u32, block);
+                let offset = match vlsd_offset(block, record, id_bytes) {
+                    Ok(offset) => reader.copy(offset, valid, &mut signal.out)?,
+                    Err(_) if !valid => continue,
+                    Err(e) => return Err(e),
+                };
+                let field = start + id_bytes + block.byte_offset as usize;
+                store_offset(&mut out[field..], block, offset)?;
+            }
+        }
+        if out.len() >= 1 << 20 {
+            writer.write_raw_records(cg_id, &out)?;
+            out.clear();
+        }
+        Ok(())
+    })?;
+    writer.write_raw_records(cg_id, &out)
+}
+
+/// Overwrite the signal data offset of the VLSD channel `block`, whose field
+/// starts at `field`.
+fn store_offset(field: &mut [u8], block: &ChannelBlock, offset: u64) -> Result<(), MdfError> {
+    let (shift, bits) = (block.bit_offset as usize, block.bit_count);
+    if bits < 64 && offset >> bits != 0 {
+        return Err(MdfError::BlockSerializationError(format!(
+            "the copied signal data is too long for the {bits}-bit offsets of its channel"
+        )));
+    }
+    let mask = (u64::MAX >> (64 - bits)) as u128;
+    let bytes = (shift + bits as usize).div_ceil(8);
+    let Some(field) = field.get_mut(..bytes) else {
+        return Err(MdfError::BlockSerializationError(
+            "a variable-length channel lies outside its records".to_string(),
+        ));
+    };
+    let mut value = [0u8; 16];
+    value[..bytes].copy_from_slice(field);
+    let value = u128::from_le_bytes(value) & !(mask << shift) | (offset as u128) << shift;
+    field.copy_from_slice(&value.to_le_bytes()[..bytes]);
+    Ok(())
+}
+
+/// The signal data of one or more VLSD channels in the output.
+struct SignalCopy {
+    /// Position of the first channel that uses it.
+    channel: usize,
+    /// Every channel that does: its position and its id in the output.
+    users: Vec<(usize, String)>,
+    /// `[u32 length][payload]` entries.
+    out: Vec<u8>,
+}
+
+impl SignalCopy {
+    fn stream<'a>(&self, group: &Group<'a>) -> Result<VlsdStream<'a>, MdfError> {
+        VlsdStream::new(&group.mdf.mmap, group.raw.raw_channels[self.channel].block.data)
+    }
+}
+
+/// Copies the entries of one signal data stream. One that several records
+/// refer to is copied once.
+struct EntryCopier<'a> {
+    stream: VlsdStream<'a>,
+    /// Copied parts of the stream: start, start in the output, length.
+    /// Entries copied one after the other make one part.
+    parts: BTreeMap<u64, (u64, u64)>,
+    /// Start of the part copied last.
+    last: u64,
+    copied: u64,
+    /// Where the output holds an empty entry for invalid records.
+    empty: Option<u64>,
+}
+
+impl<'a> EntryCopier<'a> {
+    fn new(stream: VlsdStream<'a>) -> Self {
+        EntryCopier {
+            stream,
+            parts: BTreeMap::new(),
+            last: 0,
+            copied: 0,
+            empty: None,
+        }
+    }
+
+    /// The place in `out` of the entry at `offset`, appended unless it is
+    /// there. An entry that cannot be read is empty for an invalid record.
+    fn copy(&mut self, offset: u64, valid: bool, out: &mut Vec<u8>) -> Result<u64, MdfError> {
+        let end = out.len() as u64;
+        let payload = match self.stream.entry(offset) {
+            Ok(payload) => payload,
+            Err(_) if !valid => {
+                return Ok(*self.empty.get_or_insert_with(|| {
+                    out.extend_from_slice(&[0; 4]);
+                    end
+                }));
+            }
+            Err(e) => return Err(e),
+        };
+        let length = 4 + payload.len() as u64;
+        if let Some((start, (to, part))) = self.parts.range(..=offset).next_back()
+            && offset + length <= start + part
+        {
+            return Ok(to + (offset - start));
+        }
+        self.copied += length;
+        if self.copied > self.stream.len() {
+            return Err(MdfError::BlockSerializationError(
+                "the entries of a variable-length channel overlap".to_string(),
+            ));
+        }
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&payload);
+        match self.parts.get_mut(&self.last) {
+            Some((to, part)) if self.last + *part == offset && *to + *part == end => *part += length,
+            _ => {
+                self.parts.insert(offset, (end, length));
+                self.last = offset;
+            }
+        }
+        Ok(end)
+    }
+}
+
+/// Recursively copy a referenced block (`##TX`, `##MD`, `##SI`, or `##CC`)
+/// from the source MDF mmap into the writer, rewriting any link fields so
+/// the new block points at freshly written copies of its dependencies.
+///
+/// Returns the file offset of the new block, or `Ok(0)` when `src_addr` is
+/// `0`, the offset is out of range, or the block type is not one of the
+/// handled kinds. Already-cloned source addresses are deduplicated through
+/// `cache`.
+fn clone_block_to_writer(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    src_addr: u64,
+    cache: &mut HashMap<u64, u64>,
+) -> Result<u64, MdfError> {
+    clone_nested(writer, mmap, src_addr, cache, 0)
+}
+
+/// Deepest chain of conversions that can be copied; one this deep cannot be
+/// resolved by any reader, and following it further could overflow the stack.
+const MAX_CLONE_DEPTH: usize = 64;
+
+fn clone_nested(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    src_addr: u64,
+    cache: &mut HashMap<u64, u64>,
+    depth: usize,
+) -> Result<u64, MdfError> {
+    if depth > MAX_CLONE_DEPTH {
+        return Err(MdfError::ConversionChainTooDeep {
+            max_depth: MAX_CLONE_DEPTH,
+        });
+    }
+    if src_addr == 0 {
+        return Ok(0);
+    }
+    if let Some(&dst) = cache.get(&src_addr) {
+        return Ok(dst);
+    }
+    // A link outside the file is dropped.
+    let Ok((header, block)) = block_at(mmap, src_addr) else {
+        return Ok(0);
+    };
+
+    let dst = match header.id.as_str() {
+        "##TX" | "##MD" => {
+            // Leaf blocks with no outgoing links: copy raw bytes verbatim.
+            writer.write_block(block)?
+        }
+        "##SI" => {
+            let src_block = SourceBlock::from_bytes(block)?;
+            // Reserve the cache slot before recursing to break cycles.
+            cache.insert(src_addr, 0);
+            let new_name = clone_nested(writer, mmap, src_block.name_addr, cache, depth + 1)?;
+            let new_path = clone_nested(writer, mmap, src_block.path_addr, cache, depth + 1)?;
+            let new_comment = clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
+            // SourceBlock has no `to_bytes`, so patch the original block's
+            // bytes in place. The link layout is fixed: name/path/comment at
+            // offsets 24/32/40 (only the slots actually referenced by
+            // `header.links_nr` are touched).
+            let mut bytes = block.to_vec();
+            let link_count = header.links_nr as usize;
+            if link_count >= 1 {
+                bytes[24..32].copy_from_slice(&new_name.to_le_bytes());
+            }
+            if link_count >= 2 {
+                bytes[32..40].copy_from_slice(&new_path.to_le_bytes());
+            }
+            if link_count >= 3 {
+                bytes[40..48].copy_from_slice(&new_comment.to_le_bytes());
+            }
+            writer.write_block(&bytes)?
+        }
+        "##CC" => {
+            let src_block = ConversionBlock::from_bytes(block)?;
+            cache.insert(src_addr, 0);
+            let new_tx_name = clone_nested(writer, mmap, src_block.cc_tx_name.unwrap_or(0), cache, depth + 1)?;
+            let new_md_unit = clone_nested(writer, mmap, src_block.cc_md_unit.unwrap_or(0), cache, depth + 1)?;
+            let new_md_comment = clone_nested(writer, mmap, src_block.cc_md_comment.unwrap_or(0), cache, depth + 1)?;
+            let new_cc_inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1)?;
+            let mut new_refs = Vec::with_capacity(src_block.cc_ref.len());
+            for &r in &src_block.cc_ref {
+                new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
+            }
+            let new_cc = ConversionBlock {
+                header: src_block.header.clone(),
+                cc_tx_name: (new_tx_name != 0).then_some(new_tx_name),
+                cc_md_unit: (new_md_unit != 0).then_some(new_md_unit),
+                cc_md_comment: (new_md_comment != 0).then_some(new_md_comment),
+                cc_cc_inverse: (new_cc_inverse != 0).then_some(new_cc_inverse),
+                cc_ref: new_refs,
+                cc_type: src_block.cc_type,
+                cc_precision: src_block.cc_precision,
+                cc_flags: src_block.cc_flags,
+                cc_ref_count: src_block.cc_ref_count,
+                cc_val_count: src_block.cc_val_count,
+                cc_phy_range_min: src_block.cc_phy_range_min,
+                cc_phy_range_max: src_block.cc_phy_range_max,
+                cc_val: src_block.cc_val.clone(),
+                formula: None,
+                resolved_texts: None,
+                resolved_conversions: None,
+                default_conversion: None,
+            };
+            writer.write_block(&new_cc.to_bytes()?)?
+        }
+        _ => 0,
+    };
+
+    if dst != 0 {
+        cache.insert(src_addr, dst);
+    } else {
+        // Drop the cycle-breaker placeholder if cloning ultimately failed.
+        cache.remove(&src_addr);
+    }
+    Ok(dst)
+}
+
+/// What makes two attachments the same (for de-duplicating merged files):
+/// their texts, flags, sizes, checksum and the MD5 of the stored payload.
+pub(crate) type AttachmentKey = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    u16,
+    u64,
+    [u8; 16],
+    [u8; 16],
+);
+
+/// Copy a source file's `##FH` history chain (with each entry's `##MD`
+/// comment) into the writer and put it in front of the writer's own entry,
+/// so the output keeps the source's history and adds one line for the
+/// operation. A broken or looping chain ends the copy (the entries read
+/// before it are kept): history never stops the signals from being copied.
+fn copy_file_history_to_writer(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    first: u64,
+    cache: &mut HashMap<u64, u64>,
+) -> Result<(), MdfError> {
+    use crate::blocks::file_history_block::FileHistoryBlock;
+
+    let block_id = |addr: u64| -> Option<&[u8]> {
+        let a = usize::try_from(addr).ok()?;
+        mmap.get(a..a.checked_add(4)?)
+    };
+    let mut seen = HashSet::new();
+    let (mut out_first, mut out_last) = (0u64, 0u64);
+    let mut addr = first;
+    while addr != 0 && seen.insert(addr) {
+        let Some(bytes) = usize::try_from(addr).ok().and_then(|a| mmap.get(a..)) else {
+            break;
+        };
+        let Ok(block) = FileHistoryBlock::from_bytes(bytes) else {
+            break;
+        };
+        addr = block.next_fh_addr;
+        // An entry must carry an ##MD (or plain ##TX) comment; one without a
+        // readable comment is skipped rather than copied with a NIL link.
+        if !matches!(block_id(block.comment_addr), Some(b"##MD") | Some(b"##TX")) {
+            continue;
+        }
+        let comment = match clone_block_to_writer(writer, mmap, block.comment_addr, cache) {
+            Ok(0) | Err(_) => continue,
+            Ok(pos) => pos,
+        };
+        let copy = FileHistoryBlock {
+            next_fh_addr: 0,
+            comment_addr: comment,
+            ..block
+        };
+        let pos = writer.write_block(&copy.to_bytes()?)?;
+        if out_last != 0 {
+            writer.update_link(out_last + 24, pos)?;
+        } else {
+            out_first = pos;
+        }
+        out_last = pos;
+    }
+    writer.prepend_file_history(out_first, out_last)
+}
+
+/// Copy the `##AT` chain starting at `first` from `mmap` into `writer` —
+/// file name, MIME type and comment blocks cloned, the payload copied
+/// verbatim (never recompressed). Returns a map from each source `##AT`
+/// address to its address in the output, for remapping the channels'
+/// attachment links, and the attachments written (for [`reuse`] by a later
+/// call).
+///
+/// `reuse` lists attachments already in the output: an identical attachment
+/// is mapped to one of them instead of being written again, and each is used
+/// at most once — merging two files cut from one recording keeps one copy of
+/// each attachment, while a file's own duplicates are all kept. A broken
+/// block ends the chain (what was read before it is copied), so a corrupt
+/// attachment never stops the signals from being copied. Call while no data
+/// block is open.
+fn copy_attachments_to_writer(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    first: u64,
+    cache: &mut HashMap<u64, u64>,
+    reuse: &mut Vec<(AttachmentKey, u64)>,
+) -> Result<(HashMap<u64, u64>, Vec<(AttachmentKey, u64)>), MdfError> {
+    use crate::blocks::attachment_block::AttachmentBlock;
+    use crate::blocks::common::read_string_block;
+    use md5::{Digest, Md5};
+
+    struct Source<'m> {
+        block: AttachmentBlock,
+        payload: &'m [u8],
+        key: AttachmentKey,
+    }
+    let read = |addr: u64| -> Option<Source<'_>> {
+        let bytes = mmap.get(usize::try_from(addr).ok()?..)?;
+        let block = AttachmentBlock::from_bytes(bytes).ok()?;
+        let payload_start = usize::try_from(block.payload_offset()).ok()?;
+        let len = usize::try_from(block.embedded_size).ok()?;
+        let payload = bytes.get(payload_start..payload_start.checked_add(len)?)?;
+        let key: AttachmentKey = (
+            read_string_block(mmap, block.file_name_addr).ok()?,
+            read_string_block(mmap, block.mime_type_addr).ok()?,
+            read_string_block(mmap, block.comment_addr).ok()?,
+            block.flags,
+            block.original_size,
+            block.md5,
+            Md5::digest(payload).into(),
+        );
+        Some(Source { block, payload, key })
+    };
+
+    let mut map = HashMap::new();
+    let mut written = Vec::new();
+    let mut addr = first;
+    while addr != 0 && !map.contains_key(&addr) {
+        let Some(Source { block, payload, key }) = read(addr) else {
+            break;
+        };
+        let out = match reuse.iter().position(|(k, _)| *k == key) {
+            Some(i) => reuse.swap_remove(i).1,
+            None => {
+                let copy = AttachmentBlock {
+                    file_name_addr: clone_block_to_writer(writer, mmap, block.file_name_addr, cache)?,
+                    mime_type_addr: clone_block_to_writer(writer, mmap, block.mime_type_addr, cache)?,
+                    comment_addr: clone_block_to_writer(writer, mmap, block.comment_addr, cache)?,
+                    ..block.clone()
+                };
+                let (_, out) = writer.write_attachment_block(&copy, payload)?;
+                written.push((key, out));
+                out
+            }
+        };
+        map.insert(addr, out);
+        addr = block.next_at_addr;
+    }
+    Ok((map, written))
+}

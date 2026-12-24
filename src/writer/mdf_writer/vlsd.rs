@@ -5,6 +5,7 @@
 // keeps the parent DT block contiguous on disk: ##SD blocks live AFTER the
 // DT block, not inside it.
 use super::*;
+use crate::blocks::channel_block::CN_DATA_LINK;
 use crate::blocks::common::BlockHeader;
 use crate::blocks::data_list_block::DataListBlock;
 
@@ -55,8 +56,14 @@ impl MdfWriter {
         let cn_pos = self
             .get_block_position(cn_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Channel block '{}' not found", cn_id)))?;
-        let cn_data_link_offset = 64u64; // ChannelBlock.data field
+        let position = self.write_signal_stream(&buffer)?;
+        self.update_link(cn_pos + CN_DATA_LINK, position)
+    }
 
+    /// Write `buffer`, a sequence of `[u32 length][payload]` entries, as one
+    /// ##SD block or several in a ##DL list. Returns the address for the
+    /// channel's data link.
+    pub(crate) fn write_signal_stream(&mut self, buffer: &[u8]) -> Result<u64, MdfError> {
         // Split the buffered VLSD stream into ##SD fragments at u32-length
         // entry boundaries so no entry straddles a fragment.
         let max_payload = (MAX_SD_BLOCK_SIZE - 24) as usize;
@@ -114,7 +121,7 @@ impl MdfWriter {
         }
 
         if sd_positions.len() == 1 {
-            self.update_link(cn_pos + cn_data_link_offset, sd_positions[0])?;
+            Ok(sd_positions[0])
         } else {
             // SD fragments have variable sizes (split at entry boundaries to
             // keep entries from straddling fragments), so we cannot use the
@@ -133,11 +140,8 @@ impl MdfWriter {
             let dl_id = self.next_dl_id();
             let dl_block = DataListBlock::new_variable(sd_positions, virtual_offsets);
             let dl_bytes = dl_block.to_bytes()?;
-            let _ = self.write_block_with_id(&dl_bytes, &dl_id)?;
-            let dl_pos = self.get_block_position(&dl_id).unwrap();
-            self.update_link(cn_pos + cn_data_link_offset, dl_pos)?;
+            self.write_block_with_id(&dl_bytes, &dl_id)
         }
-        Ok(())
     }
 
     fn next_sd_id(&self) -> String {

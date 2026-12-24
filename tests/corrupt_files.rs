@@ -386,6 +386,37 @@ fn data_blocks_listed_repeatedly_are_refused() {
     assert!(to_column_oriented_bytes(&file.0, &Default::default()).is_err());
 }
 
+/// Every group gets a copy of its data, so sharing it would make a file of
+/// any size out of a small one.
+#[test]
+fn groups_sharing_data_blocks_are_not_copied_without_limit() {
+    let mut file = File::new();
+    let dt = file.block(b"##DT", &[], &vec![1; 1 << 20]);
+    let mut previous = 0;
+    for _ in 0..300 {
+        let cn = file.channel("A", (0, 0), 8, [0; 3]);
+        let cg = file.group(cn, dt, 1 << 20, 1);
+        let dg = (cg + 104).next_multiple_of(8);
+        file.set(dg + 24, previous);
+        previous = dg;
+    }
+    let mdf = Mdf::from_bytes(file.0.clone()).unwrap();
+    assert_eq!(mdf.channel_groups().len(), 300);
+    let dir = std::env::temp_dir().join(format!("mf4_shared_data_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("in.mf4"), &file.0).unwrap();
+    for result in [
+        cut_mdf_by_time(&path("in.mf4"), &path("out.mf4"), 0.0, 1.0),
+        merge_files(&path("out.mf4"), &path("in.mf4"), &path("in.mf4")),
+        to_column_oriented_bytes(&file.0, &Default::default()).map(|_| ()),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("share more data blocks"), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_forged_length_does_not_size_the_column_output() {
     let mut file = File::new();

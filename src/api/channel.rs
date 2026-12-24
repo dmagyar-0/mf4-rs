@@ -381,6 +381,19 @@ impl PreparedChannel<'_> {
         Ok(out)
     }
 
+    /// Physical value of `record`, the `index`-th of its group, of a master
+    /// channel: `NaN` when it is no number. The invalidation bit is not looked at.
+    pub(crate) fn time_in(&self, record: &[u8], index: u64) -> Result<f64, MdfError> {
+        let raw = match (&self.records, self.linear, self.has_conversion) {
+            (Records::Virtual { .. }, ..) => Some(DecodedValue::UnsignedInteger(index)),
+            (_, Some((a, b)), _) => return Ok(a + b * decode_f64_from_record(record, self.record_id_len, self.block)),
+            (_, None, false) => return Ok(decode_f64_from_record(record, self.record_id_len, self.block)),
+            (_, None, true) => decode_channel_value(record, self.record_id_len, self.block),
+        };
+        let physical = raw.map(|value| self.physical(value)).transpose()?;
+        Ok(decoded_opt_to_f64(&physical))
+    }
+
     /// Physical `f64` value of record `i` (`NaN` past the end).
     pub(crate) fn value_at(&self, i: u64) -> Result<f64, MdfError> {
         Ok(self.values(i, i + 1)?.first().copied().unwrap_or(f64::NAN))

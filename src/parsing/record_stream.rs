@@ -220,19 +220,6 @@ impl<'a> RecordSections<'a> {
         }
     }
 
-    /// Inflate every compressed section now and keep it inflated, for
-    /// callers that pass over the stream several times (one pass per
-    /// channel) and would otherwise inflate each block once per pass.
-    pub(crate) fn keep_inflated(&self) -> Result<(), MdfError> {
-        for section in &self.sections {
-            section.bytes()?;
-        }
-        if let Some(inval) = &self.invalidation {
-            inval.keep_inflated()?;
-        }
-        Ok(())
-    }
-
     /// Number of whole records in the stream.
     pub(crate) fn record_count(&self) -> u64 {
         self.records
@@ -252,6 +239,30 @@ impl<'a> RecordSections<'a> {
     /// count), in order. Records inside one block are passed as slices of
     /// the file; a record split across blocks is passed reassembled.
     pub(crate) fn for_each(
+        &self,
+        start: u64,
+        end: u64,
+        mut f: impl FnMut(&[u8]) -> Result<(), MdfError>,
+    ) -> Result<(), MdfError> {
+        self.for_each_run(start, end, |run| {
+            run.chunks_exact(self.record_length()).try_for_each(&mut f)
+        })
+    }
+
+    /// Bytes of each record passed on (0 when there are none).
+    pub(crate) fn record_length(&self) -> usize {
+        self.record_size + self.invalidation.as_ref().map_or(0, |i| i.record_size)
+    }
+
+    /// Bytes the data blocks take in the file.
+    pub(crate) fn stored_len(&self) -> u64 {
+        let own = self.sections.iter().fold(0u64, |n, s| n.saturating_add(s.stored_len()));
+        own.saturating_add(self.invalidation.as_ref().map_or(0, |i| i.stored_len()))
+    }
+
+    /// [`for_each`](Self::for_each), but `f` gets as many whole records at
+    /// once as lie next to each other, at least one.
+    pub(crate) fn for_each_run(
         &self,
         start: u64,
         end: u64,
@@ -297,8 +308,8 @@ impl<'a> RecordSections<'a> {
                 let wanted = usize::try_from(end_pos - pos).unwrap_or(usize::MAX);
                 let span = available.min(wanted);
                 let whole = span / rs * rs;
-                for record in section[offset..offset + whole].chunks_exact(rs) {
-                    f(record)?;
+                if whole > 0 {
+                    f(&section[offset..offset + whole])?;
                 }
                 carry.extend_from_slice(&section[offset + whole..offset + span]);
                 pos += span as u64;
@@ -519,6 +530,18 @@ impl<'a> VlsdStream<'a> {
         }
         check_stored_lengths(stream.fragments.iter().map(Section::stored_len), mmap.len() as u64)?;
         Ok(stream)
+    }
+
+    /// Length of the stream.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Bytes the signal data blocks take in the file.
+    pub(crate) fn stored_len(&self) -> u64 {
+        self.fragments
+            .iter()
+            .fold(0u64, |n, s| n.saturating_add(s.stored_len()))
     }
 
     fn push(&mut self, data: Section<'a>) {

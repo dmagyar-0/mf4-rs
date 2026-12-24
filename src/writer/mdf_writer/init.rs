@@ -14,6 +14,18 @@ use crate::blocks::text_block::TextBlock;
 /// Block id of the writer's own `##FH` entry.
 const FILE_HISTORY_ID: &str = "fh_block";
 
+/// What the writer may choose about a new channel's place in the record.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// The byte offset, when it is 0, and the size, when it is not given.
+    Auto,
+    /// Only the size.
+    OffsetsKept,
+    /// Nothing: the records come from another file.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Copied,
+}
+
 impl MdfWriter {
     /// Initializes a new MDF 4.1 file with identification and header blocks.
     ///
@@ -343,7 +355,7 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        self.add_channel_impl(cg_id, prev_cn_id, configure, true)
+        self.add_channel_impl(cg_id, prev_cn_id, configure, Layout::Auto)
     }
 
     /// Like [`add_channel_with`](Self::add_channel_with), but never auto-assigns `byte_offset`: the value
@@ -360,7 +372,20 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        self.add_channel_impl(cg_id, prev_cn_id, configure, false)
+        self.add_channel_impl(cg_id, prev_cn_id, configure, Layout::OffsetsKept)
+    }
+
+    /// Write `channel` as it is, for records copied from another file: its
+    /// links must point into this file. The signal data link can be patched in
+    /// later.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn add_channel_copy(
+        &mut self,
+        cg_id: &str,
+        prev_cn_id: Option<&str>,
+        channel: ChannelBlock,
+    ) -> Result<String, MdfError> {
+        self.add_channel_impl(cg_id, prev_cn_id, |c| *c = channel, Layout::Copied)
     }
 
     fn add_channel_impl<F>(
@@ -368,7 +393,7 @@ impl MdfWriter {
         cg_id: &str,
         prev_cn_id: Option<&str>,
         configure: F,
-        auto_offset: bool,
+        layout: Layout,
     ) -> Result<String, MdfError>
     where
         F: FnOnce(&mut ChannelBlock),
@@ -378,16 +403,17 @@ impl MdfWriter {
 
         let mut ch = ChannelBlock::default();
         configure(&mut ch);
-        if ch.bit_count == 0 {
+        let copied = layout == Layout::Copied;
+        if ch.bit_count == 0 && !copied {
             ch.bit_count = ch.data_type.default_bits();
         }
         // A VLSD channel's record slot is always a u64 offset into the ##SD
         // stream, regardless of the payload data type.
-        if ch.channel_type == 1 {
+        if ch.channel_type == 1 && !copied {
             ch.bit_count = 64;
         }
         if let Some(off) = self.cg_offsets.get_mut(cg_id) {
-            if auto_offset && ch.byte_offset == 0 {
+            if layout == Layout::Auto && ch.byte_offset == 0 {
                 ch.byte_offset = *off as u32;
             }
             let used = (ch.bit_offset as usize + ch.bit_count as usize).div_ceil(8);
