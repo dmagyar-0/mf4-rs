@@ -78,7 +78,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
-use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::common::{check_stored_lengths, read_string_block_via_reader, BlockHeader, BlockParse};
 use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
 use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::data_list_block::DataListBlock;
@@ -472,6 +472,11 @@ struct SrcBlock {
 }
 
 impl SrcBlock {
+    /// The block's position in the file: `(start, length)`.
+    fn stored(&self) -> (u64, u64) {
+        self.zip.unwrap_or((self.data_offset - HDR, self.len + HDR))
+    }
+
     /// The data block at `addr` with header `header`: uncompressed, or a
     /// `##DZ` block (whose fixed fields are read) replacing a block that
     /// `leaf` accepts.
@@ -488,14 +493,14 @@ impl SrcBlock {
             let info = DzInfo::from_bytes(&reader.read_range(addr, DZ_HEADER_LEN)?)?;
             let org = info.org_block_id();
             return Ok(leaf(org.as_bytes()).map(|kind| SrcBlock {
-                data_offset: addr + DZ_HEADER_LEN,
+                data_offset: addr.saturating_add(DZ_HEADER_LEN),
                 len: info.org_data_length,
                 kind,
                 zip: Some((addr, header.block_len)),
             }));
         }
         Ok(leaf(header.id.as_bytes()).map(|kind| SrcBlock {
-            data_offset: addr + HDR,
+            data_offset: addr.saturating_add(HDR),
             len: header.block_len.saturating_sub(HDR),
             kind,
             zip: None,
@@ -792,6 +797,8 @@ where
             }
             next = list.next;
         }
+        check_blocks(reader, &out.blocks)?;
+        check_blocks(reader, &out.inval_blocks)?;
         return Ok(out);
     }
     collect_chain(reader, addr, &mut out.blocks, |id| match id {
@@ -799,6 +806,7 @@ where
         b"##DV" => Some(BlockKind::Dv),
         _ => None,
     })?;
+    check_blocks(reader, &out.blocks)?;
     Ok(out)
 }
 
@@ -809,6 +817,7 @@ where
 {
     let mut out = Vec::new();
     collect_chain(reader, addr, &mut out, |id| (id == b"##SD").then_some(BlockKind::Dt))?;
+    check_blocks(reader, &out)?;
     Ok(out)
 }
 
@@ -855,6 +864,20 @@ where
         }
     }
     Ok(())
+}
+
+/// Refuse blocks that lie outside the file or are listed repeatedly: the
+/// output is laid out (and, in memory, allocated) from these lengths before
+/// any data is read. The file's length is not known here, so the last byte the
+/// blocks claim is read instead.
+fn check_blocks<R>(reader: &mut R, blocks: &[SrcBlock]) -> Result<(), MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let end = blocks.iter().map(|b| b.stored()).map(|(at, len)| at.saturating_add(len)).max();
+    let Some(end) = end.filter(|&e| e > 0) else { return Ok(()) };
+    reader.read_range(end - 1, 1)?;
+    check_stored_lengths(blocks.iter().map(|b| b.stored().1), end)
 }
 
 fn unsupported_block(id: &str, addr: u64) -> MdfError {
@@ -1552,6 +1575,9 @@ fn insert_missing_cc_range(data: &mut Vec<u8>) {
 #[derive(Default)]
 struct Copier {
     memo: HashMap<u64, u64>,
+    /// Bytes copied so far, and the end of the last block copied (in the source).
+    copied: u64,
+    end: u64,
     visiting: HashSet<u64>,
 }
 
@@ -1589,6 +1615,7 @@ impl Copier {
             _ => return Ok(0),
         }
         self.visiting.insert(addr);
+        self.count(addr, HDR + blk.links.len() as u64 * 8 + blk.data.len() as u64)?;
         for l in blk.links.iter_mut() {
             *l = self.copy_inner(reader, buf, *l, depth + 1)?;
         }
@@ -1599,6 +1626,17 @@ impl Copier {
         let out = buf.alloc(&assemble(&blk.id, &blk.links, &blk.data));
         self.memo.insert(addr, out);
         Ok(out)
+    }
+
+    /// Count a copied source block. Blocks do not overlap, so the copies
+    /// cannot exceed the file's length unless block lengths are forged.
+    fn count(&mut self, addr: u64, len: u64) -> Result<(), MdfError> {
+        self.copied = self.copied.saturating_add(len);
+        self.end = self.end.max(addr.saturating_add(len));
+        if self.copied > self.end {
+            return Err(err(format!("block at {addr:#x} overlaps another one")));
+        }
+        Ok(())
     }
 
     /// Copy a `next`-linked `##FH` chain; returns the first and last
@@ -1944,6 +1982,9 @@ where
             .ok_or_else(|| err(format!("##AT block at {addr:#x} has an inconsistent link count")))?;
         let fixed_len = header.block_len.min(links_len + AT_FIXED_DATA);
         let mut fixed = reader.read_range(addr, fixed_len)?;
+        // The output is sized before the payload is read: check that it exists.
+        reader.read_range(addr.saturating_add(header.block_len - 1), 1)?;
+        copier.count(addr, header.block_len)?;
         let next = u64_at(&fixed, HDR as usize);
 
         // Referenced metadata (file name, MIME type, comment) first.

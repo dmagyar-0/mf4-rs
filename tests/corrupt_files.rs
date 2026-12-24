@@ -1,0 +1,372 @@
+//! Corrupt files must give errors: never a panic, a stack overflow, an
+//! endless loop or an allocation out of proportion to the file. `Mdf` and
+//! `MdfIndex` must also agree on what is left.
+
+use std::panic::catch_unwind;
+
+use mf4_rs::block_layout::FileLayout;
+use mf4_rs::blocks::common::DataType;
+use mf4_rs::column::to_column_oriented_bytes;
+use mf4_rs::cut::cut_mdf_by_time;
+use mf4_rs::error::MdfError;
+use mf4_rs::index::SliceRangeReader;
+use mf4_rs::merge::merge_files;
+use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions, Signal};
+
+/// A file built block by block.
+struct File(Vec<u8>);
+
+impl File {
+    fn new() -> Self {
+        let mut bytes = b"MDF     4.10    test    \0\0\0\0\x9a\x01".to_vec();
+        bytes.resize(64, 0);
+        let mut file = File(bytes);
+        file.block(b"##HD", &[0; 6], &[0; 32]);
+        file
+    }
+
+    fn block(&mut self, id: &[u8; 4], links: &[u64], data: &[u8]) -> u64 {
+        self.0.resize(self.0.len().next_multiple_of(8), 0);
+        let addr = self.0.len() as u64;
+        self.0.extend_from_slice(id);
+        self.0.extend([0; 4]);
+        self.0.extend((24 + links.len() as u64 * 8 + data.len() as u64).to_le_bytes());
+        self.0.extend((links.len() as u64).to_le_bytes());
+        links.iter().for_each(|l| self.0.extend(l.to_le_bytes()));
+        self.0.extend_from_slice(data);
+        addr
+    }
+
+    fn text(&mut self, text: &str) -> u64 {
+        self.block(b"##TX", &[], format!("{text}\0").as_bytes())
+    }
+
+    fn set(&mut self, at: u64, value: u64) {
+        self.0[at as usize..at as usize + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// `links`: next channel, `##CA`, conversion.
+    fn channel(&mut self, name: &str, kind: (u8, u8), bits: u32, links: [u64; 3]) -> u64 {
+        let name = self.text(name);
+        let mut data = vec![kind.0, kind.1, 0, 0, 0, 0, 0, 0];
+        data.extend(bits.to_le_bytes());
+        data.resize(72, 0);
+        self.block(b"##CN", &[links[0], links[1], name, 0, links[2], 0, 0, 0], &data)
+    }
+
+    /// The `##CG` of a one-group `##DG` with the record count `cycles`.
+    fn group(&mut self, channel: u64, data: u64, cycles: u64, record: u32) -> u64 {
+        let mut fixed = vec![0; 8];
+        fixed.extend(cycles.to_le_bytes());
+        fixed.extend([0; 8]);
+        fixed.extend(record.to_le_bytes());
+        fixed.extend([0; 4]);
+        let cg = self.block(b"##CG", &[0, channel, 0, 0, 0, 0], &fixed);
+        let dg = self.block(b"##DG", &[0, cg, data, 0], &[0; 8]);
+        self.set(64 + 24, dg);
+        cg
+    }
+}
+
+/// `##CC` data: type, reference and value counts, then the values.
+fn conversion(kind: u8, refs: u16, values: &[f64]) -> Vec<u8> {
+    let mut data = vec![kind, 0, 0, 0];
+    data.extend(refs.to_le_bytes());
+    data.extend((values.len() as u16).to_le_bytes());
+    data.extend([0; 16]);
+    values.iter().for_each(|v| data.extend(v.to_le_bytes()));
+    data
+}
+
+fn index_values(bytes: &[u8], index: &MdfIndex, name: &str) -> Result<Vec<f64>, MdfError> {
+    index.open(SliceRangeReader::new(bytes.to_vec())).values(name, None)
+}
+
+/// `values` of `name` through `Mdf` and every kind of index build.
+fn all_values(bytes: &[u8], name: &str) -> Vec<Result<Vec<f64>, MdfError>> {
+    let ranged = |b: &[u8]| MdfIndex::from_range_reader(&mut SliceRangeReader::new(b.to_vec()), b.len() as u64);
+    vec![
+        Mdf::from_bytes(bytes.to_vec()).and_then(|m| m.values(name, None)),
+        MdfIndex::from_bytes(bytes.to_vec()).and_then(|i| index_values(bytes, &i, name)),
+        ranged(bytes).and_then(|i| index_values(bytes, &i, name)),
+    ]
+}
+
+/// Eight records of channel `A` (one byte each) with the conversion at `cc`.
+fn converted(mut file: File, cc: u64) -> Vec<u8> {
+    let cn = file.channel("A", (0, 0), 8, [0, 0, cc]);
+    let dt = file.block(b"##DT", &[], &[1; 8]);
+    file.group(cn, dt, 8, 1);
+    file.0
+}
+
+/// Cut, merge and column-convert `bytes`; only the way they fail matters.
+fn rewrite(bytes: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::write(path("in"), bytes).unwrap();
+    let _ = cut_mdf_by_time(&path("in"), &path("cut"), 0.1, 0.3);
+    let _ = merge_files(&path("merged"), &path("in"), &path("in"));
+    let _ = to_column_oriented_bytes(bytes, &Default::default());
+}
+
+#[test]
+fn a_conversion_referring_to_itself_is_an_error() {
+    let mut file = File::new();
+    let cc = file.block(b"##CC", &[0; 6], &conversion(7, 2, &[5.0]));
+    file.set(cc + 24 + 5 * 8, cc); // the default
+    let bytes = converted(file, cc);
+    for result in all_values(&bytes, "A") {
+        assert!(matches!(result, Err(MdfError::ConversionChainCycle { .. })), "{result:?}");
+    }
+    // Raw values need no conversion.
+    let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(mdf.read("A", &ReadOptions::new().raw(true)).unwrap().values.len(), 8);
+    assert!(FileLayout::from_bytes(&bytes).is_ok());
+    rewrite(&bytes);
+}
+
+#[test]
+fn conversions_sharing_references_are_not_expanded_without_limit() {
+    let mut file = File::new();
+    let mut next = file.text("leaf");
+    for _ in 0..12 {
+        next = file.block(b"##CC", &[&[0; 4][..], &[next; 8]].concat(), &conversion(7, 8, &[0.0; 8]));
+    }
+    let bytes = converted(file, next);
+    for result in all_values(&bytes, "A") {
+        assert!(result.unwrap_err().to_string().contains("too much data"));
+    }
+    rewrite(&bytes);
+}
+
+#[test]
+fn deep_conversion_chains_do_not_overflow_the_stack() {
+    let mut file = File::new();
+    let mut next = 0;
+    for _ in 0..20_000 {
+        next = file.block(b"##CC", &[0, 0, 0, 0, 0, next], &conversion(7, 2, &[5.0]));
+    }
+    let bytes = converted(file, next);
+    for result in all_values(&bytes, "A") {
+        assert!(result.is_err());
+    }
+    let _ = FileLayout::from_bytes(&bytes);
+    rewrite(&bytes);
+}
+
+#[test]
+fn addresses_and_lengths_near_the_maximum_are_errors() {
+    let mut file = File::new();
+    let cc = file.block(b"##CC", &[0; 4], &conversion(1, 0, &[0.0, 2.0]));
+    let bytes = converted(file, cc);
+    assert_eq!(all_values(&bytes, "A").pop().unwrap().unwrap(), [2.0; 8]);
+    // Every 8-byte word that is a link, a length or a link count.
+    for at in (64..bytes.len() - 8).step_by(8) {
+        for value in [u64::MAX, u64::MAX - 23, i64::MAX as u64, bytes.len() as u64 - 8] {
+            let mut corrupt = bytes.clone();
+            corrupt[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            all_values(&corrupt, "A");
+            let _ = FileLayout::from_bytes(&corrupt).map(|l| l.to_json());
+            if at % 32 == 0 {
+                rewrite(&corrupt);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_record_count_comes_from_the_stored_data() {
+    // The group's cycle count is wrong (0: a recording never finalized).
+    for cycles in [0, 3, 8, u64::MAX] {
+        let mut file = File::new();
+        let value = file.channel("A", (0, 0), 8, [0; 3]);
+        let time = file.channel("t", (3, 1), 0, [value, 0, 0]);
+        let dt = file.block(b"##DT", &[], &[1; 8]);
+        file.group(time, dt, cycles, 1);
+        let bytes = file.0;
+        for name in ["A", "t"] {
+            for result in all_values(&bytes, name) {
+                assert_eq!(result.unwrap().len(), 8, "{name}, {cycles} cycles");
+            }
+        }
+        let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+        let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+        let mut reader = index.open(SliceRangeReader::new(bytes));
+        for options in [ReadOptions::new().time(Some(2.0), Some(4.0)), ReadOptions::new().records(2, 3)] {
+            let (a, b) = (mdf.read("A", &options).unwrap(), reader.read("A", &options).unwrap());
+            assert_eq!((a.timestamps.as_slice(), a.values.len()), (&[2.0, 3.0, 4.0][..], 3));
+            assert!(same(&a, &b), "{a:?}\n{b:?}");
+        }
+        let range = mdf.time_range("A", None).unwrap();
+        assert_eq!(range.as_ref().map(|r| (r.start, r.end)), Some((0.0, 7.0)));
+        assert_eq!(range, reader.time_range("A", None).unwrap());
+    }
+}
+
+#[test]
+fn a_virtual_channel_cannot_claim_unlimited_records() {
+    let file = |cycles| {
+        let mut file = File::new();
+        let time = file.channel("t", (3, 1), 0, [0; 3]);
+        file.group(time, 0, cycles, 0);
+        file.0
+    };
+    for result in all_values(&file(1000), "t") {
+        assert_eq!(result.unwrap().len(), 1000);
+    }
+    let bytes = file(1 << 40);
+    for result in all_values(&bytes, "t") {
+        assert!(result.unwrap_err().to_string().contains("record windows"));
+    }
+    // Windows still work.
+    let options = ReadOptions::new().records(1 << 39, 2);
+    let mdf = Mdf::from_bytes(bytes.clone()).unwrap().read("t", &options).unwrap();
+    let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    assert!(same(&mdf, &index.open(SliceRangeReader::new(bytes.clone())).read("t", &options).unwrap()));
+    assert_eq!(mdf.values.len(), 2);
+    rewrite(&bytes);
+}
+
+#[test]
+fn array_channels_have_a_limit_per_file() {
+    // 100 channels share one array of 65,536 elements; 16 KB in total.
+    let mut file = File::new();
+    let mut ca = vec![0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    ca.extend(65_536u64.to_le_bytes());
+    let ca = file.block(b"##CA", &[0], &ca);
+    let mut next = 0;
+    for _ in 0..100 {
+        next = file.channel("A", (0, 0), 8, [next, ca, 0]);
+    }
+    file.group(next, 0, 0, 65_536);
+    let count = Mdf::from_bytes(file.0.clone()).unwrap().channel_names().unwrap().len();
+    // 2^18 elements, i.e. four arrays; the others stay one channel each.
+    assert_eq!(count, 4 * 65_536 + 96);
+    let index = MdfIndex::from_bytes(file.0.clone()).unwrap();
+    assert_eq!(index.channel_groups[0].channels.len(), count);
+}
+
+#[test]
+fn data_blocks_listed_repeatedly_are_refused() {
+    let mut file = File::new();
+    let cn = file.channel("A", (0, 0), 8, [0; 3]);
+    let dt = file.block(b"##DT", &[], &[1; 4096]);
+    let mut dl = vec![0; 8];
+    dl[4..].copy_from_slice(&1000u32.to_le_bytes());
+    dl.resize(8 + 8 * 1000, 0);
+    let list = file.block(b"##DL", &[&[0][..], &[dt; 1000]].concat(), &dl);
+    file.group(cn, list, 4_096_000, 1);
+    for result in all_values(&file.0, "A") {
+        assert!(result.unwrap_err().to_string().contains("listed repeatedly"));
+    }
+    assert!(to_column_oriented_bytes(&file.0, &Default::default()).is_err());
+}
+
+#[test]
+fn a_forged_length_does_not_size_the_column_output() {
+    let mut file = File::new();
+    let cn = file.channel("A", (0, 0), 8, [0; 3]);
+    let dt = file.block(b"##DT", &[], &[1; 64]);
+    file.group(cn, dt, 64, 1);
+    file.set(dt + 8, 1 << 40);
+    assert!(to_column_oriented_bytes(&file.0, &Default::default()).is_err());
+}
+
+/// A file with most of what the crate can write.
+fn sample() -> Vec<u8> {
+    use mf4_rs::DecodedValue::{Float, String, UnsignedInteger};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.mf4");
+    let mut w = MdfWriter::new(path.to_str().unwrap()).unwrap();
+    w.init_mdf_file().unwrap();
+    for name in ["G1", "G2"] {
+        let g = w.add_channel_group(Some(name)).unwrap();
+        w.add_time_channel(&g, "Time").unwrap();
+        let linear = w.add_float_channel(&g, "Linear").unwrap();
+        w.add_linear_conversion(&linear, 1.0, 2.0).unwrap();
+        let state = w.add_channel(&g, "State", DataType::UnsignedIntegerLE).unwrap();
+        w.add_value_to_text_conversion(&state, &[(1, "on"), (2, "off")], "other").unwrap();
+        w.add_string_channel(&g, "Text").unwrap();
+        w.start_data_block(&g).unwrap();
+        for i in 0..20u64 {
+            let text = "x".repeat(i as usize % 5);
+            w.write_record(&g, &[Float(i as f64 * 0.1), Float(i as f64), UnsignedInteger(i % 4), String(text)]).unwrap();
+        }
+        w.finish_data_block(&g).unwrap();
+    }
+    w.add_attachment("a.txt", b"hello hello hello", Some("text/plain"), None, true).unwrap();
+    w.finalize().unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// Every read of the file, through `Mdf` and an index; equal where both work.
+fn read_everything(bytes: &[u8]) {
+    let _ = FileLayout::from_bytes(bytes).map(|l| l.to_json());
+    let mdf = Mdf::from_bytes(bytes.to_vec());
+    let index = MdfIndex::from_bytes(bytes.to_vec());
+    let ranged = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.to_vec()), bytes.len() as u64);
+    if let Ok(mdf) = &mdf {
+        let _ = (mdf.groups(), mdf.attachments(), mdf.attachment_data(0));
+    }
+    for name in ["Time", "Linear", "State", "Text"] {
+        for group in ["G1", "G2"] {
+            for window in [ReadOptions::new(), ReadOptions::new().time(Some(0.3), Some(0.9)), ReadOptions::new().records(2, 5)] {
+                let options = window.group(group);
+                let direct = mdf.as_ref().ok().and_then(|m| m.read(name, &options).ok());
+                for index in [&index, &ranged].into_iter().flatten() {
+                    let indexed = index.open(SliceRangeReader::new(bytes.to_vec())).read(name, &options).ok();
+                    if let (Some(a), Some(b)) = (&direct, indexed) {
+                        assert!(same(a, &b), "{name} {group}: {a:?}\n{b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Equality with `NaN` equal to itself.
+fn same(a: &Signal, b: &Signal) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
+
+#[test]
+fn random_mutations_never_panic() {
+    let sample = sample();
+    assert_eq!(all_values(&sample, "Linear").pop().unwrap().unwrap()[1], 3.0);
+    let headers: Vec<usize> = (0..sample.len() - 4).step_by(8).filter(|&i| &sample[i..i + 2] == b"##").collect();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for round in 0..1500 {
+        let mut bytes = sample.clone();
+        let mut changes = Vec::new();
+        for _ in 0..1 + random(3) {
+            let at = headers[random(headers.len())] + 8 + random(20) * 8 + if random(3) == 0 { random(8) } else { 0 };
+            let width = [1, 2, 4, 8][random(4)];
+            let value = match random(6) {
+                0 => u64::MAX - random(64) as u64,
+                1 => random(64) as u64,
+                2 => 1 << random(64),
+                3 => headers[random(headers.len())] as u64,
+                4 => i64::MAX as u64,
+                _ => random(usize::MAX) as u64,
+            };
+            if at + width <= bytes.len() {
+                bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+                changes.push((at, width, value));
+            }
+        }
+        let ok = catch_unwind(|| {
+            read_everything(&bytes);
+            if round % 10 == 0 {
+                rewrite(&bytes);
+            }
+        });
+        assert!(ok.is_ok(), "round {round}: {changes:x?}");
+    }
+}

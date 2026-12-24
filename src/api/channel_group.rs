@@ -61,7 +61,7 @@ impl<'a> ChannelGroup<'a> {
             .iter()
             .find(|c| matches!(c.block.channel_type, 2 | 3))
         {
-            return Some(Channel::new(&raw.block, self.raw_data_group, self.raw_channel_group, raw, self.mmap));
+            return Some(Channel::in_file(&raw.block, self.raw_data_group, self.raw_channel_group, self.mmap, self.file_groups));
         }
         let target = self.raw_channel_group.block.master_cg_addr;
         if target == 0 {
@@ -71,7 +71,7 @@ impl<'a> ChannelGroup<'a> {
             for cg in &dg.channel_groups {
                 if cg.addr == target {
                     let raw = cg.raw_channels.iter().find(|c| matches!(c.block.channel_type, 2 | 3))?;
-                    return Some(Channel::new(&raw.block, dg, cg, raw, self.mmap));
+                    return Some(Channel::in_file(&raw.block, dg, cg, self.mmap, self.file_groups));
                 }
             }
         }
@@ -102,12 +102,12 @@ impl<'a> ChannelGroup<'a> {
 
         let mut channels = Vec::new();
         for raw_channel in &self.raw_channel_group.raw_channels {
-            let channel = Channel::new(
+            let channel = Channel::in_file(
                 &raw_channel.block,
                 self.raw_data_group,
                 self.raw_channel_group,
-                raw_channel,
                 self.mmap,
+                self.file_groups,
             );
             channels.push(channel);
         }

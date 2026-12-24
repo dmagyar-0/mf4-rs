@@ -105,7 +105,7 @@ const lazySpeed = await index.read("Speed");               // range requests hap
 
 | Contract | `Mdf` | `MdfIndex` | Notes |
 |---|---|---|---|
-| `from_file(path)` | ✓ | ✓ | TypeScript: Node only. For `MdfIndex` the file becomes the source. |
+| `from_file(path)` | ✓ | ✓ | TypeScript: Node only. For `MdfIndex` the file becomes the source. Rust and Python map the file into memory: it must not be modified or truncated while the `Mdf` is open or an index reads it (values can change, and a truncation can terminate the process). Replacing it by a rename is safe. |
 | `from_bytes(data)` | ✓ | ✓ | Python and Rust `MdfIndex`: no source is attached; TypeScript binds the bytes as the source. |
 | `from_url(url)` | ✓ downloads the whole file | ✓ fetches **only metadata**; the URL becomes the source | Rust needs the `http` feature. |
 | `from_json(json)` | | ✓ | Reload a serialised index. The source is not part of the JSON. |

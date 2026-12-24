@@ -3,8 +3,8 @@ use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_channel::RawChannel;
 use crate::blocks::{
-    common::{BlockHeader, BlockParse, read_string_block},
-    channel_array_block::{self, ChannelArrayBlock},
+    common::{BlockParse, block_at, bytes_from, read_string_block},
+    channel_array_block::{self, ChannelArrayBlock, ElementBudget},
     channel_block::ChannelBlock,
     channel_group_block::ChannelGroupBlock,
     data_group_block::DataGroupBlock,
@@ -45,14 +45,17 @@ impl MdfFile {
 
     /// Parse an MDF file from a given file path.
     ///
+    /// The file must not be modified or truncated while this value
+    /// lives: an outside
+    /// write can change values already handed out, and a truncation can
+    /// terminate the process (`SIGBUS`). Replacing the file (writing a new
+    /// one and renaming it) is safe. `parse_from_bytes`
+    /// maps nothing.
+    ///
     /// Not available on `wasm32-unknown-unknown`; use [`parse_from_bytes`] instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn parse_from_file(path: &str) -> Result<Self, MdfError> {
-        use memmap2::Mmap;
-        use std::fs::File;
-
-        let file = File::open(path)?;
-        let mmap = unsafe { Mmap::map(&file)? };
+        let mmap = crate::mapping::map(&std::fs::File::open(path)?)?;
         Self::parse_from_slice(&mmap[..]).map(|(identification, header, data_groups)| Self {
             identification,
             header,
@@ -109,6 +112,7 @@ impl MdfFile {
         let identification = IdentificationBlock::from_bytes(&data[0..64])?;
         let header = HeaderBlock::from_bytes(&data[64..64 + 104])?;
 
+        let mut element_budget = ElementBudget::new(data.len() as u64);
         let mut data_groups = Vec::new();
         let mut dg_addr = header.first_dg_addr;
         let mut visited_dg = std::collections::HashSet::new();
@@ -119,14 +123,7 @@ impl MdfFile {
                     dg_addr
                 )));
             }
-            let dg_offset = dg_addr as usize;
-            let dg_bytes = data.get(dg_offset..).ok_or(MdfError::TooShortBuffer {
-                actual:   data.len(),
-                expected: dg_offset.saturating_add(64),
-                file:     file!(),
-                line:     line!(),
-            })?;
-            let data_group_block = DataGroupBlock::from_bytes(dg_bytes)?;
+            let data_group_block = DataGroupBlock::from_bytes(bytes_from(data, dg_addr, 64)?)?;
             let next_dg_addr = data_group_block.next_dg_addr;
 
             let mut next_cg_addr = data_group_block.first_cg_addr;
@@ -140,19 +137,13 @@ impl MdfFile {
                     )));
                 }
                 let cg_addr = next_cg_addr;
-                let offset = next_cg_addr as usize;
-                let cg_bytes = data.get(offset..).ok_or(MdfError::TooShortBuffer {
-                    actual:   data.len(),
-                    expected: offset.saturating_add(104),
-                    file:     file!(),
-                    line:     line!(),
-                })?;
-                let mut channel_group_block = ChannelGroupBlock::from_bytes(cg_bytes)?;
+                let mut channel_group_block = ChannelGroupBlock::from_bytes(bytes_from(data, cg_addr, 104)?)?;
                 next_cg_addr = channel_group_block.next_cg_addr;
                 let channels = expand_array_channels(
                     channel_group_block.read_channels(data)?,
                     data,
                     channel_group_block.samples_byte_nr,
+                    &mut element_budget,
                 )?;
 
                 let raw_channels: Vec<RawChannel> = channels
@@ -192,13 +183,14 @@ fn expand_array_channels(
     channels: Vec<ChannelBlock>,
     data: &[u8],
     record_bytes: u32,
+    budget: &mut ElementBudget,
 ) -> Result<Vec<ChannelBlock>, MdfError> {
     if channels.iter().all(|c| c.component_addr == 0) {
         return Ok(channels);
     }
     let mut out = Vec::with_capacity(channels.len());
     for channel in channels {
-        match array_elements(&channel, data, record_bytes) {
+        match array_elements(&channel, data, record_bytes, budget) {
             Some(elements) => out.extend(elements),
             None => out.push(channel),
         }
@@ -206,17 +198,20 @@ fn expand_array_channels(
     Ok(out)
 }
 
-fn array_elements(channel: &ChannelBlock, data: &[u8], record_bytes: u32) -> Option<Vec<ChannelBlock>> {
-    let addr = usize::try_from(channel.component_addr).ok()?;
-    if addr == 0 {
+fn array_elements(
+    channel: &ChannelBlock,
+    data: &[u8],
+    record_bytes: u32,
+    budget: &mut ElementBudget,
+) -> Option<Vec<ChannelBlock>> {
+    if channel.component_addr == 0 {
         return None;
     }
-    let header = BlockHeader::from_bytes(data.get(addr..addr.checked_add(24)?)?).ok()?;
+    let (header, block) = block_at(data, channel.component_addr).ok()?;
     if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN {
         return None;
     }
-    let end = addr.checked_add(usize::try_from(header.block_len).ok()?)?;
-    let ca = ChannelArrayBlock::from_bytes(data.get(addr..end)?).ok()?;
+    let ca = ChannelArrayBlock::from_bytes(block).ok()?;
     let name = read_string_block(data, channel.name_addr).ok()?.unwrap_or_default();
-    ca.element_channels(channel, &name, record_bytes)
+    budget.expand(&ca, channel, &name, record_bytes)
 }

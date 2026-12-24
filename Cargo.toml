@@ -57,6 +57,10 @@ wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 serde-wasm-bindgen = { version = "0.6", optional = true }
 
+# Only `src/mapping.rs` (memory maps) may opt out.
+[lints.rust]
+unsafe_code = "deny"
+
 [dev-dependencies]
 tiny_http = "0.12"
 tempfile = "3"

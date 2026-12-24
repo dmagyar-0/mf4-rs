@@ -1,5 +1,6 @@
 use crate::blocks::conversion::base::ConversionBlock;
-use crate::blocks::common::{BlockHeader, read_string_block, BlockParse};
+use crate::blocks::common::{read_string_block, slice_at, BlockHeader};
+use super::text::nested_at;
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
 
@@ -9,13 +10,10 @@ use crate::parsing::decoder::DecodedValue;
 /// missing, NIL, or outside the bounds of `file_data` — e.g. during index
 /// reads where `file_data` is empty.
 fn read_name_checked(addr: Option<u64>, file_data: &[u8]) -> Result<Option<String>, MdfError> {
-    if let Some(a) = addr {
-        let off = a as usize;
-        if a != 0 && off.saturating_add(24) <= file_data.len() {
-            return read_string_block(file_data, a);
-        }
+    match addr {
+        Some(a) if slice_at(file_data, a, 24).is_ok() => read_string_block(file_data, a),
+        _ => Ok(None),
     }
-    Ok(None)
 }
 
 pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
@@ -66,8 +64,7 @@ pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_da
 
         // Fallback to legacy behavior if no resolved data (for backward compatibility)
         // Note: This should rarely be used now that we have deep resolution
-        let off = link_addr as usize;
-        if off + 24 > file_data.len() {
+        let Ok(header) = slice_at(file_data, link_addr, 24) else {
             // If we can't access the data, try default conversion as last resort
             if let Some(default_conversion) = block.get_default_conversion() {
                 let decoded_masked = default_conversion.apply_decoded(DecodedValue::UnsignedInteger(masked), &[])?;
@@ -76,9 +73,9 @@ pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_da
                 }
             }
             continue;
-        }
+        };
 
-        let hdr = BlockHeader::from_bytes(&file_data[off..off+24])?;
+        let hdr = BlockHeader::from_bytes(header)?;
         if hdr.id == "##TX" {
             // Direct ##TX reference: append the text bytes (asammdf behavior).
             if let Some(text) = read_string_block(file_data, link_addr)? {
@@ -88,11 +85,8 @@ pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_da
         }
         if &hdr.id != "##CC" { continue; }
 
-        // Create nested conversion but don't do deep resolution to avoid double work
-        // since this is fallback code that should rarely execute
-        let mut nested = ConversionBlock::from_bytes(&file_data[off..])?;
-        let _ = nested.resolve_formula(file_data);
-        let decoded_masked = nested.apply_decoded(DecodedValue::UnsignedInteger(masked), file_data)?;
+        let nested = nested_at(file_data, link_addr)?;
+        let decoded_masked = nested.apply_decoded(DecodedValue::UnsignedInteger(masked), &[])?;
         if let DecodedValue::String(s) = decoded_masked {
             let part = match read_name_checked(nested.cc_tx_name, file_data)? {
                 Some(name) => format!("{} = {}", name, s),

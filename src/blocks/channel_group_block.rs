@@ -1,6 +1,6 @@
 use byteorder::{ByteOrder, LittleEndian};
 
-use crate::blocks::common::BlockHeader;
+use crate::blocks::common::{bytes_from, BlockHeader};
 use crate::blocks::common::BlockParse;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::error::MdfError;
@@ -195,14 +195,7 @@ impl ChannelGroupBlock {
                     current_ch_addr
                 )));
             }
-            let ch_offset = current_ch_addr as usize;
-            let bytes = mmap.get(ch_offset..).ok_or(MdfError::TooShortBuffer {
-                actual:   mmap.len(),
-                expected: ch_offset.saturating_add(160),
-                file:     file!(),
-                line:     line!(),
-            })?;
-            let mut channel = ChannelBlock::from_bytes(bytes)?;
+            let mut channel = ChannelBlock::from_bytes(bytes_from(mmap, current_ch_addr, 160)?)?;
             channel.resolve_conversion(mmap)?;
             current_ch_addr = channel.next_ch_addr;
             channels.push(channel);

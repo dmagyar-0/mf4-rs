@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::blocks::common::{BlockHeader, BlockParse};
+use crate::blocks::common::{block_at, BlockParse};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
@@ -25,40 +25,50 @@ pub(crate) fn clone_block_to_writer(
     src_addr: u64,
     cache: &mut HashMap<u64, u64>,
 ) -> Result<u64, MdfError> {
+    clone_nested(writer, mmap, src_addr, cache, 0)
+}
+
+/// Deepest chain of conversions that can be copied; one this deep cannot be
+/// resolved by any reader, and following it further could overflow the stack.
+const MAX_CLONE_DEPTH: usize = 64;
+
+fn clone_nested(
+    writer: &mut MdfWriter,
+    mmap: &[u8],
+    src_addr: u64,
+    cache: &mut HashMap<u64, u64>,
+    depth: usize,
+) -> Result<u64, MdfError> {
+    if depth > MAX_CLONE_DEPTH {
+        return Err(MdfError::ConversionChainTooDeep { max_depth: MAX_CLONE_DEPTH });
+    }
     if src_addr == 0 {
         return Ok(0);
     }
     if let Some(&dst) = cache.get(&src_addr) {
         return Ok(dst);
     }
-    let Ok(offset) = usize::try_from(src_addr) else { return Ok(0) };
-    let Some(header_bytes) = offset.checked_add(24).and_then(|end| mmap.get(offset..end)) else {
-        return Ok(0);
-    };
-    let header = BlockHeader::from_bytes(header_bytes)?;
-    let Ok(total_len) = usize::try_from(header.block_len) else { return Ok(0) };
-    if total_len < 24 || offset.checked_add(total_len).is_none_or(|end| end > mmap.len()) {
-        return Ok(0);
-    }
+    // A link outside the file is dropped.
+    let Ok((header, block)) = block_at(mmap, src_addr) else { return Ok(0) };
 
     let dst = match header.id.as_str() {
         "##TX" | "##MD" => {
             // Leaf blocks with no outgoing links: copy raw bytes verbatim.
-            writer.write_block(&mmap[offset..offset + total_len])?
+            writer.write_block(block)?
         }
         "##SI" => {
-            let src_block = SourceBlock::from_bytes(&mmap[offset..offset + total_len])?;
+            let src_block = SourceBlock::from_bytes(block)?;
             // Reserve the cache slot before recursing to break cycles.
             cache.insert(src_addr, 0);
-            let new_name = clone_block_to_writer(writer, mmap, src_block.name_addr, cache)?;
-            let new_path = clone_block_to_writer(writer, mmap, src_block.path_addr, cache)?;
+            let new_name = clone_nested(writer, mmap, src_block.name_addr, cache, depth + 1)?;
+            let new_path = clone_nested(writer, mmap, src_block.path_addr, cache, depth + 1)?;
             let new_comment =
-                clone_block_to_writer(writer, mmap, src_block.comment_addr, cache)?;
+                clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
             // SourceBlock has no `to_bytes`, so patch the original block's
             // bytes in place. The link layout is fixed: name/path/comment at
             // offsets 24/32/40 (only the slots actually referenced by
             // `header.links_nr` are touched).
-            let mut bytes = mmap[offset..offset + total_len].to_vec();
+            let mut bytes = block.to_vec();
             let link_count = header.links_nr as usize;
             if link_count >= 1 {
                 bytes[24..32].copy_from_slice(&new_name.to_le_bytes());
@@ -72,35 +82,15 @@ pub(crate) fn clone_block_to_writer(
             writer.write_block(&bytes)?
         }
         "##CC" => {
-            let src_block = ConversionBlock::from_bytes(&mmap[offset..offset + total_len])?;
+            let src_block = ConversionBlock::from_bytes(block)?;
             cache.insert(src_addr, 0);
-            let new_tx_name = clone_block_to_writer(
-                writer,
-                mmap,
-                src_block.cc_tx_name.unwrap_or(0),
-                cache,
-            )?;
-            let new_md_unit = clone_block_to_writer(
-                writer,
-                mmap,
-                src_block.cc_md_unit.unwrap_or(0),
-                cache,
-            )?;
-            let new_md_comment = clone_block_to_writer(
-                writer,
-                mmap,
-                src_block.cc_md_comment.unwrap_or(0),
-                cache,
-            )?;
-            let new_cc_inverse = clone_block_to_writer(
-                writer,
-                mmap,
-                src_block.cc_cc_inverse.unwrap_or(0),
-                cache,
-            )?;
+            let new_tx_name = clone_nested(writer, mmap, src_block.cc_tx_name.unwrap_or(0), cache, depth + 1)?;
+            let new_md_unit = clone_nested(writer, mmap, src_block.cc_md_unit.unwrap_or(0), cache, depth + 1)?;
+            let new_md_comment = clone_nested(writer, mmap, src_block.cc_md_comment.unwrap_or(0), cache, depth + 1)?;
+            let new_cc_inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1)?;
             let mut new_refs = Vec::with_capacity(src_block.cc_ref.len());
             for &r in &src_block.cc_ref {
-                new_refs.push(clone_block_to_writer(writer, mmap, r, cache)?);
+                new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
             }
             let new_cc = ConversionBlock {
                 header: src_block.header.clone(),

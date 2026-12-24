@@ -10,14 +10,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 
-use byteorder::{ByteOrder, LittleEndian};
 use serde::{Deserialize, Serialize};
 
 use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{BlockHeader, BlockParse};
+use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
@@ -320,6 +319,10 @@ fn render_tree_node(
 // Walker implementation
 // ---------------------------------------------------------------------------
 
+/// Deepest nesting of blocks the layout walk follows (conversions referring
+/// to conversions, lists inside lists).
+const MAX_NESTING: usize = 64;
+
 struct Walker<'a> {
     data: &'a [u8],
     visited: HashSet<u64>,
@@ -328,6 +331,7 @@ struct Walker<'a> {
     cg_counter: usize,
     cn_counter: usize,
     at_counter: usize,
+    nesting: usize,
 }
 
 impl<'a> Walker<'a> {
@@ -340,25 +344,26 @@ impl<'a> Walker<'a> {
             cg_counter: 0,
             cn_counter: 0,
             at_counter: 0,
+            nesting: 0,
         }
     }
 
-    /// Return the file bytes starting at `offset`, verifying that at least
-    /// `needed` bytes are available. Prevents slice panics on truncated or
-    /// malformed files with out-of-range link addresses.
-    fn bytes_at(&self, offset: usize, needed: usize) -> Result<&'a [u8], MdfError> {
-        if offset
-            .checked_add(needed)
-            .is_none_or(|end| end > self.data.len())
-        {
-            return Err(MdfError::TooShortBuffer {
-                actual: self.data.len(),
-                expected: offset.saturating_add(needed),
-                file: file!(),
-                line: line!(),
-            });
+    /// The file bytes from `offset` on: at least `needed` of them.
+    fn bytes_at(&self, offset: u64, needed: u64) -> Result<&'a [u8], MdfError> {
+        bytes_from(self.data, offset, needed)
+    }
+
+    /// Run `f` (which may recurse) one level deeper, or skip it past
+    /// [`MAX_NESTING`]: a forged chain of nested blocks must not overflow the
+    /// stack. The blocks skipped show up as a gap.
+    fn nested(&mut self, f: impl FnOnce(&mut Self) -> Result<(), MdfError>) -> Result<(), MdfError> {
+        if self.nesting >= MAX_NESTING {
+            return Ok(());
         }
-        Ok(&self.data[offset..])
+        self.nesting += 1;
+        let result = f(self);
+        self.nesting -= 1;
+        result
     }
 
     fn walk(&mut self) -> Result<(), MdfError> {
@@ -390,8 +395,7 @@ impl<'a> Walker<'a> {
         if offset == 0 {
             return None;
         }
-        let o = usize::try_from(offset).ok()?;
-        let bytes = self.data.get(o..o.checked_add(4)?)?;
+        let bytes = slice_at(self.data, offset, 4).ok()?;
         Some(String::from_utf8_lossy(bytes).to_string())
     }
 
@@ -399,8 +403,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        let hd = HeaderBlock::from_bytes(self.bytes_at(o, 104)?)?;
+        let hd = HeaderBlock::from_bytes(self.bytes_at(offset, 104)?)?;
 
         let links = vec![
             self.make_link("first_dg_addr", hd.first_dg_addr),
@@ -412,7 +415,7 @@ impl<'a> Walker<'a> {
         ];
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + 104,
+            end_offset: offset.saturating_add(104),
             size: 104,
             block_type: "##HD".to_string(),
             description: format!("Header Block (abs_time={} ns, tz={} min)", hd.abs_time, hd.tz_offset),
@@ -453,13 +456,12 @@ impl<'a> Walker<'a> {
         if self.visited.contains(&offset) {
             return Ok(0);
         }
-        let o = usize::try_from(offset).map_err(|_| MdfError::BlockLinkError("##FH link out of range".into()))?;
-        let fh = FileHistoryBlock::from_bytes(self.bytes_at(o, 56)?)?;
+        let fh = FileHistoryBlock::from_bytes(self.bytes_at(offset, 56)?)?;
         let size = fh.header.block_len;
         if size < 56 {
             return Err(MdfError::BlockLinkError(format!("##FH block_len {size} < 56")));
         }
-        self.bytes_at(o, usize::try_from(size).unwrap_or(usize::MAX))?;
+        self.bytes_at(offset, size)?;
         self.visited.insert(offset);
         self.blocks.push(BlockInfo {
             offset,
@@ -484,17 +486,9 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(0);
         }
-        let o = offset as usize;
-        let at = AttachmentBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let at = AttachmentBlock::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = at.header.block_len;
-        if offset.checked_add(size).is_none_or(|end| end > self.data.len() as u64) {
-            return Err(MdfError::TooShortBuffer {
-                actual: self.data.len(),
-                expected: offset.saturating_add(size) as usize,
-                file: file!(),
-                line: line!(),
-            });
-        }
+        self.bytes_at(offset, size)?;
         let links = vec![
             self.make_link("next_at_addr", at.next_at_addr),
             self.make_link("file_name_addr", at.file_name_addr),
@@ -506,7 +500,7 @@ impl<'a> Walker<'a> {
         self.at_counter += 1;
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##AT".to_string(),
             description: format!(
@@ -530,8 +524,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(0);
         }
-        let o = offset as usize;
-        let dg = DataGroupBlock::from_bytes(self.bytes_at(o, 64)?)?;
+        let dg = DataGroupBlock::from_bytes(self.bytes_at(offset, 64)?)?;
         let size = dg.header.block_len;
 
         let links = vec![
@@ -545,7 +538,7 @@ impl<'a> Walker<'a> {
         self.dg_counter += 1;
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##DG".to_string(),
             description: format!("Data Group #{} (record_id_len={})", index, dg.record_id_len),
@@ -592,12 +585,11 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok((0, 0, 0));
         }
-        let o = offset as usize;
-        let cg = ChannelGroupBlock::from_bytes(self.bytes_at(o, 104)?)?;
+        let cg = ChannelGroupBlock::from_bytes(self.bytes_at(offset, 104)?)?;
         let size = cg.header.block_len;
-        let record_size = record_id_len as usize
-            + cg.samples_byte_nr as usize
-            + cg.invalidation_bytes_nr as usize;
+        let record_size = (record_id_len as usize)
+            .saturating_add(cg.samples_byte_nr as usize)
+            .saturating_add(cg.invalidation_bytes_nr as usize);
 
         let mut links = vec![
             self.make_link("next_cg_addr", cg.next_cg_addr),
@@ -615,7 +607,7 @@ impl<'a> Walker<'a> {
         self.cg_counter += 1;
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##CG".to_string(),
             description: format!(
@@ -648,8 +640,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(0);
         }
-        let o = offset as usize;
-        let cn = ChannelBlock::from_bytes(self.bytes_at(o, 160)?)?;
+        let cn = ChannelBlock::from_bytes(self.bytes_at(offset, 160)?)?;
         let size = cn.header.block_len;
 
         let name = read_text_at(self.data, cn.name_addr).unwrap_or_default();
@@ -673,7 +664,7 @@ impl<'a> Walker<'a> {
         self.cn_counter += 1;
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##CN".to_string(),
             description: format!(
@@ -718,8 +709,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        let cc = ConversionBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let cc = ConversionBlock::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = cc.header.block_len;
 
         let mut links = vec![
@@ -739,7 +729,7 @@ impl<'a> Walker<'a> {
 
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##CC".to_string(),
             description: format!("Conversion ({:?})", cc.cc_type),
@@ -750,12 +740,12 @@ impl<'a> Walker<'a> {
         self.walk_text_like(cc.cc_tx_name.unwrap_or(0))?;
         self.walk_text_like(cc.cc_md_unit.unwrap_or(0))?;
         self.walk_text_like(cc.cc_md_comment.unwrap_or(0))?;
-        self.walk_conversion(cc.cc_cc_inverse.unwrap_or(0))?;
+        self.nested(|w| w.walk_conversion(cc.cc_cc_inverse.unwrap_or(0)))?;
         for l in &cc.cc_ref {
             let id = self.peek_id(*l);
             match id.as_deref() {
                 Some("##TX") | Some("##MD") => self.walk_text_like(*l)?,
-                Some("##CC") => self.walk_conversion(*l)?,
+                Some("##CC") => self.nested(|w| w.walk_conversion(*l))?,
                 _ => {}
             }
         }
@@ -770,7 +760,7 @@ impl<'a> Walker<'a> {
         // A `##CA` the readers cannot parse leaves its channel unexpanded
         // there; here it stays unlisted (its bytes show up as a gap) rather
         // than failing the whole layout.
-        let Some(ca) = self.bytes_at(offset as usize, 24).ok().and_then(|b| ChannelArrayBlock::from_bytes(b).ok()) else {
+        let Some(ca) = self.bytes_at(offset, 24).ok().and_then(|b| ChannelArrayBlock::from_bytes(b).ok()) else {
             return Ok(());
         };
         let size = ca.header.block_len;
@@ -781,7 +771,7 @@ impl<'a> Walker<'a> {
         let dims: Vec<String> = ca.dim_sizes.iter().map(|d| d.to_string()).collect();
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##CA".to_string(),
             description: format!(
@@ -797,7 +787,7 @@ impl<'a> Walker<'a> {
             )),
         });
         if self.peek_id(ca.composition_addr).as_deref() == Some("##CA") {
-            self.walk_array(ca.composition_addr)?;
+            self.nested(|w| w.walk_array(ca.composition_addr))?;
         }
         // Axis conversions (`ca_cc_axis_conversion`) are only reachable from
         // here; the other links point at ##DG/##CG/##CN blocks walked
@@ -817,8 +807,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        let si = SourceBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let si = SourceBlock::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = si.header.block_len;
 
         let links = vec![
@@ -828,7 +817,7 @@ impl<'a> Walker<'a> {
         ];
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##SI".to_string(),
             description: format!(
@@ -852,16 +841,13 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let Some((o, header_bytes)) = usize::try_from(offset)
-            .ok()
-            .and_then(|o| Some((o, self.data.get(o..o.checked_add(24)?)?)))
-        else {
+        let Ok(block) = self.bytes_at(offset, 24) else {
             return Ok(());
         };
-        let header = BlockHeader::from_bytes(header_bytes)?;
+        let header = BlockHeader::from_bytes(block)?;
         match header.id.as_str() {
             "##TX" => {
-                let tx = TextBlock::from_bytes(&self.data[o..])?;
+                let tx = TextBlock::from_bytes(block)?;
                 let preview = preview_string(&tx.text, 48);
                 self.blocks.push(BlockInfo {
                     offset,
@@ -874,7 +860,7 @@ impl<'a> Walker<'a> {
                 });
             }
             "##MD" => {
-                let md = MetadataBlock::from_bytes(&self.data[o..])?;
+                let md = MetadataBlock::from_bytes(block)?;
                 let preview = preview_string(&md.xml.replace('\n', " "), 48);
                 self.blocks.push(BlockInfo {
                     offset,
@@ -910,9 +896,24 @@ impl<'a> Walker<'a> {
         invalidation_bytes_nr: u32,
         record_id_len: u8,
     ) -> Result<(), MdfError> {
-        if offset == 0 {
-            return Ok(());
+        // A list may continue in thousands of blocks: follow `next` links in
+        // a loop, not by recursion.
+        let mut offset = offset;
+        while offset != 0 {
+            offset = self.walk_data_block(offset, record_size, invalidation_bytes_nr, record_id_len)?;
         }
+        Ok(())
+    }
+
+    /// One block of a data region; returns the next block of its chain (0 =
+    /// end).
+    fn walk_data_block(
+        &mut self,
+        offset: u64,
+        record_size: Option<usize>,
+        invalidation_bytes_nr: u32,
+        record_id_len: u8,
+    ) -> Result<u64, MdfError> {
         let id = self.peek_id(offset).unwrap_or_default();
         match id.as_str() {
             "##DT" | "##DV" | "##DI" | "##RD" | "##RV" => {
@@ -922,27 +923,26 @@ impl<'a> Walker<'a> {
                 self.record_signal_data_block(offset)?;
             }
             "##DL" => {
-                self.walk_data_list(offset, record_size, invalidation_bytes_nr, record_id_len)?;
+                return self.walk_data_list(offset, record_size, invalidation_bytes_nr, record_id_len);
             }
             "##LD" => {
-                self.walk_list_data(offset)?;
+                return self.walk_list_data(offset);
             }
             "##DZ" => {
                 self.record_compressed_block(offset, record_size)?;
             }
             "##HL" => {
-                self.walk_header_list(offset, record_size, invalidation_bytes_nr, record_id_len)?;
+                return self.walk_header_list(offset);
             }
             "" => {}
             other => {
                 // Unrecognised data block id - record it flat.
                 if self.visited.insert(offset) {
-                    let o = offset as usize;
-                    if o + 24 <= self.data.len() {
-                        let header = BlockHeader::from_bytes(&self.data[o..o + 24])?;
+                                if let Ok(block) = self.bytes_at(offset, 24) {
+                        let header = BlockHeader::from_bytes(block)?;
                         self.blocks.push(BlockInfo {
                             offset,
-                            end_offset: offset + header.block_len,
+                            end_offset: offset.saturating_add(header.block_len),
                             size: header.block_len,
                             block_type: other.to_string(),
                             description: "Unknown data block".to_string(),
@@ -953,7 +953,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(0)
     }
 
     fn record_simple_data_block(
@@ -967,15 +967,14 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        let header = BlockHeader::from_bytes(self.bytes_at(o, 24)?)?;
+        let header = BlockHeader::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = header.block_len;
         let payload = size.saturating_sub(24);
 
         let extra = match record_size {
             Some(rs) if rs > 0 => {
-                let records = payload as usize / rs;
-                let leftover = payload as usize % rs;
+                let records = payload / rs as u64;
+                let leftover = payload % rs as u64;
                 Some(format!(
                     "payload={} bytes, header=24 bytes, record layout = {}B (record_id={}B + data + invalidation={}B), records={}{}",
                     payload,
@@ -995,7 +994,7 @@ impl<'a> Walker<'a> {
 
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: id.to_string(),
             description: format!("Data block ({} payload bytes)", payload),
@@ -1009,12 +1008,11 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let o = offset as usize;
-        let header = BlockHeader::from_bytes(self.bytes_at(o, 24)?)?;
+        let header = BlockHeader::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = header.block_len;
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##SD".to_string(),
             description: format!("Signal data (VLSD stream, {} payload bytes)", size.saturating_sub(24)),
@@ -1030,12 +1028,11 @@ impl<'a> Walker<'a> {
         record_size: Option<usize>,
         invalidation_bytes_nr: u32,
         record_id_len: u8,
-    ) -> Result<(), MdfError> {
+    ) -> Result<u64, MdfError> {
         if !self.visited.insert(offset) {
-            return Ok(());
+            return Ok(0);
         }
-        let o = offset as usize;
-        let dl = DataListBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let dl = DataListBlock::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = dl.header.block_len;
 
         let mut links = vec![self.make_link("next", dl.next)];
@@ -1055,7 +1052,7 @@ impl<'a> Walker<'a> {
 
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##DL".to_string(),
             description: desc,
@@ -1064,22 +1061,18 @@ impl<'a> Walker<'a> {
         });
 
         for l in dl.data_links.iter() {
-            self.walk_data_region(*l, record_size, invalidation_bytes_nr, record_id_len)?;
+            self.nested(|w| w.walk_data_region(*l, record_size, invalidation_bytes_nr, record_id_len))?;
         }
-        if dl.next != 0 {
-            self.walk_data_region(dl.next, record_size, invalidation_bytes_nr, record_id_len)?;
-        }
-        Ok(())
+        Ok(dl.next)
     }
 
     /// An MDF 4.2 `##LD` list: its `##DV` data blocks and, when present,
     /// the matching `##DI` invalidation blocks.
-    fn walk_list_data(&mut self, offset: u64) -> Result<(), MdfError> {
+    fn walk_list_data(&mut self, offset: u64) -> Result<u64, MdfError> {
         if !self.visited.insert(offset) {
-            return Ok(());
+            return Ok(0);
         }
-        let o = offset as usize;
-        let ld = ListDataBlock::from_bytes(self.bytes_at(o, 24)?)?;
+        let ld = ListDataBlock::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = ld.header.block_len;
         let mut links = vec![self.make_link("next", ld.next)];
         for (i, l) in ld.data_links.iter().enumerate() {
@@ -1099,7 +1092,7 @@ impl<'a> Walker<'a> {
         );
         self.blocks.push(BlockInfo {
             offset,
-            end_offset: offset + size,
+            end_offset: offset.saturating_add(size),
             size,
             block_type: "##LD".to_string(),
             description: desc,
@@ -1109,12 +1102,9 @@ impl<'a> Walker<'a> {
         // ##DV / ##DI blocks hold data or invalidation bytes only: no record
         // layout to describe.
         for l in ld.data_links.iter().chain(&ld.invalidation_links) {
-            self.walk_data_region(*l, None, 0, 0)?;
+            self.nested(|w| w.walk_data_region(*l, None, 0, 0))?;
         }
-        if ld.next != 0 {
-            self.walk_data_region(ld.next, None, 0, 0)?;
-        }
-        Ok(())
+        Ok(ld.next)
     }
 
     /// A `##DZ` block: what it replaces, how it is compressed and its sizes
@@ -1123,7 +1113,7 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let bytes = self.bytes_at(offset as usize, DZ_HEADER_LEN as usize)?;
+        let bytes = self.bytes_at(offset, DZ_HEADER_LEN)?;
         let header = BlockHeader::from_bytes(bytes)?;
         let info = DzInfo::from_bytes(bytes)?;
         let zip = match info.zip_type {
@@ -1160,17 +1150,11 @@ impl<'a> Walker<'a> {
     }
 
     /// A `##HL` block (header of a list of compressed blocks) and its list.
-    fn walk_header_list(
-        &mut self,
-        offset: u64,
-        record_size: Option<usize>,
-        invalidation_bytes_nr: u32,
-        record_id_len: u8,
-    ) -> Result<(), MdfError> {
+    fn walk_header_list(&mut self, offset: u64) -> Result<u64, MdfError> {
         if !self.visited.insert(offset) {
-            return Ok(());
+            return Ok(0);
         }
-        let hl = HeaderListBlock::from_bytes(self.bytes_at(offset as usize, 40)?)?;
+        let hl = HeaderListBlock::from_bytes(self.bytes_at(offset, 40)?)?;
         let size = hl.header.block_len;
         self.blocks.push(BlockInfo {
             offset,
@@ -1185,7 +1169,7 @@ impl<'a> Walker<'a> {
             links: vec![self.make_link("first_dl", hl.first_dl)],
             extra: Some(format!("flags=0x{:04x}", hl.flags)),
         });
-        self.walk_data_region(hl.first_dl, record_size, invalidation_bytes_nr, record_id_len)
+        Ok(hl.first_dl)
     }
 
     fn make_link(&self, name: &str, target: u64) -> LinkInfo {
@@ -1197,29 +1181,9 @@ impl<'a> Walker<'a> {
     }
 }
 
+/// The text of the `##TX` / `##MD` block at `addr`, if it can be read.
 fn read_text_at(data: &[u8], addr: u64) -> Option<String> {
-    if addr == 0 {
-        return None;
-    }
-    let o = addr as usize;
-    if o + 24 > data.len() {
-        return None;
-    }
-    let id = &data[o..o + 4];
-    if id != b"##TX" {
-        return None;
-    }
-    let block_len = LittleEndian::read_u64(&data[o + 8..o + 16]);
-    let end = o + block_len as usize;
-    if end > data.len() {
-        return None;
-    }
-    let raw = &data[o + 24..end];
-    Some(
-        String::from_utf8_lossy(raw)
-            .trim_matches('\0')
-            .to_string(),
-    )
+    read_string_block(data, addr).ok().flatten()
 }
 
 fn preview_string(s: &str, max_chars: usize) -> String {

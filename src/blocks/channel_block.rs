@@ -2,7 +2,7 @@ use byteorder::{ByteOrder, LittleEndian};
 
 use crate::error::MdfError;
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{BlockHeader, DataType};
+use crate::blocks::common::{bytes_from, BlockHeader, DataType};
 use crate::blocks::text_block::TextBlock;
 use crate::blocks::conversion::ConversionBlock;
 use crate::parsing::decoder::DecodedValue;
@@ -231,10 +231,9 @@ impl ChannelBlock {
     /// incomplete.
     pub fn resolve_name(&mut self, file_data: &[u8]) -> Result<(), MdfError> {
         if self.name.is_none() && self.name_addr != 0 {
-            let offset = self.name_addr as usize;
-            // Check that the offset is within bounds; adjust the minimum length if needed
-            if offset + 16 <= file_data.len() {
-                let text_block = TextBlock::from_bytes(&file_data[offset..])?;
+            // A name outside the file leaves the channel unnamed.
+            if let Ok(block) = bytes_from(file_data, self.name_addr, 24) {
+                let text_block = TextBlock::from_bytes(block)?;
                 self.name = Some(text_block.text);
             }
         }
@@ -251,24 +250,10 @@ impl ChannelBlock {
     /// read or parsed.
     pub fn resolve_conversion(&mut self, bytes: &[u8]) -> Result<(), MdfError> {
         if self.conversion.is_none() && self.conversion_addr != 0 {
-            let offset = self.conversion_addr as usize;
-            
-            let expected_bytes = offset + 24;
-            if bytes.len() < expected_bytes {
-                return Err(MdfError::TooShortBuffer {
-                    actual:   bytes.len(),
-                    expected: expected_bytes,
-                    file:     file!(),
-                    line:     line!(),
-                });
-            }
-
-            let mut conv_block = ConversionBlock::from_bytes(&bytes[offset..])?;
-
+            let block = bytes_from(bytes, self.conversion_addr, 24)?;
+            let mut conv_block = ConversionBlock::from_bytes(block)?;
             let _ = conv_block.resolve_formula(bytes);
             self.conversion = Some(conv_block);
-            
-
         }
         Ok(())
     }

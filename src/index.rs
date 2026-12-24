@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use crate::api::mdf::Mdf;
-use crate::blocks::common::{DataType, BlockHeader, BlockParse};
+use crate::blocks::common::{check_stored_lengths, DataType, BlockHeader, BlockParse};
 use crate::blocks::dz_block::{DzBlock, DzInfo, HeaderListBlock, DZ_HEADER_LEN};
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
@@ -72,6 +72,12 @@ struct GroupData {
     data_blocks: Vec<DataBlockInfo>,
     list_data: bool,
     invalidation_blocks: Vec<DataBlockInfo>,
+}
+
+impl GroupData {
+    fn check_stored_lengths(&self, file_size: u64) -> Result<(), MdfError> {
+        check_stored_lengths(self.data_blocks.iter().chain(&self.invalidation_blocks).map(|b| b.size), file_size)
+    }
 }
 
 /// What a read verifies in each data block header.
@@ -722,9 +728,17 @@ pub struct MmapRangeReader {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MmapRangeReader {
+    /// Map the file at `file_path`.
+    ///
+    /// The file must not be modified or truncated while the
+    /// reader lives: an outside
+    /// write can change values already handed out, and a truncation can
+    /// terminate the process (`SIGBUS`). Replacing the file (writing a new
+    /// one and renaming it) is safe. [`FileRangeReader`]
+    /// maps nothing.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
         let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
-        let mmap = unsafe { memmap2::Mmap::map(&file) }.map_err(MdfError::IOError)?;
+        let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         Ok(Self { mmap })
     }
 }
@@ -1567,8 +1581,28 @@ fn http_get_range_once(
     Ok(buf)
 }
 
+/// Most records read at once from a group whose count no stored data
+/// confirms: a virtual channel stores nothing, so a file of a few hundred
+/// bytes can claim any number.
+pub(crate) const MAX_UNBACKED_RECORDS: u64 = 1 << 24;
+
+pub(crate) fn unbacked_records_error(count: u64) -> MdfError {
+    MdfError::InvalidArgument(format!(
+        "refusing to read {count} records of a virtual channel at once: the group stores no data \
+         that confirms this count. Read it in record windows of at most {MAX_UNBACKED_RECORDS} records"
+    ))
+}
+
+/// Resolved conversion data an index build stores in the index. Channels that
+/// share a large conversion each hold a copy of it, so a small file could
+/// otherwise fill the memory; the rest resolve on first read.
+const MAX_EAGER_CONVERSION_BYTES: u64 = 256 << 20;
+
 impl MdfIndex {
     /// Create an index from an MDF file on disk.
+    ///
+    /// The file is memory-mapped during the build and must not be modified or
+    /// truncated meanwhile (see [`Mdf::from_file`]).
     ///
     /// Not available on `wasm32-unknown-unknown`; use [`from_bytes`](Self::from_bytes) instead.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1608,6 +1642,7 @@ impl MdfIndex {
     fn build_index(mdf: Mdf, file_size: u64) -> Result<Self, MdfError> {
         let start_time_ns = mdf.start_time_ns();
         let mut indexed_groups = Vec::new();
+        let mut conversion_bytes = 0u64;
         // (own ##CG address, remote master ##CG address) per group.
         let mut cg_links: Vec<(u64, u64)> = Vec::new();
         let mut sources = SourceTable::default();
@@ -1634,19 +1669,26 @@ impl MdfIndex {
             for channel in group.channels() {
                 let block = channel.block();
 
-                let resolved_conversion = if let Some(mut conversion) = block.conversion.clone() {
-                    if let Err(e) = conversion.resolve_all_dependencies(mmap) {
-                        eprintln!("Warning: Failed to resolve conversion dependencies for channel '{}': {}",
-                                 block.name.as_deref().unwrap_or("<unnamed>"), e);
+                // A conversion that cannot be resolved (or no longer fits the
+                // budget) is left to the first read, as in a range-reader
+                // build: only its address is recorded, and a broken one
+                // fails that read rather than the whole build.
+                let resolved_conversion = block.conversion.clone().and_then(|mut conversion| {
+                    if conversion_bytes > MAX_EAGER_CONVERSION_BYTES {
+                        return None;
                     }
+                    conversion_bytes += 8 * (conversion.cc_ref.len() + conversion.cc_val.len()) as u64;
+                    conversion_bytes += conversion.resolve_counted(mmap, block.conversion_addr).ok()?;
                     Some(conversion)
-                } else {
-                    None
-                };
+                });
 
                 let vlsd_data_blocks = if block.channel_type == 1 && block.data != 0 {
                     let mut slice_reader = BorrowedSliceReader { data: mmap };
-                    Self::extract_vlsd_data_blocks(&mut slice_reader, block.data)?
+                    {
+                        let blocks = Self::extract_vlsd_data_blocks(&mut slice_reader, block.data)?;
+                        check_stored_lengths(blocks.iter().map(|b| b.size), file_size)?;
+                        blocks
+                    }
                 } else {
                     Vec::new()
                 };
@@ -1730,7 +1772,10 @@ impl MdfIndex {
     /// truncated file is an error, not a panic.
     fn extract_data_blocks(group: &crate::api::channel_group::ChannelGroup) -> Result<GroupData, MdfError> {
         let mut reader = BorrowedSliceReader { data: group.mmap() };
-        Self::extract_data_blocks_via_reader(&mut reader, group.raw_data_group().block.data_block_addr, None, 0)
+        let data =
+            Self::extract_data_blocks_via_reader(&mut reader, group.raw_data_group().block.data_block_addr, None, 0)?;
+        data.check_stored_lengths(group.mmap().len() as u64)?;
+        Ok(data)
     }
 
     /// Create an index from an in-memory MDF byte buffer.
@@ -1783,7 +1828,11 @@ impl MdfIndex {
                     SourceInfo::via_reader(reader, block.source_addr, file_size)
                 })?;
                 let vlsd_data_blocks = if block.channel_type == 1 && block.data != 0 {
-                    Self::extract_vlsd_data_blocks(reader, block.data)?
+                    {
+                        let blocks = Self::extract_vlsd_data_blocks(reader, block.data)?;
+                        check_stored_lengths(blocks.iter().map(|b| b.size), file_size)?;
+                        blocks
+                    }
                 } else {
                     Vec::new()
                 };
@@ -1826,6 +1875,7 @@ impl MdfIndex {
                 Some(layout),
                 file_size,
             )?;
+            data.check_stored_lengths(file_size)?;
 
             let acq_source = group.cg.acq_source_addr;
             let source = sources.intern(acq_source, || SourceInfo::via_reader(reader, acq_source, file_size))?;
@@ -2655,10 +2705,10 @@ impl MdfIndex {
         let channel = group.channels.get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
-        let conversion = Self::read_conversion(channel, reader, raw)?;
+        let conversion = self.read_conversion(channel, reader, raw)?;
 
         if channel.is_virtual() {
-            return self.virtual_values(group, 0, group.record_count, conversion.as_deref());
+            return self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref());
         }
         if channel.channel_type == 1 {
             return self.read_vlsd_channel_values(group, channel, conversion.as_deref(), reader);
@@ -2678,32 +2728,9 @@ impl MdfIndex {
         count: u64,
         conversion: Option<&ConversionBlock>,
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
-        // Nothing is read for a virtual channel, so bound the record count by
-        // stored data instead of trusting a possibly forged `record_count`:
-        // the group's own data blocks, or — for a byte-less time group (the
-        // virtual master `to_column_oriented` writes) — the largest
-        // data-backed group using it as its remote master.
-        let available = if !group.data_blocks.is_empty() {
-            Self::stored_records(group)?
-        } else {
-            let me = self.channel_groups.iter().position(|g| std::ptr::eq(g, group));
-            self.channel_groups
-                .iter()
-                .filter(|g| me.is_some() && g.master_group == me && !g.data_blocks.is_empty())
-                .filter_map(|g| Self::stored_records(g).ok())
-                .max()
-                // Nothing stored to check against: trust the group.
-                .unwrap_or(group.record_count)
-        };
-        match start.checked_add(count) {
-            Some(end) if end <= available => {}
-            _ => {
-                return Err(MdfError::BlockSerializationError(format!(
-                    "virtual channel read of {} records from {} exceeds the {} records the \
-                     group's data holds (rebuild the index)",
-                    count, start, available
-                )))
-            }
+        self.check_window(group, start, count)?;
+        if count > MAX_UNBACKED_RECORDS && !self.records(group)?.1 {
+            return Err(unbacked_records_error(count));
         }
         let mut values = Vec::with_capacity((count as usize).min(1 << 24));
         for i in start..start + count {
@@ -2733,8 +2760,8 @@ impl MdfIndex {
         reader: &mut R,
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
         let (group, channel) = self.group_and_channel(g, c)?;
-        Self::check_window(group, start, count)?;
-        let conversion = Self::read_conversion(channel, reader, raw)?;
+        self.check_window(group, start, count)?;
+        let conversion = self.read_conversion(channel, reader, raw)?;
         self.window_values(group, channel, conversion.as_deref(), start, count, reader)
     }
 
@@ -3120,12 +3147,57 @@ impl MdfIndex {
         Ok((group, channel))
     }
 
-    fn check_window(group: &IndexedChannelGroup, start: u64, count: u64) -> Result<(), MdfError> {
+    /// Number of records of `group`, and whether stored data confirms it.
+    ///
+    /// The same rule as the in-memory reader (`RawDataGroup::records`): the
+    /// whole records in the data blocks, whatever the group's cycle count
+    /// says (0 in a file that was never finalized). A group that stores no
+    /// bytes per record (a virtual time channel) has only its cycle count; it
+    /// is limited to the records of the first group that uses it as its
+    /// master and does store data.
+    fn records(&self, group: &IndexedChannelGroup) -> Result<(u64, bool), MdfError> {
+        if group.data_stream_record_size() + group.stored_invalidation_bytes() as u64 > 0 {
+            return Ok((Self::stored_records(group)?, true));
+        }
+        let user = self.channel_groups.iter().position(|g| std::ptr::eq(g, group)).and_then(|me| {
+            self.channel_groups
+                .iter()
+                .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
+                .find_map(|g| Self::stored_records(g).ok())
+        });
+        Ok(match user {
+            Some(records) => (group.record_count.min(records), true),
+            None => (group.record_count, false),
+        })
+    }
+
+    /// Records a window of the channel at `(g, c)` can select: those its group
+    /// and its time axis both have (an empty time axis counts as none).
+    fn window_records(&self, g: usize, c: usize) -> Result<u64, MdfError> {
+        let own = self.records(&self.channel_groups[g])?.0;
+        Ok(match self.master_location(g, c) {
+            Some((mg, _)) if mg != g => match self.records(&self.channel_groups[mg])?.0 {
+                0 => own,
+                axis => own.min(axis),
+            },
+            _ => own,
+        })
+    }
+
+    /// The location of the time axis if it has any records.
+    fn filled_master(&self, g: usize, c: usize) -> Result<Option<(usize, usize)>, MdfError> {
+        match self.master_location(g, c) {
+            Some((mg, m)) if self.records(&self.channel_groups[mg])?.0 > 0 => Ok(Some((mg, m))),
+            _ => Ok(None),
+        }
+    }
+
+    fn check_window(&self, group: &IndexedChannelGroup, start: u64, count: u64) -> Result<(), MdfError> {
+        let records = self.records(group)?.0;
         match start.checked_add(count) {
-            Some(end) if end <= group.record_count => Ok(()),
+            Some(end) if end <= records => Ok(()),
             _ => Err(MdfError::BlockSerializationError(format!(
-                "record window starting at {} for {} records exceeds the group's {} records",
-                start, count, group.record_count
+                "record window starting at {start} for {count} records exceeds the group's {records} records"
             ))),
         }
     }
@@ -3158,10 +3230,14 @@ impl MdfIndex {
         reader: &mut R,
     ) -> Result<(u64, u64), MdfError> {
         let (group, channel) = self.group_and_channel(g, c)?;
-        let Some((mg, m)) = self.time_axis_location(g, c) else {
+        let axis = match self.filled_master(g, c)? {
+            None if channel.is_master() => Some((g, c)),
+            axis => axis,
+        };
+        let Some((mg, m)) = axis else {
             // Same rule as the in-memory reader (`Mdf::record_window`): an
             // empty group selects nothing, otherwise a master is required.
-            if group.record_count == 0 {
+            if self.records(group)?.0 == 0 {
                 return Ok((0, 0));
             }
             return Err(MdfError::InvalidArgument(format!(
@@ -3170,8 +3246,8 @@ impl MdfIndex {
             )));
         };
         let (mgroup, mchannel) = self.group_and_channel(mg, m)?;
-        let n = group.record_count.min(mgroup.record_count);
-        let conversion = Self::resolve_conversion(mchannel, reader)?;
+        let n = self.window_records(g, c)?;
+        let conversion = self.resolve_conversion(mchannel, reader)?;
         search_time_window(n, t_start, t_end, |i| {
             Ok(self.window_values_f64(mgroup, mchannel, conversion.as_deref(), i, 1, reader)?[0])
         })
@@ -3186,6 +3262,7 @@ impl MdfIndex {
     /// resolves its dependency chain through `reader`, exactly when the caller
     /// asks to read values. Returns `None` when the channel has no conversion.
     fn resolve_conversion<'c, R: ByteRangeReader<Error = MdfError>>(
+        &self,
         channel: &'c IndexedChannel,
         reader: &mut R,
     ) -> Result<Option<Cow<'c, ConversionBlock>>, MdfError> {
@@ -3206,7 +3283,7 @@ impl MdfIndex {
         }
         let full = reader.read_range(addr, header.block_len)?;
         let mut cc = ConversionBlock::from_bytes(&full)?;
-        cc.resolve_all_dependencies_via_reader(reader, addr)?;
+        cc.resolve_via_reader_within(reader, addr, self.file_size)?;
         Ok(Some(Cow::Owned(cc)))
     }
 
@@ -3214,6 +3291,7 @@ impl MdfIndex {
     /// values are wanted, so a deferred conversion is not even fetched),
     /// else [`resolve_conversion`](Self::resolve_conversion).
     fn read_conversion<'c, R: ByteRangeReader<Error = MdfError>>(
+        &self,
         channel: &'c IndexedChannel,
         reader: &mut R,
         raw: bool,
@@ -3221,7 +3299,7 @@ impl MdfIndex {
         if raw {
             return Ok(None);
         }
-        Self::resolve_conversion(channel, reader)
+        self.resolve_conversion(channel, reader)
     }
 
     /// Resolve the conversion of the channel at `(g, c)` using `reader`,
@@ -3243,7 +3321,7 @@ impl MdfIndex {
             .ok_or_else(|| {
                 MdfError::BlockSerializationError("Invalid channel index".to_string())
             })?;
-        Ok(Self::resolve_conversion(channel, reader)?.map(Cow::into_owned))
+        Ok(self.resolve_conversion(channel, reader)?.map(Cow::into_owned))
     }
 
     /// Extract linear conversion coefficients (a, b) for inline application.
@@ -3939,6 +4017,11 @@ impl MdfIndex {
     ///
     /// Accepts a [`Source`] or a string: `http(s)://` URLs are read with range
     /// requests (with the `http` feature), anything else is a file path.
+    ///
+    /// A file source is memory-mapped during each read, and must not be
+    /// modified or truncated meanwhile: that can return wrong values or
+    /// terminate the process (`SIGBUS`). [`open`](Self::open) with a
+    /// [`FileRangeReader`] maps nothing.
     pub fn set_source(&mut self, source: impl Into<Source>) {
         self.source = Some(source.into());
     }
@@ -4344,7 +4427,7 @@ impl MdfIndex {
         }
         let (start, count) = self.cached_window(g, c, window, reader, windows)?;
         let values = self.read_channel_values_window(g, c, start, count, raw, reader);
-        let timestamps = match master {
+        let timestamps = match self.filled_master(g, c)? {
             Some((mg, m)) => Self::cached_axis(axes, (mg, m, start, count), || {
                 self.values_f64_window(mg, m, start, count, false, reader)
             }),
@@ -4369,7 +4452,7 @@ impl MdfIndex {
             Window::Time(..) => self.time_axis_location(g, c),
             _ => None,
         };
-        let key = (axis, self.channel_groups[g].record_count);
+        let key = (axis, self.window_records(g, c)?);
         if let Some(&resolved) = cache.get(&key) {
             return Ok(resolved);
         }
@@ -4565,9 +4648,9 @@ impl MdfIndex {
         window: Window,
         reader: &mut R,
     ) -> Result<(u64, u64), MdfError> {
-        let total = self.channel_groups[g].record_count;
+        let total = self.window_records(g, c)?;
         match window {
-            Window::All => Ok((0, total)),
+            Window::All => Ok((0, self.records(&self.channel_groups[g])?.0)),
             Window::Records(start, count) => resolve_records(start, count, total),
             Window::Time(t_start, t_end) => self.record_window_for_time(g, c, t_start, t_end, reader),
         }
@@ -4586,8 +4669,8 @@ impl MdfIndex {
         // Straight to f64: the same values as `read_channel_values_window`
         // mapped through `decoded_opt_to_f64`, without the `DecodedValue`s.
         let (group, channel) = self.group_and_channel(g, c)?;
-        Self::check_window(group, start, count)?;
-        let conversion = Self::read_conversion(channel, reader, raw)?;
+        self.check_window(group, start, count)?;
+        let conversion = self.read_conversion(channel, reader, raw)?;
         self.window_values_f64(group, channel, conversion.as_deref(), start, count, reader)
     }
 
@@ -4598,9 +4681,8 @@ impl MdfIndex {
         c: usize,
         reader: &mut R,
     ) -> Result<Option<TimeRange>, MdfError> {
-        let total = self.channel_groups[g].record_count;
         let Some((mg, m)) = self.time_axis_location(g, c) else {
-            if total == 0 {
+            if self.records(&self.channel_groups[g])?.0 == 0 {
                 return Ok(None);
             }
             let name = self.channel_groups[g].channels[c].name.clone().unwrap_or_default();
@@ -4608,7 +4690,7 @@ impl MdfIndex {
                 "channel '{name}' has no master (time) channel"
             )));
         };
-        let n = total.min(self.channel_groups[mg].record_count);
+        let n = self.records(&self.channel_groups[mg])?.0;
         if n == 0 {
             return Ok(None);
         }
@@ -4643,7 +4725,7 @@ impl MdfIndex {
         let file = std::fs::File::open(path).map_err(|e| {
             MdfError::IOError(std::io::Error::new(e.kind(), format!("cannot open source '{path}': {e}")))
         })?;
-        let mmap = unsafe { memmap2::Mmap::map(&file) }.map_err(MdfError::IOError)?;
+        let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         check_resource_size(path, self.file_size, mmap.len() as u64)?;
         Ok(mmap)
     }
@@ -4820,7 +4902,7 @@ impl MdfIndex {
             Source::File(path) => {
                 let mmap = self.map_source_file(path)?;
                 let mut slice_reader = BorrowedSliceReader { data: &mmap };
-                Ok(Self::resolve_conversion(channel, &mut slice_reader)?.map(Cow::into_owned))
+                Ok(self.resolve_conversion(channel, &mut slice_reader)?.map(Cow::into_owned))
             }
             #[cfg(target_arch = "wasm32")]
             Source::File(_) => Err(MdfError::BlockSerializationError(
@@ -4830,7 +4912,7 @@ impl MdfIndex {
             Source::Url(url) => {
                 let http = self.http_source(url)?;
                 let mut cached = CachingRangeReader::new(http);
-                Ok(Self::resolve_conversion(channel, &mut cached)?.map(Cow::into_owned))
+                Ok(self.resolve_conversion(channel, &mut cached)?.map(Cow::into_owned))
             }
         }
     }
@@ -4927,10 +5009,10 @@ impl MdfIndex {
                 start_record, record_count
             ))
         })?;
-        if end_record > group.record_count {
+        let total = self.records(group)?.0;
+        if end_record > total {
             return Err(MdfError::BlockSerializationError(
-                format!("Record range starting at {} for {} records exceeds total records {}",
-                    start_record, record_count, group.record_count)
+                format!("Record range starting at {start_record} for {record_count} records exceeds total records {total}")
             ));
         }
 
@@ -4946,7 +5028,7 @@ impl MdfIndex {
         group: &IndexedChannelGroup,
         channel: &IndexedChannel,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        self.calculate_channel_byte_ranges_for_records(group, channel, 0, group.record_count)
+        self.calculate_channel_byte_ranges_for_records(group, channel, 0, self.records(group)?.0)
     }
 
     /// Calculate byte ranges for a regular channel for a specific record range
@@ -5074,10 +5156,10 @@ impl MdfIndex {
         let channel = group.channels.get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
-        let conversion = Self::read_conversion(channel, reader, raw)?;
+        let conversion = self.read_conversion(channel, reader, raw)?;
 
         if channel.is_virtual() {
-            let vals = self.virtual_values(group, 0, group.record_count, conversion.as_deref())?;
+            let vals = self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref())?;
             return Ok(Self::vlsd_values_to_f64(vals));
         }
         if channel.channel_type == 1 {
@@ -5126,10 +5208,10 @@ impl MdfIndex {
         if group.separate_invalidation() || Self::has_compressed_blocks(group, file_data) {
             return self.read_channel_values(group_index, channel_index, raw, &mut slice_reader);
         }
-        let conversion = Self::read_conversion(channel, &mut slice_reader, raw)?;
+        let conversion = self.read_conversion(channel, &mut slice_reader, raw)?;
 
         if channel.is_virtual() {
-            return self.virtual_values(group, 0, group.record_count, conversion.as_deref());
+            return self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref());
         }
         if channel.channel_type == 1 {
             return self.read_vlsd_channel_values(group, channel, conversion.as_deref(), &mut slice_reader);
@@ -5177,10 +5259,10 @@ impl MdfIndex {
         if group.separate_invalidation() || Self::has_compressed_blocks(group, file_data) {
             return self.read_channel_values_as_f64(group_index, channel_index, raw, &mut slice_reader);
         }
-        let conversion = Self::read_conversion(channel, &mut slice_reader, raw)?;
+        let conversion = self.read_conversion(channel, &mut slice_reader, raw)?;
 
         if channel.is_virtual() {
-            let vals = self.virtual_values(group, 0, group.record_count, conversion.as_deref())?;
+            let vals = self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref())?;
             return Ok(Self::vlsd_values_to_f64(vals));
         }
         if channel.channel_type == 1 {
@@ -5373,7 +5455,7 @@ pub(crate) fn read_signal_window<R: ByteRangeReader<Error = MdfError>>(
     // Read the master even when the values failed, so a probing reader
     // records both gaps in one pass. Like a full read, the master itself
     // carries no separate timestamps.
-    let timestamps = match index.master_location(g, c) {
+    let timestamps = match index.filled_master(g, c)? {
         Some((mg, m)) => index.values_f64_window(mg, m, start, count, false, reader)?,
         None => Vec::new(),
     };

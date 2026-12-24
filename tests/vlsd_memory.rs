@@ -9,6 +9,8 @@
 //! (this test binary holds a single test, so nothing else allocates
 //! concurrently).
 
+#![allow(unsafe_code)] // the counting allocator
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

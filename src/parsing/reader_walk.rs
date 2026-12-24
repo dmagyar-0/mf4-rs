@@ -25,7 +25,7 @@
 //! HTTP, `CachingRangeReader`) are completely unaffected — every read stays
 //! fatal, exactly as before this was added.
 
-use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
+use crate::blocks::channel_array_block::{self, ChannelArrayBlock, ElementBudget};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
@@ -66,6 +66,7 @@ fn read_array_elements<R>(
     name: Option<&str>,
     record_bytes: u32,
     file_size: u64,
+    budget: &mut ElementBudget,
 ) -> Result<Option<Vec<ChannelBlock>>, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
@@ -87,7 +88,7 @@ where
     }
     let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
     let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else { return Ok(None) };
-    Ok(ca.element_channels(cn, name.unwrap_or_default(), record_bytes))
+    Ok(budget.expand(&ca, cn, name.unwrap_or_default(), record_bytes))
 }
 
 pub(crate) struct WalkedChannel {
@@ -144,6 +145,7 @@ where
     let hd_bytes = reader.read_range(ID_BLOCK_LEN, HD_BLOCK_LEN)?;
     let header = HeaderBlock::from_bytes(&hd_bytes)?;
 
+    let mut element_budget = ElementBudget::new(file_size);
     let mut groups = Vec::new();
     let mut dg_addr = header.first_dg_addr;
     // A chain that links back to an earlier block would otherwise be walked
@@ -262,7 +264,7 @@ where
                 let conversion_addr = cn.conversion_addr;
 
                 // An array channel becomes one scalar channel per element.
-                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size) {
+                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size, &mut element_budget) {
                     Ok(elements) => elements,
                     // A probing miss: the reader recorded it, the next pass
                     // (fed the fetched bytes) expands the array.

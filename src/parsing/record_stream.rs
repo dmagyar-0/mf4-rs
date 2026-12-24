@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use crate::blocks::common::{BlockHeader, BlockParse};
+use crate::blocks::common::{body, bytes_from, check_stored_lengths, BlockHeader, BlockParse};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
@@ -59,7 +59,7 @@ impl<'a> Section<'a> {
     /// The data block at `addr`: one with an id in `ids` (`"##DT"`, …), or a
     /// `##DZ` block replacing one of them.
     pub(crate) fn at(mmap: &'a [u8], addr: u64, ids: &[&str]) -> Result<Self, MdfError> {
-        let bytes = block_at(mmap, addr)?;
+        let bytes = bytes_from(mmap, addr, 24)?;
         let header = BlockHeader::from_bytes(bytes)?;
         if header.id == "##DZ" {
             let block = DzBlock::from_bytes(bytes)?;
@@ -69,14 +69,16 @@ impl<'a> Section<'a> {
         if !ids.contains(&header.id.as_str()) {
             return Err(MdfError::BlockIDError { actual: header.id, expected: ids.join(" / ") });
         }
-        let data_len = usize::try_from(header.block_len.saturating_sub(24)).unwrap_or(usize::MAX);
-        let data = bytes.get(24..24usize.saturating_add(data_len)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: 24usize.saturating_add(data_len),
-            file: file!(),
-            line: line!(),
-        })?;
+        let data = body(&header, bytes)?;
         Ok(Section::Plain(DataBlock { header, data }))
+    }
+
+    /// Length of the block in the file.
+    pub(crate) fn stored_len(&self) -> u64 {
+        match self {
+            Section::Plain(block) => block.header.block_len,
+            Section::Zipped(z) => z.block.header.block_len,
+        }
     }
 
     /// Length of the (original) data section, known without inflating.
@@ -447,7 +449,7 @@ impl<'a> VlsdStream<'a> {
                     "cycle detected in VLSD data chain at address {next:#x}"
                 )));
             }
-            let at = block_at(mmap, next)?;
+            let at = bytes_from(mmap, next, 24)?;
             match BlockHeader::from_bytes(at)?.id.as_str() {
                 "##SD" | "##DZ" => {
                     stream.push(Section::at(mmap, next, &["##SD"])?);
@@ -471,6 +473,7 @@ impl<'a> VlsdStream<'a> {
                 }
             }
         }
+        check_stored_lengths(stream.fragments.iter().map(Section::stored_len), mmap.len() as u64)?;
         Ok(stream)
     }
 
@@ -568,16 +571,4 @@ impl<'a> VlsdStream<'a> {
             ))
         })
     }
-}
-
-/// The file bytes from `addr` on, or an error when `addr` is past the end.
-fn block_at(mmap: &[u8], addr: u64) -> Result<&[u8], MdfError> {
-    usize::try_from(addr).ok().and_then(|a| mmap.get(a..)).filter(|b| b.len() >= 24).ok_or(
-        MdfError::TooShortBuffer {
-            actual: mmap.len(),
-            expected: (addr as usize).saturating_add(24),
-            file: file!(),
-            line: line!(),
-        },
-    )
 }

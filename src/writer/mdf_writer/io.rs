@@ -23,7 +23,7 @@ impl MmapWriter {
         use std::fs::OpenOptions;
         let file = OpenOptions::new().read(true).write(true).create(true).open(path)?;
         file.set_len(size as u64)?;
-        let mmap = unsafe { MmapMut::map_mut(&file)? };
+        let mmap = crate::mapping::map_mut(&file)?;
         Ok(MmapWriter { mmap, pos: 0 })
     }
 }
@@ -109,6 +109,10 @@ impl MdfWriter {
     }
 
     /// Creates a new MdfWriter backed by a memory-mapped file of the given size.
+    ///
+    /// Nobody else may use the file while the writer lives, and it must not be
+    /// open as an [`Mdf`](crate::Mdf): an existing file is overwritten in
+    /// place, and truncating a mapped file can terminate the process (`SIGBUS`).
     ///
     /// `size` must cover every block written, including the ~430 bytes of
     /// `##ID`, `##HD` and `##FH` history that [`MdfWriter::init_mdf_file`]

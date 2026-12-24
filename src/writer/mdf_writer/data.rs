@@ -481,14 +481,30 @@ impl MdfWriter {
                 dt_ids: vec![dt_id],
                 dt_positions: vec![dt_pos],
                 dt_sizes: Vec::new(),
-                record_buf: vec![0u8; record_size],
-                record_template: vec![0u8; record_size],
+                // Raw records are written as they come. `data_bytes` may stem
+                // from a corrupt source file, so do not allocate that much.
+                record_buf: Vec::new(),
+                record_template: Vec::new(),
                 encoders,
                 vlsd_payloads: vec![None; channel_count],
                 vlsd_channel_ids: vec![None; channel_count],
             },
         );
         Ok(())
+    }
+
+    /// The open data block of `cg_id`, for writing channel values: refused for
+    /// one opened with [`start_data_block_for_cg_raw`](Self::start_data_block_for_cg_raw).
+    fn typed_block(&self, cg_id: &str) -> Result<&OpenDataBlock, MdfError> {
+        let dt = self.open_dts.get(cg_id).ok_or_else(|| {
+            MdfError::BlockSerializationError("no open DT block for this channel group".into())
+        })?;
+        if dt.record_buf.len() != dt.record_size {
+            return Err(MdfError::BlockSerializationError(
+                "the data block was opened for raw records: use write_raw_record".into(),
+            ));
+        }
+        Ok(dt)
     }
 
     /// Precomputes constant values for a channel group. The provided slice must
@@ -499,6 +515,7 @@ impl MdfWriter {
         cg_id: &str,
         values: &[DecodedValue],
     ) -> Result<(), MdfError> {
+        self.typed_block(cg_id)?;
         let dt = self.open_dts.get_mut(cg_id).ok_or_else(|| {
             MdfError::BlockSerializationError("no open DT block for this channel group".into())
         })?;
@@ -513,7 +530,7 @@ impl MdfWriter {
     /// Append one record to the currently open DTBLOCK for the given channel group.
     pub fn write_record(&mut self, cg_id: &str, values: &[DecodedValue]) -> Result<(), MdfError> {
         let potential_new_block = {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| MdfError::BlockSerializationError("no open DT block for this channel group".into()))?;
+            let dt = self.typed_block(cg_id)?;
             if values.len() != dt.channels.len() {
                 return Err(MdfError::BlockSerializationError("value count mismatch".into()));
             }
@@ -579,9 +596,7 @@ impl MdfWriter {
     /// Fast path for uniform unsigned integer channel groups.
     pub fn write_record_u64(&mut self, cg_id: &str, values: &[u64]) -> Result<(), MdfError> {
         let potential_new_block = {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?;
+            let dt = self.typed_block(cg_id)?;
             if values.len() != dt.encoders.len() {
                 return Err(MdfError::BlockSerializationError("value count mismatch".into()));
             }
@@ -622,17 +637,13 @@ impl MdfWriter {
     {
         let record_size = {
             
-            self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?.record_size
+            self.typed_block(cg_id)?.record_size
         };
         let max_records = (MAX_DT_BLOCK_SIZE - 24) / record_size;
         let mut buffer = Vec::with_capacity(record_size * max_records);
         for record in records {
             let (count_matches, potential_new_block) = {
-                let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                    MdfError::BlockSerializationError("no open DT block for this channel group".into())
-                })?;
+                let dt = self.typed_block(cg_id)?;
                 (
                     !(record.len() != dt.channels.len()),
                     dt.record_count > 0
@@ -680,15 +691,11 @@ impl MdfWriter {
     {
         let record_size = {
             
-            self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?.record_size
+            self.typed_block(cg_id)?.record_size
         };
         // Check ONCE that all encoders are unsigned integer type
         {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?;
+            let dt = self.typed_block(cg_id)?;
             if !dt.encoders.iter().all(|e| matches!(e, ChannelEncoder::UInt { .. })) {
                 return Err(MdfError::BlockSerializationError("channel types not unsigned".into()));
             }
@@ -697,9 +704,7 @@ impl MdfWriter {
         let mut buffer = Vec::with_capacity(record_size * max_records);
         for rec in records {
             let (count_matches, potential_new_block) = {
-                let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                    MdfError::BlockSerializationError("no open DT block for this channel group".into())
-                })?;
+                let dt = self.typed_block(cg_id)?;
                 (
                     !(rec.len() != dt.encoders.len()),
                     dt.record_count > 0
@@ -803,15 +808,11 @@ impl MdfWriter {
     {
         let record_size = {
             
-            self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?.record_size
+            self.typed_block(cg_id)?.record_size
         };
         // Check ONCE that all encoders are float types (F32 or F64).
         {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?;
+            let dt = self.typed_block(cg_id)?;
             if !dt.encoders.iter().all(|e| matches!(e, ChannelEncoder::F32 { .. } | ChannelEncoder::F64 { .. })) {
                 return Err(MdfError::BlockSerializationError("channel types not float".into()));
             }
@@ -820,9 +821,7 @@ impl MdfWriter {
         let mut buffer = Vec::with_capacity(record_size * max_records);
         for rec in records {
             let (count_matches, potential_new_block) = {
-                let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                    MdfError::BlockSerializationError("no open DT block for this channel group".into())
-                })?;
+                let dt = self.typed_block(cg_id)?;
                 (
                     !(rec.len() != dt.encoders.len()),
                     dt.record_count > 0
@@ -874,9 +873,7 @@ impl MdfWriter {
     pub fn write_columns_f64(&mut self, cg_id: &str, columns: &[&[f64]]) -> Result<(), MdfError> {
         // Validate inputs and extract metadata once.
         let (offsets, record_size, nrows, need_template, template) = {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?;
+            let dt = self.typed_block(cg_id)?;
             if columns.len() != dt.encoders.len() {
                 return Err(MdfError::BlockSerializationError("column count does not match encoder count".into()));
             }
@@ -963,9 +960,7 @@ impl MdfWriter {
     pub fn write_columns(&mut self, cg_id: &str, columns: &[ColumnData<'_>]) -> Result<(), MdfError> {
         // Validate and extract metadata once.
         let (nrows, enc_info, record_size, need_template, template) = {
-            let dt = self.open_dts.get(cg_id).ok_or_else(|| {
-                MdfError::BlockSerializationError("no open DT block for this channel group".into())
-            })?;
+            let dt = self.typed_block(cg_id)?;
             if columns.len() != dt.encoders.len() {
                 return Err(MdfError::BlockSerializationError("column count does not match encoder count".into()));
             }

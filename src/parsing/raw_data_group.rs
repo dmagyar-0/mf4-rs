@@ -7,8 +7,7 @@ use crate::blocks::{
     data_list_block::DataListBlock,
     dz_block::HeaderListBlock,
     list_data_block::ListDataBlock,
-    common::BlockHeader,
-    common::BlockParse,
+    common::{bytes_from, check_stored_lengths, BlockHeader, BlockParse},
 };
 
 /// Where a data group keeps the invalidation bytes of its records.
@@ -40,10 +39,10 @@ impl RawDataGroup {
         mmap: &'a [u8],
     ) -> Result<RecordSections<'a>, MdfError> {
         let (blocks, invalidation) = self.storage(mmap)?;
-        let data_size = self.block.record_id_len as usize + cg.block.samples_byte_nr as usize;
+        let data_size = (self.block.record_id_len as usize).saturating_add(cg.block.samples_byte_nr as usize);
         let inval = cg.block.invalidation_bytes_nr as usize;
         Ok(match invalidation {
-            Invalidation::Inline => RecordSections::new(blocks, data_size + inval),
+            Invalidation::Inline => RecordSections::new(blocks, data_size.saturating_add(inval)),
             Invalidation::None => RecordSections::new(blocks, data_size),
             Invalidation::Separate(di) => {
                 if data_size == 0 {
@@ -66,6 +65,37 @@ impl RawDataGroup {
                 }
                 RecordSections::new(blocks, data_size as usize).with_invalidation(RecordSections::new(di, inval))
             }
+        })
+    }
+
+    /// Number of records of `cg`, and whether stored data confirms it: the
+    /// whole records in the data blocks, whatever the group's cycle count
+    /// says (0 in a file that was never finalized). A group that stores no
+    /// bytes per record (a virtual time channel) has only its cycle count; it
+    /// is limited to the records of the first of `file_groups` that uses it as
+    /// its master and does store data. `MdfIndex::records` is the same rule.
+    pub(crate) fn records(
+        &self,
+        cg: &RawChannelGroup,
+        file_groups: &[RawDataGroup],
+        mmap: &[u8],
+    ) -> Result<(u64, bool), MdfError> {
+        let record_bytes = self.block.record_id_len as u64
+            + cg.block.samples_byte_nr as u64
+            + self.stored_invalidation_bytes(cg, mmap)? as u64;
+        if record_bytes > 0 {
+            return Ok((self.record_sections(cg, mmap)?.record_count(), true));
+        }
+        let user = file_groups
+            .iter()
+            .flat_map(|dg| dg.channel_groups.iter().map(move |g| (dg, g)))
+            .filter(|(dg, g)| {
+                g.block.master_cg_addr == cg.addr && cg.addr != 0 && g.block.samples_byte_nr > 0 && dg.block.data_block_addr != 0
+            })
+            .find_map(|(dg, g)| dg.record_sections(g, mmap).ok());
+        Ok(match user {
+            Some(sections) => (cg.block.cycles_nr.min(sections.record_count()), true),
+            None => (cg.block.cycles_nr, false),
         })
     }
 
@@ -148,18 +178,8 @@ impl RawDataGroup {
                     current_block_address
                 )));
             }
-            let byte_offset = current_block_address as usize;
-
-            // Read the block header (bounds-checked)
-            let header_bytes = mmap
-                .get(byte_offset..byte_offset.saturating_add(24))
-                .ok_or(MdfError::TooShortBuffer {
-                    actual:   mmap.len(),
-                    expected: byte_offset.saturating_add(24),
-                    file:     file!(),
-                    line:     line!(),
-                })?;
-            let block_header = BlockHeader::from_bytes(header_bytes)?;
+            let block = bytes_from(mmap, current_block_address, 24)?;
+            let block_header = BlockHeader::from_bytes(block)?;
             // An ##LD chain continues with ##LD blocks only: a ##DT/##DL here
             // would be framed without its inline invalidation bytes.
             if !matches!(invalidation, Invalidation::Inline) && block_header.id != "##LD" {
@@ -177,7 +197,7 @@ impl RawDataGroup {
                     current_block_address = 0;
                 }
                 "##LD" => {
-                    let list = ListDataBlock::from_bytes(&mmap[byte_offset..])?;
+                    let list = ListDataBlock::from_bytes(block)?;
                     // ##DV blocks hold no record id (MDF 4.2).
                     if self.block.record_id_len != 0 {
                         return Err(MdfError::BlockSerializationError(
@@ -240,7 +260,7 @@ impl RawDataGroup {
                 }
                 "##DL" => {
                     // Fragmented list of data blocks
-                    let data_list_block = DataListBlock::from_bytes(&mmap[byte_offset..])?;
+                    let data_list_block = DataListBlock::from_bytes(block)?;
 
                     // Parse each fragment in this list
                     for &fragment_address in &data_list_block.data_links {
@@ -258,7 +278,7 @@ impl RawDataGroup {
                 "##HL" => {
                     // Header of a list of compressed blocks: continue with
                     // its first ##DL.
-                    let hl = HeaderListBlock::from_bytes(block_from(mmap, current_block_address)?)?;
+                    let hl = HeaderListBlock::from_bytes(block)?;
                     current_block_address = hl.first_dl;
                 }
 
@@ -271,18 +291,12 @@ impl RawDataGroup {
             }
         }
 
+        let bits = match &invalidation {
+            Invalidation::Separate(di) => di.as_slice(),
+            _ => &[],
+        };
+        let stored = collected_blocks.iter().chain(bits).map(Section::stored_len);
+        check_stored_lengths(stored, mmap.len() as u64)?;
         Ok((collected_blocks, invalidation))
     }
-}
-
-/// The file bytes from `addr` on (at least a block header).
-fn block_from(mmap: &[u8], addr: u64) -> Result<&[u8], MdfError> {
-    usize::try_from(addr).ok().and_then(|a| mmap.get(a..)).filter(|b| b.len() >= 24).ok_or(
-        MdfError::TooShortBuffer {
-            actual: mmap.len(),
-            expected: (addr as usize).saturating_add(24),
-            file: file!(),
-            line: line!(),
-        },
-    )
 }

@@ -8,7 +8,7 @@ paths:
 
 ## Blocks (`src/blocks/`)
 
-- `read_string_block()` helper that dispatches on `##TX` vs `##MD` block IDs
+- `common.rs` helpers: **never add to an address or length read from a file yourself** (it can be `u64::MAX`). `slice_at(data, addr, len)`, `bytes_from(data, addr, min)`, `block_at(data, addr)` (header + the block's bytes) and `body(&header, bytes)` are checked; `read_string_block()` dispatches on `##TX` vs `##MD`. `check_stored_lengths` refuses a data block list whose blocks claim more bytes than the file holds (blocks listed repeatedly): call it after collecting any chain of data blocks
 - `IdentificationBlock` (64 bytes) - File identification, version validation (>= 4.10 required)
 - `HeaderBlock` (104 bytes) - File header with absolute timestamp, timezone, links to data groups
 - `FileHistoryBlock` (`file_history_block.rs`, 56 bytes) - `##FH` (MDF 4.1 §6.4; the spec requires ≥ 1): next link, `##MD` comment link, time. `file_history_comment(text)` builds the `<FHcomment>` XML (tool `mf4-rs`, `tool_version` = `CARGO_PKG_VERSION`), shared by the writer and `to_column_oriented`. `init_mdf_file` writes one entry (`init_mdf_file_with_history(text)` for cut / merge, which first copy the source's chain via `cut::copy_file_history_to_writer` + `prepend_file_history`; merge keeps only the first file's chain; a broken chain ends the copy, entries without an `##MD`/`##TX` comment are skipped); `FileLayout` walks the chain leniently (parses before marking an address visited, so a bad link never hides another block)
@@ -27,6 +27,8 @@ paths:
 - `RawChannel` (`raw_channel.rs`) - Wraps `ChannelBlock`; `records()` returns a boxed iterator: one item per record — the whole fixed-size record, or for a VLSD channel the payload the record's offset points at. It can only hand out slices of the file, so a fixed-size record split between two data blocks is reported as an error (read through `Channel` / `Mdf` instead)
 - `record_stream.rs` (crate-private) - `RecordSections` (a channel group's data blocks as one stream of fixed-size records; **records split across `##DL` fragments are reassembled**; `RawDataGroup::record_sections`) and `VlsdStream` (a VLSD channel's `##SD` / `##DZ` / `##DL`/`##HL`→`##SD` data as one virtual stream; `entry(offset)` returns a `Cow`, reassembling an entry that straddles two fragments — asammdf splits `##SD` streams every 4 MiB regardless of entries; the index's VLSD reads do the same). Used by `Channel`, `cut` and `merge`. `RecordCarry` reassembles records from sections fed one at a time (the index's range reads)
 - `decode_channel_value_with_validity()` - Full MDF 4.1 spec-compliant decode with invalidation bit checking
+- **Record count**: `RawDataGroup::records` and `MdfIndex::records` are one rule and must stay equal. The whole records in the data blocks count, whatever `cg_cycle_count` says. Only a group that stores no bytes per record (virtual channels) uses its cycle count, limited to the records of the first group that uses it as remote master; when no stored data confirms the count, one read is limited to `MAX_UNBACKED_RECORDS`. `info().record_count` still reports the cycle count
+- Array elements are limited per file (`ElementBudget`, charged in file order by both walks); an array beyond it stays one channel
 - `Mdf` owns `MdfFile`, which owns the `Mmap`; `ChannelGroup<'a>` / `Channel<'a>` borrow from it. Block addresses are absolute file offsets; 0 means none.
 
 ## Record layout
@@ -52,7 +54,7 @@ Channels with `channel_type == 1` and a non-zero `data` field store variable-len
 ## Conversions (`src/blocks/conversion/`)
 
 - **Algebraic** (type 3): formula string evaluated via `meval` with variable `X` (`X1` accepted); parsed once per thread and cached (`linear::eval_formula`)
-- Dependency resolution: `resolve_all_dependencies_recursive()` follows `cc_ref` links with cycle detection (max depth 20), populating `resolved_texts`, `resolved_conversions`, and `default_conversion` fields for self-contained operation
-- Text-based conversions try resolved data first, then fall back to reading from `file_data` for backward compatibility
+- Dependency resolution is one implementation (`resolve.rs`, over a slice or a `ByteRangeReader`): it follows `cc_ref` links into `resolved_texts`, `resolved_conversions` and `default_conversion`, refuses cycles (`ConversionChainCycle`) and chains deeper than 20, and limits the total size, because shared references are stored once per use and can grow exponentially. Links outside the file are skipped. Never read a referenced conversion outside it (`nested_at` resolves an unresolved one on the fly)
+- An index build that cannot resolve a conversion, or holds more than `MAX_EAGER_CONVERSION_BYTES` of them, stores only its address; the error then appears on the first read of that channel
 - When adding new conversion types, update both the `ConversionType` enum and the dispatcher in `logic.rs`
 - Default/fallback conversions are the last `cc_ref` entry of certain types (e.g. RangeToText).

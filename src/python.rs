@@ -637,6 +637,10 @@ pub struct PyMDF {
 #[pymethods]
 impl PyMDF {
     /// Open an MDF 4 file from disk (memory-mapped).
+    ///
+    /// The file must not be modified or truncated while it is open: values may
+    /// change, and a truncation can terminate the process. Replacing the file
+    /// (writing a new one and renaming it) is safe.
     #[staticmethod]
     fn from_file(path: &str) -> PyResult<Self> {
         Ok(PyMDF { mdf: Box::new(Mdf::from_file(path)?) })

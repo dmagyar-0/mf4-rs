@@ -44,6 +44,34 @@ pub const CA_FLAG_INVERSE_LAYOUT: u32 = 1 << 6;
 /// channels (they keep reading as their first element, as before).
 pub const MAX_EXPANDED_ELEMENTS: u64 = 1 << 16;
 
+/// Element channels one file may expand to in total, so that a small file whose
+/// many channels share one large array cannot fill the memory. Both walks
+/// (`mdf_file`, `reader_walk`) use one budget per file, in file order, and so
+/// expand the same arrays; an array beyond it stays one channel.
+pub(crate) struct ElementBudget(u64);
+
+impl ElementBudget {
+    pub(crate) fn new(file_size: u64) -> Self {
+        ElementBudget((file_size / 64).max(1 << 18))
+    }
+
+    /// [`ChannelArrayBlock::element_channels`] within the budget.
+    pub(crate) fn expand(
+        &mut self,
+        array: &ChannelArrayBlock,
+        channel: &ChannelBlock,
+        name: &str,
+        record_bytes: u32,
+    ) -> Option<Vec<ChannelBlock>> {
+        // Every element holds a copy of the name.
+        let cost = array.element_count().saturating_mul(1 + name.len() as u64 / 256);
+        let left = self.0.checked_sub(cost)?;
+        let elements = array.element_channels(channel, name, record_bytes)?;
+        self.0 = left;
+        Some(elements)
+    }
+}
+
 /// `##CA` blocks longer than this are not read (their channel is left
 /// unexpanded): a real block — links, dimensions, axis values — is far
 /// smaller, and the bound keeps a forged `block_len` from driving a huge

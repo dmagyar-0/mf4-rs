@@ -1,6 +1,6 @@
 pub mod base;
 pub mod types;
-pub mod formula;
+mod resolve;
 pub mod logic;
 pub mod linear;
 pub mod table_lookup;

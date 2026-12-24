@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use byteorder::{ByteOrder, BigEndian, LittleEndian};
+use md5::{Digest, Md5};
 
 use crate::cut::{clone_block_to_writer, copy_attachments_to_writer, copy_file_history_to_writer};
 use crate::error::MdfError;
@@ -10,7 +11,7 @@ use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::vlsd_payload;
 use crate::parsing::record_stream::VlsdStream;
 use crate::parsing::decoder::{decode_channel_value, DecodedValue};
-use crate::blocks::common::{BlockHeader, BlockParse, DataType, read_string_block};
+use crate::blocks::common::{BlockParse, DataType, block_at, read_string_block};
 use crate::blocks::conversion::ConversionBlock;
 
 #[derive(Debug, Clone)]
@@ -30,7 +31,7 @@ struct ChannelMeta {
     /// referenced text contents, recursively). Two channels only match when
     /// their conversions are equivalent — otherwise physically incompatible
     /// raw streams would be concatenated under one scaling.
-    conv_fingerprint: Vec<u8>,
+    conv_fingerprint: Fingerprint,
     unit: Option<String>,
     // Source-file link addresses, cloned into the output on write.
     conversion_addr: u64,
@@ -82,48 +83,61 @@ struct MergedGroup {
     src_file: usize,
 }
 
-/// Build a structural fingerprint of a conversion chain: conversion type,
-/// coefficient bit patterns and the contents of referenced ##TX/##MD blocks,
-/// followed recursively through cc_ref. Used to decide whether two channels
-/// from different files share an equivalent conversion.
-fn conv_fingerprint(
-    mmap: &[u8],
-    addr: u64,
-    out: &mut Vec<u8>,
-    depth: usize,
-) -> Result<(), MdfError> {
-    if addr == 0 || depth > 8 {
-        out.push(0xFF);
-        return Ok(());
+/// Structural fingerprints of a file's conversions: two channels, also of
+/// different files, share an equivalent conversion when they are equal.
+struct Fingerprints<'a> {
+    mmap: &'a [u8],
+    /// By block address; `None` while the block is being visited. Each block
+    /// is read once, however often conversions refer to it.
+    known: HashMap<u64, Option<Fingerprint>>,
+}
+
+type Fingerprint = [u8; 16];
+
+impl<'a> Fingerprints<'a> {
+    fn new(mmap: &'a [u8]) -> Self {
+        Fingerprints { mmap, known: HashMap::new() }
     }
-    let offset = addr as usize;
-    if offset + 24 > mmap.len() {
-        return Ok(());
-    }
-    let header = BlockHeader::from_bytes(&mmap[offset..offset + 24])?;
-    let total_len = header.block_len as usize;
-    if total_len < 24 || offset + total_len > mmap.len() {
-        return Ok(());
-    }
-    match header.id.as_str() {
-        "##TX" | "##MD" => {
-            out.push(b'T');
-            out.extend_from_slice(&mmap[offset + 24..offset + total_len]);
+
+    /// A digest of the block at `addr`: a conversion's type, the bit patterns
+    /// of its coefficients and the fingerprints of the blocks it refers to, or
+    /// a text's contents. No block, a cycle and a chain deeper than any that
+    /// can be read all give the same value.
+    fn of(&mut self, addr: u64, depth: usize) -> Result<Fingerprint, MdfError> {
+        const NOTHING: Fingerprint = [0; 16];
+        if addr == 0 || depth > 32 {
+            return Ok(NOTHING);
         }
-        "##CC" => {
-            let cc = ConversionBlock::from_bytes(&mmap[offset..offset + total_len])?;
-            out.push(b'C');
-            out.push(cc.cc_type.to_u8());
-            for v in &cc.cc_val {
-                out.extend_from_slice(&v.to_bits().to_le_bytes());
-            }
-            for &r in &cc.cc_ref {
-                conv_fingerprint(mmap, r, out, depth + 1)?;
+        if let Some(known) = self.known.get(&addr) {
+            return Ok(known.unwrap_or(NOTHING));
+        }
+        self.known.insert(addr, None);
+        let mut digest = Md5::new();
+        // A link outside the file contributes nothing.
+        if let Ok((header, block)) = block_at(self.mmap, addr) {
+            match header.id.as_str() {
+                "##TX" | "##MD" => {
+                    digest.update(b"T");
+                    digest.update(&block[24..]);
+                }
+                "##CC" => {
+                    let cc = ConversionBlock::from_bytes(block)?;
+                    digest.update([b'C', cc.cc_type.to_u8()]);
+                    digest.update((cc.cc_val.len() as u64).to_le_bytes());
+                    for v in &cc.cc_val {
+                        digest.update(v.to_bits().to_le_bytes());
+                    }
+                    for &r in &cc.cc_ref {
+                        digest.update(self.of(r, depth + 1)?);
+                    }
+                }
+                _ => {}
             }
         }
-        _ => {}
+        let fingerprint = digest.finalize().into();
+        self.known.insert(addr, Some(fingerprint));
+        Ok(fingerprint)
     }
-    Ok(())
 }
 
 fn vlsd_payload_to_value(bytes: &[u8], data_type: &DataType) -> DecodedValue {
@@ -165,6 +179,7 @@ fn vlsd_payload_to_value(bytes: &[u8], data_type: &DataType) -> DecodedValue {
 fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, MdfError> {
     let mut groups = Vec::new();
     let mmap = &file.mmap;
+    let mut fingerprints = Fingerprints::new(mmap);
     for dg in &file.data_groups {
         let record_id_len = dg.block.record_id_len;
         for cg in &dg.channel_groups {
@@ -183,8 +198,6 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
                     None => read_string_block(mmap, ch.block.name_addr)?,
                 };
                 let unit = read_string_block(mmap, ch.block.unit_addr)?;
-                let mut fp = Vec::new();
-                conv_fingerprint(mmap, ch.block.conversion_addr, &mut fp, 0)?;
                 metas.push(ChannelMeta {
                     name,
                     data_type: ch.block.data_type.clone(),
@@ -194,7 +207,7 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
                     channel_type: ch.block.channel_type,
                     sync_type: ch.block.sync_type,
                     is_vlsd: ch.block.channel_type == 1 && ch.block.data != 0,
-                    conv_fingerprint: fp,
+                    conv_fingerprint: fingerprints.of(ch.block.conversion_addr, 0)?,
                     unit,
                     conversion_addr: ch.block.conversion_addr,
                     unit_addr: ch.block.unit_addr,

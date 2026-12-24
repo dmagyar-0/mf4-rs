@@ -1,5 +1,5 @@
 use byteorder::{ByteOrder, LittleEndian};
-use crate::blocks::common::BlockHeader;
+use crate::blocks::common::{block_at, BlockHeader};
 use crate::error::MdfError;
 use crate::blocks::common::BlockParse;
 
@@ -143,33 +143,5 @@ impl BlockParse<'_> for SourceBlock {
 /// # Returns
 /// The parsed [`SourceBlock`] or an [`MdfError`] if decoding fails.
 pub fn read_source_block(mmap: &[u8], address: u64) -> Result<SourceBlock, MdfError> {
-
-    let start = address as usize;
-    if start.checked_add(24).is_none_or(|end| end > mmap.len()) {
-        return Err(MdfError::TooShortBuffer {
-            actual:   mmap.len(),
-            expected: start.saturating_add(24),
-            file:     file!(),
-            line:     line!(),
-        });
-    }
-    let header = BlockHeader::from_bytes(&mmap[start..start + 24])?;
-    // We know the total length from the header:
-    let total_len = header.block_len as usize;
-    let end = start.checked_add(total_len).ok_or(MdfError::TooShortBuffer {
-        actual:   mmap.len(),
-        expected: usize::MAX,
-        file:     file!(),
-        line:     line!(),
-    })?;
-    if end > mmap.len() {
-        return Err(MdfError::TooShortBuffer {
-            actual:   mmap.len(),
-            expected: end,
-            file:     file!(),
-            line:     line!(),
-        });
-    }
-    let slice = &mmap[start..end];
-    SourceBlock::from_bytes(slice)
+    SourceBlock::from_bytes(block_at(mmap, address)?.1)
 }

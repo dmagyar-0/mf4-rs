@@ -1,6 +1,6 @@
 # Code audit, December 2026
 
-34 findings on safety, best practices, duplication, architecture and speed, written so that a later session can turn them into tasks. **Nothing here has been fixed yet.**
+34 findings on safety, best practices, duplication, architecture and speed, written so that a later session can turn them into tasks. The Status column says what has been fixed since; the text and line numbers describe the code as audited.
 
 - **Audited:** v5.2.0, commit `3546d3f`, on 2026-12-22. Line numbers refer to that commit. `b70b9cd` (docs only) changed no Rust source, test, dependency or workflow, so they were still valid when this file was written.
 - **How:** five reviewers, one per question, worked from the code and from scratch copies. The most serious claims were then run a second time, separately.
@@ -48,18 +48,18 @@ Effort: S is small, M is medium, L is large.
 
 | ID | Severity | Effort | Evidence | Finding | Status |
 |---|---|---|---|---|---|
-| SAFE-1 | high | S | confirmed | `cut` onto its own input destroys the file | open |
-| SAFE-2 | high | S | confirmed | A self-referencing conversion overflows the stack | open |
-| SAFE-3 | high | S | confirmed | Corrupt addresses panic the parser | open |
-| SAFE-4 | high | M | confirmed in part | Tiny files exhaust memory | open |
-| SAFE-5 | high | S | confirmed | Safe functions hide the memory-map hazard | open |
-| SAFE-6 | low | S | reproduced | Cut and merge trust the declared record size | open |
+| SAFE-1 | high | S | confirmed | `cut` onto its own input destroys the file | done |
+| SAFE-2 | high | S | confirmed | A self-referencing conversion overflows the stack | done |
+| SAFE-3 | high | S | confirmed | Corrupt addresses panic the parser | done |
+| SAFE-4 | high | M | confirmed in part | Tiny files exhaust memory | done |
+| SAFE-5 | high | S | confirmed | Safe functions hide the memory-map hazard | done |
+| SAFE-6 | low | S | reproduced | Cut and merge trust the declared record size | done |
 | PRAC-1 | high | S | read | Releases do not wait for the Rust tests | open |
 | PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | open |
 | PRAC-3 | medium | S | confirmed | No lint or format checks in CI | open |
 | PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | open |
 | PRAC-5 | low | M | measured | Thin docs and package metadata | open |
-| DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | open |
+| DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | done |
 | DUP-2 | high | M | confirmed | Merge loses data that cut keeps | open |
 | DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | open |
 | DUP-4 | medium | M | confirmed | Cut ignores some master channels | open |

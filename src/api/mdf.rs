@@ -154,6 +154,13 @@ pub struct Mdf {
 impl Mdf {
     /// Open an MDF 4 file from disk (memory-mapped).
     ///
+    /// The file must not be modified or truncated while it
+    /// is open: an outside
+    /// write can change values already handed out, and a truncation can
+    /// terminate the process (`SIGBUS`). Replacing the file (writing a new
+    /// one and renaming it) is safe. [`from_bytes`](Self::from_bytes)
+    /// maps nothing.
+    ///
     /// Not available on `wasm32-unknown-unknown`; use [`from_bytes`](Self::from_bytes) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(path: &str) -> Result<Self, MdfError> {
@@ -412,7 +419,7 @@ impl Mdf {
         let axis = match g.master_channel() {
             Some(m) => m.prepare(false)?,
             None if channel.is_master() => channel.prepare(false)?,
-            None if g.raw_channel_group().block.cycles_nr == 0 => return Ok(None),
+            None if channel.prepare(true)?.record_count() == 0 => return Ok(None),
             None => {
                 return Err(MdfError::InvalidArgument(format!(
                     "channel '{name}' has no master (time) channel"

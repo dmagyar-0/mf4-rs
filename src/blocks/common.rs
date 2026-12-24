@@ -284,6 +284,52 @@ impl DataType {
     }
 }
 
+/// The error for bytes `[.., expected)` of a buffer that holds only `actual`.
+pub(crate) fn too_short(actual: usize, expected: u64) -> MdfError {
+    MdfError::TooShortBuffer {
+        actual,
+        expected: usize::try_from(expected).unwrap_or(usize::MAX),
+        file: file!(),
+        line: line!(),
+    }
+}
+
+/// The `len` bytes of `data` at file address `addr`.
+///
+/// Every address and length in a file is untrusted, so parsers must go through
+/// this function (or [`bytes_from`] / [`block_at`]) and never add to an
+/// address themselves: `addr + 24` wraps for a forged link.
+pub(crate) fn slice_at(data: &[u8], addr: u64, len: u64) -> Result<&[u8], MdfError> {
+    let end = addr.checked_add(len);
+    end.and_then(|end| data.get(usize::try_from(addr).ok()?..usize::try_from(end).ok()?))
+        .ok_or_else(|| too_short(data.len(), addr.saturating_add(len)))
+}
+
+/// Everything in `data` from file address `addr` on: at least `min` bytes.
+pub(crate) fn bytes_from(data: &[u8], addr: u64, min: u64) -> Result<&[u8], MdfError> {
+    slice_at(data, addr, min)?;
+    Ok(&data[addr as usize..])
+}
+
+/// The header of the block at `addr` and exactly the bytes it declares.
+pub(crate) fn block_at(data: &[u8], addr: u64) -> Result<(BlockHeader, &[u8]), MdfError> {
+    let header = BlockHeader::from_bytes(slice_at(data, addr, 24)?)?;
+    if header.block_len < 24 {
+        return Err(MdfError::BlockSerializationError(format!(
+            "{} block at {addr:#x} declares {} bytes, less than its own header",
+            header.id, header.block_len
+        )));
+    }
+    let block = slice_at(data, addr, header.block_len)?;
+    Ok((header, block))
+}
+
+/// The data section of a link-less block (`##TX`, `##DT`, …) that starts at
+/// the beginning of `bytes`: everything its `header` declares after itself.
+pub(crate) fn body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
+    slice_at(bytes, 24, header.block_len.saturating_sub(24))
+}
+
 /// Read a text or metadata block at `address` and return its contents.
 ///
 /// # Arguments
@@ -298,20 +344,10 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
         return Ok(None);
     }
 
-    let offset = address as usize;
-    if offset.checked_add(24).is_none_or(|end| end > mmap.len()) {
-        return Err(MdfError::TooShortBuffer {
-            actual:   mmap.len(),
-            expected: offset.saturating_add(24),
-            file:     file!(),
-            line:     line!(),
-        });
-    }
-    let header = BlockHeader::from_bytes(&mmap[offset..offset + 24])?;
-
-    match header.id.as_str() {
-        "##TX" => Ok(Some(TextBlock::from_bytes(&mmap[offset..])?.text)),
-        "##MD" => Ok(Some(MetadataBlock::from_bytes(&mmap[offset..])?.xml)),
+    let block = bytes_from(mmap, address, 24)?;
+    match BlockHeader::from_bytes(block)?.id.as_str() {
+        "##TX" => Ok(Some(TextBlock::from_bytes(block)?.text)),
+        "##MD" => Ok(Some(MetadataBlock::from_bytes(block)?.xml)),
         _ => Ok(None),
     }
 }
@@ -356,4 +392,19 @@ where
         },
         _ => Ok(None),
     }
+}
+
+/// Refuse a chain of data blocks that together claim more bytes than the file
+/// holds: blocks do not overlap, so one is listed repeatedly or lies about its
+/// length. Without this, a small file could make a reader produce any amount
+/// of data. `stored` are the blocks' lengths in the file.
+pub(crate) fn check_stored_lengths(stored: impl Iterator<Item = u64>, file_size: u64) -> Result<(), MdfError> {
+    let total = stored.fold(0u64, u64::saturating_add);
+    if total > file_size {
+        return Err(MdfError::BlockSerializationError(format!(
+            "a data block list refers to {total} bytes, more than the file holds ({file_size}): \
+             its blocks overlap or are listed repeatedly"
+        )));
+    }
+    Ok(())
 }

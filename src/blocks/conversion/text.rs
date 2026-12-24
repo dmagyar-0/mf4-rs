@@ -1,5 +1,5 @@
 use crate::blocks::conversion::base::ConversionBlock;
-use crate::blocks::common::{BlockHeader, read_string_block, BlockParse};
+use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse};
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
 use super::linear::extract_numeric;
@@ -21,6 +21,42 @@ pub fn find_range_to_text_index(cc_val: &[f64], raw: f64, inclusive_upper: bool)
         }
     }
     n
+}
+
+/// Apply the reference at `link` of a conversion whose dependencies were not
+/// resolved, reading it from `file_data`: a text, a nested conversion, or —
+/// when it is neither or lies outside the file — `block`'s default conversion
+/// (else the value unchanged).
+fn apply_unresolved_reference(
+    block: &ConversionBlock,
+    link: u64,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
+    if let Ok(header) = slice_at(file_data, link, 24) {
+        match BlockHeader::from_bytes(header)?.id.as_str() {
+            "##TX" => {
+                if let Some(text) = read_string_block(file_data, link)? {
+                    return Ok(DecodedValue::String(text));
+                }
+            }
+            "##CC" => return nested_at(file_data, link)?.apply_decoded(value, &[]),
+            _ => {}
+        }
+    }
+    match block.get_default_conversion() {
+        Some(default_conversion) => default_conversion.apply_decoded(value, &[]),
+        None => Ok(value),
+    }
+}
+
+/// The conversion at `link` with all its dependencies resolved. Resolving
+/// detects cycles, which applying unresolved blocks one inside the other would
+/// follow until the stack overflows.
+pub(super) fn nested_at(file_data: &[u8], link: u64) -> Result<ConversionBlock, MdfError> {
+    let mut nested = ConversionBlock::from_bytes(bytes_from(file_data, link, 24)?)?;
+    nested.resolve_all_dependencies_with_address(file_data, link)?;
+    Ok(nested)
 }
 
 pub fn apply_value_to_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
@@ -61,38 +97,7 @@ pub fn apply_value_to_text(block: &ConversionBlock, value: DecodedValue, file_da
         };
     }
 
-    let off = link as usize;
-    if off + 24 > file_data.len() {
-        // Try default conversion if link is invalid
-        if let Some(default_conversion) = block.get_default_conversion() {
-            return default_conversion.apply_decoded(value, &[]);
-        }
-        return Ok(value);
-    }
-
-    let hdr = BlockHeader::from_bytes(&file_data[off..off+24])?;
-    if hdr.id == "##TX" {
-        if let Some(txt) = read_string_block(file_data, link)? {
-            return Ok(DecodedValue::String(txt));
-        }
-        // Try default conversion if text block read failed
-        if let Some(default_conversion) = block.get_default_conversion() {
-            return default_conversion.apply_decoded(value, &[]);
-        }
-        return Ok(value);
-    }
-    if hdr.id == "##CC" {
-        let mut nested = ConversionBlock::from_bytes(&file_data[off..])?;
-        let _ = nested.resolve_formula(file_data);
-        return nested.apply_decoded(value, file_data);
-    }
-
-    // Try default conversion for unrecognized block types
-    if let Some(default_conversion) = block.get_default_conversion() {
-        return default_conversion.apply_decoded(value, &[]);
-    }
-
-    Ok(value)
+    apply_unresolved_reference(block, link, value, file_data)
 }
 
 pub fn apply_range_to_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
@@ -133,41 +138,7 @@ pub fn apply_range_to_text(block: &ConversionBlock, value: DecodedValue, file_da
         };
     }
 
-    let off = link as usize;
-    if off + 24 > file_data.len() {
-        // Try default conversion if link is invalid
-        if let Some(default_conversion) = block.get_default_conversion() {
-            return default_conversion.apply_decoded(value, &[]);
-        }
-        return Ok(value);
-    }
-
-    let hdr = BlockHeader::from_bytes(&file_data[off..off+24])?;
-    if hdr.id == "##TX" {
-        return match read_string_block(file_data, link)? {
-            Some(txt) => Ok(DecodedValue::String(txt)),
-            None => {
-                // Try default conversion if text block read failed
-                if let Some(default_conversion) = block.get_default_conversion() {
-                    default_conversion.apply_decoded(value, &[])
-                } else {
-                    Ok(value)
-                }
-            },
-        };
-    }
-    if hdr.id == "##CC" {
-        let mut nested = ConversionBlock::from_bytes(&file_data[off..])?;
-        let _ = nested.resolve_formula(file_data);
-        return nested.apply_decoded(value, file_data);
-    }
-
-    // Try default conversion for unrecognized block types
-    if let Some(default_conversion) = block.get_default_conversion() {
-        return default_conversion.apply_decoded(value, &[]);
-    }
-
-    Ok(value)
+    apply_unresolved_reference(block, link, value, file_data)
 }
 
 pub fn apply_text_to_value(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {

@@ -264,7 +264,9 @@ fn virtual_read_is_bounded_by_the_data() {
     v["channel_groups"][0]["channels"][1]["channel_type"] = serde_json::json!(6);
     index = MdfIndex::from_json(&v.to_string()).unwrap();
     let mut r = index.open(FileRangeReader::new(&path).unwrap());
-    assert!(r.decoded_values("V", None).is_err());
+    // Ten records are stored, whatever the group's count says.
+    assert_eq!(r.decoded_values("V", None).unwrap().len(), 10);
+    assert!(r.read("V", &mf4_rs::ReadOptions::new().records(0, 11)).is_err());
 }
 
 #[test]
@@ -325,10 +327,10 @@ fn column_virtual_master_is_bounded_by_its_signal_groups() {
     assert_eq!(sig.values.len(), 50);
     assert_eq!(sig.timestamps, (0..50).map(|i| i as f64).collect::<Vec<_>>());
 
-    // A forged time-group record count beyond the signal data is refused.
+    // A forged time-group record count is limited to the signal's records.
     let mut v: serde_json::Value = serde_json::from_str(&index.to_json().unwrap()).unwrap();
     v["channel_groups"][time_group]["record_count"] = serde_json::json!(u64::MAX / 2);
     let forged = MdfIndex::from_json(&v.to_string()).unwrap();
     let mut r = forged.open(FileRangeReader::new(out.to_str().unwrap()).unwrap());
-    assert!(r.decoded_values("t", None).is_err());
+    assert_eq!(r.decoded_values("t", None).unwrap().len(), 50);
 }
