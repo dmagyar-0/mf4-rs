@@ -14,13 +14,11 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "stub_gen"
 path = "src/bin/stub_gen.rs"
-required-features = ["pyo3"]
+required-features = ["stubs"]
 
 [dependencies]
-nom = "8"  # Used for parsing binary MDF data
 byteorder = "1.5"  # Helps with reading binary data
 memmap2 = "0.9.9"
-meval = "0.2"  # Used for evaluating mathematical expressions
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -47,9 +45,10 @@ native-tls = { version = "0.2", features = ["vendored"], optional = true }
 openssl = { version = "0.10", features = ["vendored"], optional = true }
 
 # Python bindings
-pyo3 = { version = "0.21", features = ["extension-module", "abi3-py38"], optional = true }
-numpy = { version = "0.21", optional = true }
-pyo3-stub-gen = { version = "0.7", optional = true }
+pyo3 = { version = "0.29", optional = true }
+numpy = { version = "0.29", optional = true }
+# Only for the `stub_gen` binary (feature `stubs`), which needs Python >= 3.10.
+pyo3-stub-gen = { version = "0.23", optional = true }
 
 # WebAssembly bindings (optional). Enabled by the `wasm` feature; used by
 # src/wasm.rs to expose the reader/writer/index to JS/TS via wasm-bindgen.
@@ -74,5 +73,9 @@ wasm-opt = false
 [features]
 default = []
 http = ["dep:ureq", "dep:openssl", "dep:native-tls"]
-pyo3 = ["dep:pyo3", "dep:numpy", "dep:pyo3-stub-gen", "http"]
+pyo3 = ["dep:pyo3", "dep:numpy", "http"]
+# One wheel for every Python version from 3.8 on.
+abi3 = ["pyo3", "pyo3/abi3-py38"]
+# For `cargo run --features stubs --bin stub_gen`.
+stubs = ["pyo3", "dep:pyo3-stub-gen"]
 wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:serde-wasm-bindgen"]

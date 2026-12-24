@@ -55,9 +55,9 @@ Effort: S is small, M is medium, L is large.
 | SAFE-5 | high | S | confirmed | Safe functions hide the memory-map hazard | done |
 | SAFE-6 | low | S | reproduced | Cut and merge trust the declared record size | done |
 | PRAC-1 | high | S | read | Releases do not wait for the Rust tests | open |
-| PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | open |
+| PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | done |
 | PRAC-3 | medium | S | confirmed | No lint or format checks in CI | open |
-| PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | open |
+| PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | done |
 | PRAC-5 | low | M | measured | Thin docs and package metadata | open |
 | DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | done |
 | DUP-2 | high | M | confirmed | Merge loses data that cut keeps | open |

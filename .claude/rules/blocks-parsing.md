@@ -53,7 +53,7 @@ Channels with `channel_type == 1` and a non-zero `data` field store variable-len
 
 ## Conversions (`src/blocks/conversion/`)
 
-- **Algebraic** (type 3): formula string evaluated via `meval` with variable `X` (`X1` accepted); parsed once per thread and cached (`linear::eval_formula`)
+- **Algebraic** (type 3): `formula.rs` parses the text into reverse Polish notation without recursion (variable `X`, also `X1` / `x`; powers `^` and `**`); each formula is parsed once per thread and cached (`linear::eval_formula`)
 - Dependency resolution is one implementation (`resolve.rs`, over a slice or a `ByteRangeReader`): it follows `cc_ref` links into `resolved_texts`, `resolved_conversions` and `default_conversion`, refuses cycles (`ConversionChainCycle`) and chains deeper than 20, and limits the total size, because shared references are stored once per use and can grow exponentially. Links outside the file are skipped. Never read a referenced conversion outside it (`nested_at` resolves an unresolved one on the fly)
 - An index build that cannot resolve a conversion, or holds more than `MAX_EAGER_CONVERSION_BYTES` of them, stores only its address; the error then appears on the first read of that channel
 - When adding new conversion types, update both the `ConversionType` enum and the dispatcher in `logic.rs`

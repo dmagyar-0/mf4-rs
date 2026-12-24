@@ -7,9 +7,11 @@
 
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict};
-use pyo3::{create_exception, wrap_pyfunction};
+use pyo3::{create_exception, wrap_pyfunction, Borrowed, IntoPyObjectExt};
 use numpy::{PyArray1, PyReadonlyArray1};
+#[cfg(feature = "stubs")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
+#[cfg(feature = "stubs")]
 use pyo3_stub_gen::define_stub_info_gatherer;
 use std::collections::HashMap;
 
@@ -38,17 +40,22 @@ impl From<MdfError> for PyErr {
     }
 }
 
-/// Direct conversion from DecodedValue to PyObject without intermediate allocation.
-fn decoded_value_to_pyobject(dv: DecodedValue, py: Python) -> PyObject {
+/// A number or string as a Python object.
+fn object<'py, T: IntoPyObjectExt<'py>>(py: Python<'py>, value: T) -> PyResult<Py<PyAny>> {
+    value.into_py_any(py)
+}
+
+/// Direct conversion from DecodedValue to a Python object without intermediate allocation.
+fn decoded_value_to_pyobject(dv: DecodedValue, py: Python) -> PyResult<Py<PyAny>> {
     match dv {
-        DecodedValue::Float(v) => v.to_object(py),
-        DecodedValue::UnsignedInteger(v) => v.to_object(py),
-        DecodedValue::SignedInteger(v) => v.to_object(py),
-        DecodedValue::String(v) => v.to_object(py),
+        DecodedValue::Float(v) => object(py, v),
+        DecodedValue::UnsignedInteger(v) => object(py, v),
+        DecodedValue::SignedInteger(v) => object(py, v),
+        DecodedValue::String(v) => object(py, v),
         DecodedValue::ByteArray(v) | DecodedValue::MimeSample(v) | DecodedValue::MimeStream(v) => {
-            pyo3::types::PyBytes::new_bound(py, &v).into()
+            pyo3::types::PyBytes::new(py, &v).into_py_any(py)
         }
-        DecodedValue::Unknown => py.None(),
+        DecodedValue::Unknown => Ok(py.None()),
     }
 }
 
@@ -91,8 +98,8 @@ fn repr_opt(value: &Option<String>) -> String {
 /// source : Optional[SourceInfo]
 ///     The channel's signal source (``##SI`` block), e.g. the ECU it comes
 ///     from, or ``None``.
-#[gen_stub_pyclass]
-#[pyclass(name = "ChannelInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "ChannelInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyChannelInfo {
     #[pyo3(get)]
@@ -115,7 +122,7 @@ pub struct PyChannelInfo {
     pub source: Option<PySourceInfo>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyChannelInfo {
     fn __repr__(&self) -> String {
@@ -168,8 +175,8 @@ impl From<ChannelInfo> for PyChannelInfo {
 ///     (``"UNKNOWN"`` for an undefined value).
 /// simulated : bool
 ///     The source is simulated.
-#[gen_stub_pyclass]
-#[pyclass(name = "SourceInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "SourceInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PySourceInfo {
     #[pyo3(get)]
@@ -186,7 +193,7 @@ pub struct PySourceInfo {
     pub simulated: bool,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PySourceInfo {
     fn __repr__(&self) -> String {
@@ -238,8 +245,8 @@ impl From<SourceInfo> for PySourceInfo {
 ///     Number of bytes stored in the file (0 for an external attachment).
 /// md5 : Optional[str]
 ///     MD5 checksum of the original data (lowercase hex), when the file has one.
-#[gen_stub_pyclass]
-#[pyclass(name = "AttachmentInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "AttachmentInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyAttachmentInfo {
     #[pyo3(get)]
@@ -260,7 +267,7 @@ pub struct PyAttachmentInfo {
     pub md5: Option<String>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyAttachmentInfo {
     fn __repr__(&self) -> String {
@@ -312,8 +319,8 @@ impl From<AttachmentInfo> for PyAttachmentInfo {
 ///     The group's channels, in file order.
 /// source : Optional[SourceInfo]
 ///     The group's acquisition source (``##SI`` block), or ``None``.
-#[gen_stub_pyclass]
-#[pyclass(name = "GroupInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "GroupInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyGroupInfo {
     #[pyo3(get)]
@@ -332,7 +339,7 @@ pub struct PyGroupInfo {
     pub source: Option<PySourceInfo>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyGroupInfo {
     fn __repr__(&self) -> String {
@@ -384,7 +391,7 @@ impl From<GroupInfo> for PyGroupInfo {
 /// >>> speed = mdf.read("Speed")
 /// >>> speed.values.mean(), speed.unit
 /// >>> speed.to_series().plot()
-#[gen_stub_pyclass]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
 #[pyclass(name = "Signal")]
 pub struct PySignal {
     #[pyo3(get)]
@@ -392,13 +399,13 @@ pub struct PySignal {
     #[pyo3(get)]
     unit: Option<String>,
     #[pyo3(get)]
-    timestamps: PyObject,
+    timestamps: Py<PyAny>,
     #[pyo3(get)]
-    values: PyObject,
+    values: Py<PyAny>,
     start_time_ns: Option<u64>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PySignal {
     /// Number of samples.
@@ -426,8 +433,8 @@ impl PySignal {
     /// ------
     /// MdfException
     ///     If pandas is not installed.
-    fn to_series(&self, py: Python) -> PyResult<PyObject> {
-        let pd = py.import_bound("pandas").map_err(|_| {
+    fn to_series(&self, py: Python) -> PyResult<Py<PyAny>> {
+        let pd = py.import("pandas").map_err(|_| {
             MdfException::new_err("pandas is not installed; install it to use Signal.to_series()")
         })?;
         let timestamps: PyReadonlyArray1<f64> = self.timestamps.bind(py).extract()?;
@@ -449,13 +456,13 @@ impl PySignal {
                     }
                     ns.push(start_i64.checked_add(rel.round() as i64)?);
                 }
-                let arr = PyArray1::from_vec_bound(py, ns);
-                arr.call_method1("view", ("datetime64[ns]",)).ok().map(|a| a.to_object(py))
+                let arr = PyArray1::from_vec(py, ns);
+                arr.call_method1("view", ("datetime64[ns]",)).ok().map(|a| a.unbind())
             });
             let index = dt_index.unwrap_or_else(|| self.timestamps.clone_ref(py));
             series_class.call(
                 (self.values.clone_ref(py),),
-                Some(&[("index", index)].into_py_dict_bound(py)),
+                Some(&[("index", index)].into_py_dict(py)?),
             )?
         };
         series.setattr("name", &self.name)?;
@@ -481,23 +488,23 @@ impl PySignal {
                 }
             }
         }
-        let values: PyObject = if all_numeric {
-            PyArray1::from_vec_bound(py, numeric).into()
+        let values: Py<PyAny> = if all_numeric {
+            PyArray1::from_vec(py, numeric).into()
         } else {
-            let list: Vec<PyObject> = signal
+            let list: Vec<Py<PyAny>> = signal
                 .values
                 .into_iter()
-                .map(|o| o.map(|dv| decoded_value_to_pyobject(dv, py)).unwrap_or_else(|| py.None()))
-                .collect();
-            let np = py.import_bound("numpy")?;
+                .map(|o| o.map_or_else(|| Ok(py.None()), |dv| decoded_value_to_pyobject(dv, py)))
+                .collect::<PyResult<_>>()?;
+            let np = py.import("numpy")?;
             let arr = np.call_method1("empty", (list.len(), "object"))?;
-            arr.set_item(pyo3::types::PySlice::full_bound(py), list)?;
+            arr.set_item(pyo3::types::PySlice::full(py), list)?;
             arr.into()
         };
         Ok(PySignal {
             name: signal.name,
             unit: signal.unit,
-            timestamps: PyArray1::from_vec_bound(py, signal.timestamps).into(),
+            timestamps: PyArray1::from_vec(py, signal.timestamps).into(),
             values,
             start_time_ns,
         })
@@ -505,8 +512,8 @@ impl PySignal {
 }
 
 /// A resolved conversion as a plain dict (see ``conversion``).
-fn conversion_to_py(py: Python, info: &ConversionInfo) -> PyResult<PyObject> {
-    let d = PyDict::new_bound(py);
+fn conversion_to_py(py: Python, info: &ConversionInfo) -> PyResult<Py<PyAny>> {
+    let d = PyDict::new(py);
     d.set_item("type", &info.conversion_type)?;
     d.set_item("values", info.values.clone())?;
     d.set_item("precision", info.precision)?;
@@ -518,14 +525,14 @@ fn conversion_to_py(py: Python, info: &ConversionInfo) -> PyResult<PyObject> {
         d.set_item("formula", formula)?;
     }
     if !info.texts.is_empty() {
-        let texts = PyDict::new_bound(py);
+        let texts = PyDict::new(py);
         for (k, v) in &info.texts {
             texts.set_item(k, v)?;
         }
         d.set_item("texts", texts)?;
     }
     if !info.refs.is_empty() {
-        let refs = PyDict::new_bound(py);
+        let refs = PyDict::new(py);
         for (k, v) in &info.refs {
             refs.set_item(k, conversion_to_py(py, v)?)?;
         }
@@ -537,7 +544,7 @@ fn conversion_to_py(py: Python, info: &ConversionInfo) -> PyResult<PyObject> {
     Ok(d.into())
 }
 
-fn optional_conversion_to_py(py: Python, info: Option<ConversionInfo>) -> PyResult<PyObject> {
+fn optional_conversion_to_py(py: Python, info: Option<ConversionInfo>) -> PyResult<Py<PyAny>> {
     match info {
         Some(info) => conversion_to_py(py, &info),
         None => Ok(py.None()),
@@ -554,8 +561,10 @@ fn time_range_to_py(range: Option<TimeRange>) -> Option<(f64, f64)> {
 #[derive(Debug, Clone)]
 pub struct PyGroup(GroupRef);
 
-impl<'py> FromPyObject<'py> for PyGroup {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> FromPyObject<'a, 'py> for PyGroup {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(name) = ob.extract::<String>() {
             return Ok(PyGroup(GroupRef::Name(name)));
         }
@@ -579,9 +588,10 @@ impl<'py> FromPyObject<'py> for PyGroup {
     }
 }
 
+#[cfg(feature = "stubs")]
 impl pyo3_stub_gen::PyStubType for PyGroup {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
-        pyo3_stub_gen::TypeInfo { name: "typing.Union[builtins.str, builtins.int]".to_string(), import: Default::default() }
+        String::type_output() | usize::type_output()
     }
 }
 
@@ -627,13 +637,13 @@ fn parse_lookup_key(key: &Bound<'_, PyAny>) -> PyResult<(String, Option<PyGroup>
 /// >>> speed.to_series()                         # pandas Series, datetime index
 /// >>> rpm = mdf.values("RPM", group="Engine")   # numpy float64 array
 /// >>> part = mdf.read("Speed", start_time=1.0, end_time=2.5)
-#[gen_stub_pyclass]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
 #[pyclass(name = "Mdf")]
 pub struct PyMDF {
     mdf: Box<Mdf>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyMDF {
     /// Open an MDF 4 file from disk (memory-mapped).
@@ -658,7 +668,7 @@ impl PyMDF {
     /// :py:meth:`MdfIndex.from_url`.
     #[staticmethod]
     fn from_url(py: Python, url: &str) -> PyResult<Self> {
-        let mdf = py.allow_threads(|| Mdf::from_url(url))?;
+        let mdf = py.detach(|| Mdf::from_url(url))?;
         Ok(PyMDF { mdf: Box::new(mdf) })
     }
 
@@ -694,6 +704,7 @@ impl PyMDF {
     /// group : Optional[str | int]
     ///     Look only in the group(s) with this name, or in the group at this
     ///     position in ``groups``.
+    #[pyo3(signature = (name, group=None))]
     fn channel(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<PyChannelInfo>> {
         Ok(self.mdf.channel(name, group_ref(group))?.map(Into::into))
     }
@@ -724,6 +735,7 @@ impl PyMDF {
     /// ------
     /// ChannelNotFoundError
     ///     If no matching channel exists.
+    #[pyo3(signature = (name, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn read(
         &self,
         py: Python,
@@ -738,7 +750,7 @@ impl PyMDF {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         // Decode without holding the GIL so other Python threads can run.
-        let signal = py.allow_threads(|| self.mdf.read(name, &options))?;
+        let signal = py.detach(|| self.mdf.read(name, &options))?;
         PySignal::new(py, signal, self.mdf.start_time_ns())
     }
 
@@ -760,6 +772,7 @@ impl PyMDF {
     /// ------
     /// ChannelNotFoundError
     ///     If any name has no matching channel (nothing is read then).
+    #[pyo3(signature = (names, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn read_many(
         &self,
         py: Python,
@@ -773,7 +786,7 @@ impl PyMDF {
     ) -> PyResult<Vec<PySignal>> {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
-        let signals = py.allow_threads(|| self.mdf.read_many(&names, &options))?;
+        let signals = py.detach(|| self.mdf.read_many(&names, &options))?;
         let start = self.mdf.start_time_ns();
         signals.into_iter().map(|signal| PySignal::new(py, signal, start)).collect()
     }
@@ -781,6 +794,7 @@ impl PyMDF {
     /// Read a numeric channel as a plain numpy ``float64`` array (no
     /// timestamps). Conversions are applied unless ``raw=True``; invalid and
     /// non-numeric samples are ``NaN``. Parameters as for :py:meth:`read`.
+    #[pyo3(signature = (name, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn values(
         &self,
         py: Python,
@@ -791,11 +805,11 @@ impl PyMDF {
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
-        let values = py.allow_threads(|| self.mdf.values(name, &options))?;
-        Ok(PyArray1::from_vec_bound(py, values).into())
+        let values = py.detach(|| self.mdf.values(name, &options))?;
+        Ok(PyArray1::from_vec(py, values).into())
     }
 
     /// ``mdf["Speed"]`` — shorthand for :py:meth:`read`.
@@ -809,6 +823,7 @@ impl PyMDF {
 
     /// First and last master (time) value of the group holding ``name`` as a
     /// ``(start, end)`` tuple, or ``None`` for an empty group.
+    #[pyo3(signature = (name, group=None))]
     fn time_range(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<(f64, f64)>> {
         Ok(time_range_to_py(self.mdf.time_range(name, group_ref(group))?))
     }
@@ -821,7 +836,8 @@ impl PyMDF {
     /// ``physical_range`` (only when ``flags`` bit 1 marks it valid),
     /// ``formula``, ``texts`` (``{ref index: text}``),
     /// ``refs`` (``{ref index: nested conversion}``) and ``default``.
-    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<PyObject> {
+    #[pyo3(signature = (name, group=None))]
+    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Py<PyAny>> {
         optional_conversion_to_py(py, self.mdf.conversion(name, group_ref(group))?)
     }
 
@@ -842,8 +858,8 @@ impl PyMDF {
     ///     For an index out of range, an attachment that only references an
     ///     external file, or corrupt data.
     fn attachment_data<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
-        let data = py.allow_threads(|| self.mdf.attachment_data(index))?;
-        Ok(pyo3::types::PyBytes::new_bound(py, &data))
+        let data = py.detach(|| self.mdf.attachment_data(index))?;
+        Ok(pyo3::types::PyBytes::new(py, &data))
     }
 
     /// Build a :class:`FileLayout` describing every block in this file.
@@ -872,13 +888,13 @@ impl PyMDF {
 /// >>> idx = mf4_rs.MdfIndex.load("recording.idx.json")
 /// >>> idx.set_source("recording.mf4")
 /// >>> raw = idx.values("Speed")
-#[gen_stub_pyclass]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
 #[pyclass(name = "MdfIndex")]
 pub struct PyMdfIndex {
     index: MdfIndex,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyMdfIndex {
     /// Build an index of a local MDF file. The file becomes the ``source``.
@@ -903,9 +919,10 @@ impl PyMdfIndex {
     /// chunk_size : Optional[int]
     ///     Metadata read-ahead chunk size in bytes (default 1 MiB).
     #[staticmethod]
+    #[pyo3(signature = (url, chunk_size=None))]
     fn from_url(py: Python, url: &str, chunk_size: Option<u64>) -> PyResult<Self> {
         let chunk = chunk_size.unwrap_or(1 << 20);
-        let index = py.allow_threads(|| MdfIndex::from_url_with_chunk_size(url, chunk))?;
+        let index = py.detach(|| MdfIndex::from_url_with_chunk_size(url, chunk))?;
         Ok(PyMdfIndex { index })
     }
 
@@ -972,6 +989,7 @@ impl PyMdfIndex {
 
     /// Attach (or with ``None``, detach) the data source: a file path, or an
     /// ``http(s)://`` URL read with range requests.
+    #[pyo3(signature = (source=None))]
     fn set_source(&mut self, source: Option<&str>) {
         match source {
             Some(source) => self.index.set_source(source),
@@ -992,6 +1010,7 @@ impl PyMdfIndex {
     /// group : Optional[str | int]
     ///     Look only in the group(s) with this name, or in the group at this
     ///     position in ``groups``.
+    #[pyo3(signature = (name, group=None))]
     fn channel(&self, name: &str, group: Option<PyGroup>) -> PyResult<Option<PyChannelInfo>> {
         Ok(self.index.channel(name, group_ref(group))?.map(Into::into))
     }
@@ -1026,6 +1045,7 @@ impl PyMdfIndex {
     ///     If no matching channel exists.
     /// MdfException
     ///     If no source is attached, or the read fails.
+    #[pyo3(signature = (name, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn read(
         &self,
         py: Python,
@@ -1040,7 +1060,7 @@ impl PyMdfIndex {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
         // Release the GIL during the (potentially blocking, e.g. HTTP) read.
-        let signal = py.allow_threads(|| self.index.read(name, &options))?;
+        let signal = py.detach(|| self.index.read(name, &options))?;
         PySignal::new(py, signal, self.index.start_time_ns())
     }
 
@@ -1064,6 +1084,7 @@ impl PyMdfIndex {
     /// ------
     /// ChannelNotFoundError
     ///     If any name has no matching channel (nothing is read then).
+    #[pyo3(signature = (names, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn read_many(
         &self,
         py: Python,
@@ -1077,7 +1098,7 @@ impl PyMdfIndex {
     ) -> PyResult<Vec<PySignal>> {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
-        let signals = py.allow_threads(|| self.index.read_many(&names, &options))?;
+        let signals = py.detach(|| self.index.read_many(&names, &options))?;
         let start = self.index.start_time_ns();
         signals.into_iter().map(|signal| PySignal::new(py, signal, start)).collect()
     }
@@ -1085,6 +1106,7 @@ impl PyMdfIndex {
     /// Read a numeric channel as a plain numpy ``float64`` array (no
     /// timestamps). Conversions are applied unless ``raw=True``; invalid and
     /// non-numeric samples are ``NaN``. Parameters as for :py:meth:`read`.
+    #[pyo3(signature = (name, group=None, start_time=None, end_time=None, start_record=None, record_count=None, raw=None))]
     fn values(
         &self,
         py: Python,
@@ -1095,11 +1117,11 @@ impl PyMdfIndex {
         start_record: Option<u64>,
         record_count: Option<u64>,
         raw: Option<bool>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let options = ReadOptions::from_parts(group_ref(group), start_time, end_time, start_record, record_count)
             .raw(raw.unwrap_or(false));
-        let values = py.allow_threads(|| self.index.values(name, &options))?;
-        Ok(PyArray1::from_vec_bound(py, values).into())
+        let values = py.detach(|| self.index.values(name, &options))?;
+        Ok(PyArray1::from_vec(py, values).into())
     }
 
     /// ``idx["Speed"]`` — shorthand for :py:meth:`read`.
@@ -1114,8 +1136,9 @@ impl PyMdfIndex {
     /// First and last master (time) value of the group holding ``name`` as a
     /// ``(start, end)`` tuple, or ``None`` for an empty group. Reads just two
     /// records from the ``source``.
+    #[pyo3(signature = (name, group=None))]
     fn time_range(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Option<(f64, f64)>> {
-        let range = { let group = group_ref(group); py.allow_threads(|| self.index.time_range(name, group)) }?;
+        let range = { let group = group_ref(group); py.detach(|| self.index.time_range(name, group)) }?;
         Ok(time_range_to_py(range))
     }
 
@@ -1125,8 +1148,9 @@ impl PyMdfIndex {
     ///
     /// Indexes built from a URL fetch the conversion from the ``source`` on
     /// demand.
-    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<PyObject> {
-        let info = { let group = group_ref(group); py.allow_threads(|| self.index.conversion(name, group)) }?;
+    #[pyo3(signature = (name, group=None))]
+    fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Py<PyAny>> {
+        let info = { let group = group_ref(group); py.detach(|| self.index.conversion(name, group)) }?;
         optional_conversion_to_py(py, info)
     }
 
@@ -1147,8 +1171,8 @@ impl PyMdfIndex {
     ///     For an index out of range, an attachment that only references an
     ///     external file, a missing source, or corrupt data.
     fn attachment_data<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
-        let data = py.allow_threads(|| self.index.attachment_data(index))?;
-        Ok(pyo3::types::PyBytes::new_bound(py, &data))
+        let data = py.detach(|| self.index.attachment_data(index))?;
+        Ok(pyo3::types::PyBytes::new(py, &data))
     }
 
     /// ``(offset, length)`` byte ranges of the file holding a channel's
@@ -1157,12 +1181,14 @@ impl PyMdfIndex {
     /// Each range is one span per data block and includes the bytes of the
     /// group's other channels lying between this channel's samples. Refused
     /// for variable-length (VLSD) channels: use ``read`` / ``values``.
+    #[pyo3(signature = (name, group=None))]
     fn byte_ranges(&self, name: &str, group: Option<PyGroup>) -> PyResult<Vec<(u64, u64)>> {
         Ok(self.index.byte_ranges(name, group_ref(group))?)
     }
 
     /// :py:meth:`byte_ranges` for the record window
     /// ``[start_record, start_record + record_count)``.
+    #[pyo3(signature = (name, start_record, record_count, group=None))]
     fn byte_ranges_for_records(
         &self,
         name: &str,
@@ -1198,7 +1224,7 @@ impl PyMdfIndex {
 /// >>> w.write_columns(g, [numpy.arange(1.0, 4.0), numpy.ones(3)])
 /// >>> w.finish_data_block(g)
 /// >>> w.finalize()
-#[gen_stub_pyclass]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
 #[pyclass(unsendable, name = "MdfWriter")]
 pub struct PyMdfWriter {
     writer: Option<MdfWriter>,
@@ -1231,12 +1257,12 @@ fn record_value(value: &Bound<'_, PyAny>, data_type: &DataType, index: usize) ->
         PlainValue::Bool
     } else if value.is_instance_of::<PyFloat>() {
         PlainValue::Float(value.extract()?)
-    } else if let Ok(s) = value.downcast::<PyString>() {
+    } else if let Ok(s) = value.cast::<PyString>() {
         text = s.to_string();
         PlainValue::Text(&text)
-    } else if let Ok(b) = value.downcast::<PyBytes>() {
+    } else if let Ok(b) = value.cast::<PyBytes>() {
         PlainValue::Bytes(b.as_bytes())
-    } else if let Ok(b) = value.downcast::<PyByteArray>() {
+    } else if let Ok(b) = value.cast::<PyByteArray>() {
         byte_array = b.to_vec();
         PlainValue::Bytes(&byte_array)
     } else if let Ok(i) = value.extract::<i128>() {
@@ -1249,7 +1275,7 @@ fn record_value(value: &Bound<'_, PyAny>, data_type: &DataType, index: usize) ->
     Ok(record_value(plain, data_type, index)?)
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyMdfWriter {
     /// Create a writer for a new file at ``path`` (truncating an existing one).
@@ -1271,6 +1297,7 @@ impl PyMdfWriter {
     }
 
     /// Add a channel group and return its id.
+    #[pyo3(signature = (name=None))]
     fn add_channel_group(&mut self, name: Option<&str>) -> PyResult<String> {
         Ok(self.writer()?.add_channel_group(name)?)
     }
@@ -1373,6 +1400,7 @@ impl PyMdfWriter {
     /// comment : Optional[str]
     /// compress : Optional[bool]
     ///     Store the data zlib-compressed (default ``False``).
+    #[pyo3(signature = (file_name, data, mime_type=None, comment=None, compress=None))]
     fn add_attachment(
         &mut self,
         file_name: &str,
@@ -1444,7 +1472,7 @@ impl PyMdfWriter {
                 )));
             });
         }
-        let contiguous = |e: numpy::NotContiguousError| MdfException::new_err(format!("Array not contiguous: {e}"));
+        let contiguous = |e: numpy::AsSliceError| MdfException::new_err(format!("Array not contiguous: {e}"));
         let column_data = owned
             .iter()
             .map(|arr| match arr {
@@ -1487,8 +1515,8 @@ impl PyMdfWriter {
 ///     Absolute file offset of the target block (0 means null link).
 /// target_type : Optional[str]
 ///     Block type at the target offset, when known (e.g. ``"##DG"``).
-#[gen_stub_pyclass]
-#[pyclass(name = "LinkInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "LinkInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyLinkInfo {
     #[pyo3(get)]
@@ -1499,7 +1527,7 @@ pub struct PyLinkInfo {
     pub target_type: Option<String>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyLinkInfo {
     fn __repr__(&self) -> String {
@@ -1540,8 +1568,8 @@ impl From<LinkInfo> for PyLinkInfo {
 ///     Outbound links to other blocks.
 /// extra : Optional[str]
 ///     Block-type-specific extra information, when applicable.
-#[gen_stub_pyclass]
-#[pyclass(name = "BlockInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "BlockInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyBlockInfo {
     #[pyo3(get)]
@@ -1560,7 +1588,7 @@ pub struct PyBlockInfo {
     pub extra: Option<String>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyBlockInfo {
     fn __repr__(&self) -> String {
@@ -1593,8 +1621,8 @@ impl From<BlockInfo> for PyBlockInfo {
 /// Attributes
 /// ----------
 /// start, end, size : int
-#[gen_stub_pyclass]
-#[pyclass(name = "GapInfo")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "GapInfo", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyGapInfo {
     #[pyo3(get)]
@@ -1605,7 +1633,7 @@ pub struct PyGapInfo {
     pub size: u64,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyGapInfo {
     fn __repr__(&self) -> String {
@@ -1631,13 +1659,13 @@ impl From<GapInfo> for PyGapInfo {
 /// Build one with :py:meth:`from_file` or :py:meth:`Mdf.file_layout`. Use
 /// it to debug file structure, audit storage efficiency, or render a
 /// human-readable map of an MDF.
-#[gen_stub_pyclass]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
 #[pyclass(name = "FileLayout")]
 pub struct PyFileLayout {
     pub(crate) inner: FileLayout,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyFileLayout {
     /// Build a layout by parsing an MDF file from disk.
@@ -1735,7 +1763,7 @@ impl PyFileLayout {
 ///     Start of the window in seconds (inclusive).
 /// end_time : float
 ///     End of the window in seconds (inclusive).
-#[gen_stub_pyfunction]
+#[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (input_path, output_path, start_time, end_time))]
 fn cut_mdf_by_time(
@@ -1772,8 +1800,8 @@ fn cut_mdf_by_time(
 /// skipped_channels : list[str]
 ///     Channels that could not be represented as a column, as
 ///     ``"group/channel: reason"``.
-#[gen_stub_pyclass]
-#[pyclass(name = "ColumnReport")]
+#[cfg_attr(feature = "stubs", gen_stub_pyclass)]
+#[pyclass(name = "ColumnReport", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyColumnReport {
     #[pyo3(get)]
@@ -1794,7 +1822,7 @@ pub struct PyColumnReport {
     pub skipped_channels: Vec<String>,
 }
 
-#[gen_stub_pymethods]
+#[cfg_attr(feature = "stubs", gen_stub_pymethods)]
 #[pymethods]
 impl PyColumnReport {
     fn __repr__(&self) -> String {
@@ -1883,8 +1911,9 @@ impl From<crate::column::ColumnReport> for PyColumnReport {
 /// >>> report = mf4_rs.to_column_oriented("recording.mf4", "recording.col.mf4")
 /// >>> idx = mf4_rs.MdfIndex.from_url("https://host/recording.col.mf4")
 /// >>> speed = idx.read("Speed")   # two range requests: values + time
-#[gen_stub_pyfunction]
+#[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
+#[pyo3(signature = (input_path, output_path, block_size=None, memory_budget=None, share_identical_time=None, read_chunk_size=None))]
 fn to_column_oriented(
     py: Python<'_>,
     input_path: &str,
@@ -1901,7 +1930,7 @@ fn to_column_oriented(
         share_identical_time: share_identical_time.unwrap_or(defaults.share_identical_time),
         read_chunk_size: read_chunk_size.unwrap_or(defaults.read_chunk_size),
     };
-    let report = py.allow_threads(|| {
+    let report = py.detach(|| {
         crate::column::to_column_oriented(input_path, output_path, &options)
     })?;
     Ok(report.into())
@@ -1910,7 +1939,7 @@ fn to_column_oriented(
 /// Convert a Python `datetime`, an ISO 8601 string, or a numeric UNIX
 /// timestamp (seconds, with fractional part) into UNIX-epoch nanoseconds.
 fn coerce_to_unix_ns(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<i64> {
-    let datetime_mod = py.import_bound("datetime")?;
+    let datetime_mod = py.import("datetime")?;
     let datetime_cls = datetime_mod.getattr("datetime")?;
 
     // datetime.datetime — call .timestamp() to get seconds since epoch.
@@ -1962,7 +1991,7 @@ fn ensure_utc_aware<'py>(
     }
     let timezone = datetime_mod.getattr("timezone")?;
     let utc = timezone.getattr("utc")?;
-    let kwargs = [("tzinfo", utc)].into_py_dict_bound(py);
+    let kwargs = [("tzinfo", utc)].into_py_dict(py)?;
     dt.call_method("replace", (), Some(&kwargs))
 }
 
@@ -1977,7 +2006,7 @@ fn ensure_utc_aware<'py>(
 ///
 /// Other behaviour matches [`cut_mdf_by_time`]: VLSD payloads, byte-array
 /// channels, and per-record invalidation bytes are preserved verbatim.
-#[gen_stub_pyfunction]
+#[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (input_path, output_path, start_utc, end_utc))]
 fn cut_mdf_by_utc(
@@ -2007,7 +2036,7 @@ fn cut_mdf_by_utc(
 /// first, second : str
 ///     Source file paths. Must be MDF 4.10+ files; compressed ones are
 ///     read too.
-#[gen_stub_pyfunction]
+#[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
 fn merge_files(output: &str, first: &str, second: &str) -> PyResult<()> {
     crate::merge::merge_files(output, first, second)?;
@@ -2016,7 +2045,7 @@ fn merge_files(output: &str, first: &str, second: &str) -> PyResult<()> {
 
 /// The main Python module initialization function
 pub fn init_mf4_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let mdf_exception = m.py().get_type_bound::<MdfException>();
+    let mdf_exception = m.py().get_type::<MdfException>();
     mdf_exception.setattr(
         "__doc__",
         "Base class of every error raised by mf4_rs: malformed or unsupported \
@@ -2028,7 +2057,7 @@ pub fn init_mf4_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
          ...     print(\"could not open:\", e)",
     )?;
     m.add("MdfException", mdf_exception)?;
-    let not_found = m.py().get_type_bound::<ChannelNotFoundError>();
+    let not_found = m.py().get_type::<ChannelNotFoundError>();
     not_found.setattr(
         "__doc__",
         "Raised by data operations (read, values, time_range, conversion, \
@@ -2065,4 +2094,5 @@ pub fn init_mf4_rs_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // `src/bin/stub_gen.rs` to walk the gathered `#[gen_stub_*]` declarations and
 // emit the .pyi file. No runtime cost — the gathering only runs when the
 // stub-gen binary is invoked.
+#[cfg(feature = "stubs")]
 define_stub_info_gatherer!(stub_info);

@@ -438,7 +438,7 @@ To change the API:
 
 1. Edit `api-contract.json` and this page.
 2. Implement the change in Rust (`src/api/mdf.rs`, `src/index.rs`, `src/writer/mdf_writer/simple.rs`, `src/types.rs`).
-3. Mirror it in `src/python.rs` (then regenerate the stubs: `cargo run --features pyo3 --bin stub_gen`) and in `src/wasm.rs` + `js/src/`.
+3. Mirror it in `src/python.rs` (then regenerate the stubs: `cargo run --features stubs --bin stub_gen`) and in `src/wasm.rs` + `js/src/`.
 4. Run the three tests. A name that exists in only one language must be listed under that language's `extra`, or the tests fail.
 5. If answers change on purpose, regenerate the golden file with `UPDATE_GOLDEN=1 cargo test --test api_contract` — the Python and TypeScript tests must then match it without further changes. New behaviour deserves a new case in `scenario.json`.
 

@@ -358,10 +358,8 @@ See [`js/README.md`](js/README.md) for the full API, the writer, remote reads vi
 
 ## Dependencies
 
-- `nom` - Binary parsing combinators
 - `byteorder` - Endianness handling  
 - `memmap2` - Memory-mapped file I/O
-- `meval` - Mathematical expression evaluation for formula conversions
 - `thiserror` - Error handling derive macros
 - `serde` / `serde_json` - JSON serialization for the index system
 

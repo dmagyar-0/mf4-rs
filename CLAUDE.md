@@ -63,7 +63,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install maturin asammdf pandas numpy
 maturin develop --release
 python tests/test_api_contract.py     # contract; the other tests/test_*.py run the same way
-cargo run --features pyo3 --bin stub_gen   # commit the stubs; CI fails when they are stale
+cargo run --features stubs --bin stub_gen   # commit the stubs; CI fails when they are stale
 
 # TypeScript: run after changing src/wasm.rs or js/. Needs wasm-pack and the
 # wasm32-unknown-unknown target; npm test covers both the Node and web builds.

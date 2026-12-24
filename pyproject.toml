@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -21,6 +21,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Rust",
     "Topic :: Scientific/Engineering",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -34,7 +35,7 @@ repository = "https://github.com/dmagyar-0/mf4-rs"
 documentation = "https://github.com/dmagyar-0/mf4-rs"
 
 [tool.maturin]
-features = ["pyo3"]
+features = ["abi3"]
 python-source = "python"
 # Place the compiled native module inside the `mf4_rs` package as
 # `mf4_rs._mf4_rs`. The `python/mf4_rs/__init__.py` re-exports its symbols so

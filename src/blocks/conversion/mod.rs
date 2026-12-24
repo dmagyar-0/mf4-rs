@@ -1,5 +1,6 @@
 pub mod base;
 pub mod types;
+mod formula;
 mod resolve;
 pub mod logic;
 pub mod linear;
