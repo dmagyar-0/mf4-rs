@@ -210,7 +210,7 @@ fn vlsd_multi_fragment_offset_read_round_trip() -> Result<(), MdfError> {
     let dt_len = dt_block.size as usize;
     let dt_data = &bytes[dt_off + 24..dt_off + dt_len];
     let mut inline_offsets = Vec::new();
-    for rec in dt_data.chunks_exact(RECORD_LEN) {
+    for rec in dt_data.as_chunks::<RECORD_LEN>().0 {
         let off = u64::from_le_bytes(rec[8..16].try_into().unwrap());
         inline_offsets.push(off);
     }

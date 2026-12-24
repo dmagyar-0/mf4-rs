@@ -1255,8 +1255,9 @@ fn count_unstored_records(src: &mut Source) {
         let user = src
             .groups
             .iter()
-            .find(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
-            .map(|u| u.records);
+            .filter(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
+            .map(|u| u.records)
+            .max();
         let g = &mut src.groups[i];
         g.records = user.map_or(g.cycles, |records| g.cycles.min(records));
         g.backed = user.is_some();

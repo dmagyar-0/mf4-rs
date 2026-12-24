@@ -705,7 +705,7 @@ impl MdfIndex {
     /// whole records in the data blocks, whatever the group's cycle count
     /// says (0 in a file that was never finalized). A group that stores no
     /// bytes per record (a virtual time channel) has only its cycle count; it
-    /// is limited to the records of the first group that uses it as its
+    /// is limited to the most records of any group that uses it as its
     /// master and does store data.
     pub(super) fn records(&self, group: &IndexedChannelGroup) -> Result<u64, MdfError> {
         if Self::stores_records(group) {
@@ -722,30 +722,45 @@ impl MdfIndex {
     pub(super) fn records_confirmed(&self, group: &IndexedChannelGroup) -> Result<bool, MdfError> {
         let records = self.records(group)?;
         if Self::stores_records(group) {
-            return Ok(Self::confirmed(group, records));
+            return Ok(self.confirmed(group, records));
         }
         Ok(self
             .user_of(group)
-            .is_some_and(|(user, _)| Self::confirmed(user, records)))
+            .is_some_and(|(user, _)| self.confirmed(user, records)))
     }
 
     pub(super) fn stores_records(group: &IndexedChannelGroup) -> bool {
         group.data_stream_record_size() + group.stored_invalidation_bytes() as u64 > 0
     }
 
-    /// The first group with data whose time axis is in `group`, and its
-    /// number of records.
+    /// The group with data and the most records whose time axis is in `group`,
+    /// and their number: the first one that has all the records of `group`.
     fn user_of(&self, group: &IndexedChannelGroup) -> Option<(&IndexedChannelGroup, u64)> {
         let me = self.channel_groups.iter().position(|g| std::ptr::eq(g, group))?;
-        self.channel_groups
+        let users = self
+            .channel_groups
             .iter()
             .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
-            .find_map(|g| Self::stored_records(g).ok().map(|n| (g, n)))
+            .filter_map(|g| Self::stored_records(g).ok().map(|n| (g, n)));
+        let mut most: Option<(&IndexedChannelGroup, u64)> = None;
+        for user in users {
+            if most.is_none_or(|(_, n)| user.1 > n) {
+                most = Some(user);
+            }
+            if most.is_some_and(|(_, n)| n >= group.record_count) {
+                break;
+            }
+        }
+        most
     }
 
-    fn confirmed(group: &IndexedChannelGroup, records: u64) -> bool {
-        let stored = group.data_blocks.iter().fold(0u64, |n, b| n.saturating_add(b.size));
-        confirms_records(records, stored, group.data_blocks.iter().any(|b| b.is_compressed))
+    fn confirmed(&self, group: &IndexedChannelGroup, records: u64) -> bool {
+        let blocks = &group.data_blocks;
+        if blocks.iter().any(|b| b.size_in(self.file_size) < b.size) {
+            return false; // The file was cut off: the length is only a claim.
+        }
+        let stored = blocks.iter().fold(0u64, |n, b| n.saturating_add(b.size));
+        confirms_records(records, stored, blocks.iter().any(|b| b.is_compressed))
     }
 }
 

@@ -465,7 +465,7 @@ fn decode_value_internal(record: &[u8], record_id_size: usize, channel: &Channel
             // An odd byte count cannot form a code unit: drop the trailing
             // byte instead of refusing to decode the value.
             let even = &slice[..slice.len() & !1];
-            let u16_data: Vec<u16> = even.chunks_exact(2).map(LittleEndian::read_u16).collect();
+            let u16_data: Vec<u16> = even.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
             let end = u16_data.iter().position(|&u| u == 0).unwrap_or(u16_data.len());
             match String::from_utf16(&u16_data[..end]) {
                 Ok(s) => Some(DecodedValue::String(s)),
@@ -474,7 +474,7 @@ fn decode_value_internal(record: &[u8], record_id_size: usize, channel: &Channel
         }
         DataType::StringUtf16BE => {
             let even = &slice[..slice.len() & !1];
-            let u16_data: Vec<u16> = even.chunks_exact(2).map(BigEndian::read_u16).collect();
+            let u16_data: Vec<u16> = even.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b)).collect();
             let end = u16_data.iter().position(|&u| u == 0).unwrap_or(u16_data.len());
             match String::from_utf16(&u16_data[..end]) {
                 Ok(s) => Some(DecodedValue::String(s)),

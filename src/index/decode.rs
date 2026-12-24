@@ -478,7 +478,7 @@ impl MdfIndex {
         len: u64,
     ) -> Result<Vec<u8>, MdfError> {
         let to = from + len;
-        let mut out = Vec::with_capacity(len as usize);
+        let mut out = Vec::with_capacity((len as usize).min(1 << 24));
         // Attempt every fragment's read before failing, so a probing reader
         // records all gaps in one pass.
         let mut first_err = None;

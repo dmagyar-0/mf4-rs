@@ -248,6 +248,12 @@ pub(crate) fn copy_group(
             block.bit_offset = 0;
             block.bit_count = 64;
             block.flags &= !CN_FLAGS_INVALIDATION;
+        } else if layout.stores_index {
+            let bits = block.bit_offset as u64 + block.bit_count as u64;
+            if block.byte_offset as u64 + bits.div_ceil(8) > layout.data_bytes as u64 {
+                // It lies outside the data bytes, and so not in the index.
+                block.byte_offset = block.byte_offset.saturating_add(8);
+            }
         }
         let cn_id = writer.add_channel_copy(&cg_id, previous.as_deref(), block)?;
         if is_vlsd(source) {

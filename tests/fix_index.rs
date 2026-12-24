@@ -179,15 +179,13 @@ fn malformed_index_json_errors_instead_of_panicking() -> Result<(), MdfError> {
         }
     }
 
-    // (c) forged huge data block size: refused on load, or, when the recorded
-    // file size is forged too, on read (FileRangeReader validates against the
-    // real file length) instead of aborting on a huge allocation.
+    // (c) forged huge data block size: refused on read (FileRangeReader
+    // validates against the real file length) instead of aborting on a huge
+    // allocation, whatever the recorded file size.
     let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
     // 24-byte header + 2^36 * 16-byte records.
     let huge: u64 = 24 + (1u64 << 40);
     v["channel_groups"][0]["data_blocks"][0]["size"] = huge.into();
-    assert!(MdfIndex::from_json(&v.to_string()).is_err());
-    v["file_size"] = (1u64 << 50).into();
     let idx = MdfIndex::from_json(&v.to_string())?;
     let mut r = idx.open(FileRangeReader::new(path_str)?);
     assert!(

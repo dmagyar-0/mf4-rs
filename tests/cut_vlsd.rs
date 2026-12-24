@@ -226,7 +226,7 @@ fn cut_rewrites_vlsd_inline_offsets() -> Result<(), MdfError> {
     assert_eq!(dt_data.len() / 16, 4, "expected 4 kept records");
 
     let mut expected_offset: u64 = 0;
-    for (i, rec) in dt_data.chunks_exact(16).enumerate() {
+    for (i, rec) in dt_data.as_chunks::<16>().0.iter().enumerate() {
         let slot = u64::from_le_bytes(rec[8..16].try_into().unwrap());
         assert_eq!(
             slot, expected_offset,

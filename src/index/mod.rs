@@ -44,7 +44,34 @@ pub struct DataBlockInfo {
     pub uncompressed_size: Option<u64>,
 }
 
+/// Most bytes the blocks of one list may claim, so that sums never overflow.
+const MAX_CLAIMED_BYTES: u64 = 1 << 60;
+
+/// Refuse `blocks` that overlap or are listed repeatedly. The last one may
+/// reach past the end of a file that was cut off: what is there can be read.
+fn check_block_sizes<'a>(
+    blocks: impl Iterator<Item = &'a DataBlockInfo> + Clone,
+    file_size: u64,
+) -> Result<(), MdfError> {
+    let claimed = blocks.clone().fold(0u64, |n, b| n.saturating_add(b.size));
+    if claimed > MAX_CLAIMED_BYTES {
+        return Err(MdfError::InvalidFile(format!(
+            "a data block list claims an impossible {claimed} bytes"
+        )));
+    }
+    crate::blocks::common::check_stored_lengths(blocks.map(|b| b.size_in(file_size)), file_size)
+}
+
 impl DataBlockInfo {
+    /// Bytes of the block that a file of `file_size` bytes (0 = not known)
+    /// holds: fewer than `size` when the file was cut off.
+    fn size_in(&self, file_size: u64) -> u64 {
+        match file_size {
+            0 => self.size,
+            _ => self.size.min(file_size.saturating_sub(self.file_offset)),
+        }
+    }
+
     /// An uncompressed block of `size` bytes (header included) at `file_offset`.
     fn plain(file_offset: u64, size: u64) -> Self {
         DataBlockInfo {

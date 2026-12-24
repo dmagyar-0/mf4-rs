@@ -702,7 +702,10 @@ impl MdfWriter {
     pub(crate) fn add_empty_records(&mut self, cg_id: &str, records: u64) -> Result<(), MdfError> {
         match self.open_dts.get_mut(cg_id) {
             Some(dt) if dt.record_size == 0 => {
-                dt.record_count += records;
+                dt.record_count = dt
+                    .record_count
+                    .checked_add(records)
+                    .ok_or_else(|| MdfError::InvalidArgument("too many records in one channel group".into()))?;
                 Ok(())
             }
             _ => Err(MdfError::InvalidArgument("raw record size mismatch".into())),

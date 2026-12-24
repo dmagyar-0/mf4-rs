@@ -71,7 +71,7 @@ impl RawDataGroup {
     /// whole records in the data blocks, whatever the group's cycle count
     /// says (0 in a file that was never finalized). A group that stores no
     /// bytes per record (only virtual or zero-width channels) has only its cycle count; it
-    /// is limited to the records of the first of `file_groups` that uses it as
+    /// is limited to the most records of any of `file_groups` that uses it as
     /// its master and does store data. `MdfIndex::records` is the same rule.
     pub(crate) fn records(
         &self,
@@ -84,7 +84,7 @@ impl RawDataGroup {
             let records = sections.record_count();
             return Ok((records, sections.confirms(records)));
         }
-        let user = file_groups
+        let users = file_groups
             .iter()
             .flat_map(|dg| dg.channel_groups.iter().map(move |g| (dg, g)))
             .filter(|(dg, g)| {
@@ -93,13 +93,23 @@ impl RawDataGroup {
                     && g.block.samples_byte_nr > 0
                     && dg.block.data_block_addr != 0
             })
-            .find_map(|(dg, g)| dg.record_sections(g, mmap).ok());
-        Ok(match user {
+            .filter_map(|(dg, g)| dg.record_sections(g, mmap).ok());
+        let cycles = cg.block.cycles_nr;
+        let mut most: Option<RecordSections> = None;
+        for sections in users {
+            if most.as_ref().is_none_or(|m| sections.record_count() > m.record_count()) {
+                most = Some(sections);
+            }
+            if most.as_ref().is_some_and(|m| m.record_count() >= cycles) {
+                break; // As in any sound file with its first user.
+            }
+        }
+        Ok(match most {
             Some(sections) => {
-                let records = cg.block.cycles_nr.min(sections.record_count());
+                let records = cycles.min(sections.record_count());
                 (records, sections.confirms(records))
             }
-            None => (cg.block.cycles_nr, false),
+            None => (cycles, false),
         })
     }
 

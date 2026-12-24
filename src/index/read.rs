@@ -15,7 +15,7 @@ use crate::io::check_resource_size;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::io::{BorrowedSliceReader, MmapRangeReader};
 #[cfg(feature = "http")]
-use crate::io::{CachingRangeReader, HttpRangeReader};
+use crate::io::{BoundedReader, CachingRangeReader, HttpRangeReader};
 use crate::parallel::Shared;
 use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
@@ -497,9 +497,17 @@ impl MdfIndex {
         // Only sizes the read: a byte-less group (a virtual master) fetches
         // nothing, as in `window_read_bytes`.
         let record = Self::checked_record_size(group).unwrap_or(0) as u64;
-        let vlsd: u64 = group.channels[c].vlsd_data_blocks.iter().map(|b| b.size).sum();
+        let vlsd: u64 = group.channels[c]
+            .vlsd_data_blocks
+            .iter()
+            .fold(0, |n, b| n.saturating_add(b.size));
         if count.saturating_mul(record).saturating_add(vlsd) > batch_limit {
             let mut reader = ChunkedUrlReader { http, store };
+            // A block of a cut-off file may claim any length.
+            let mut reader = BoundedReader {
+                inner: &mut reader,
+                size: self.file_size,
+            };
             return self.read_window(g, c, (start, count), raw, &mut reader);
         }
         self.batched_reads_seeded(&mut http, &mut store, |r| {
@@ -834,6 +842,11 @@ impl MdfIndex {
             // as concurrent chunks; time axes are still read once, and the
             // window probes are served from the bytes already fetched.
             let mut reader = ChunkedUrlReader { http, store };
+            // A block of a cut-off file may claim any length.
+            let mut reader = BoundedReader {
+                inner: &mut reader,
+                size: self.file_size,
+            };
             return self.read_many_at(targets, window, raw, &mut reader);
         }
         self.batched_reads_seeded(&mut http, &mut store, |r| self.read_many_at(targets, window, raw, r))

@@ -480,3 +480,36 @@ fn merge_combines_value_ranges() {
         assert_eq!((v.flags, v.min_raw_value, v.max_raw_value), expected);
     }
 }
+
+/// A stored virtual channel must not become the value of a channel that lies
+/// outside the records.
+#[test]
+fn a_channel_outside_the_records_stays_without_values() {
+    for data_bytes in [0u32, 4] {
+        let files = files(&format!("outside{data_bytes}"));
+        let channels: Vec<Box<dyn Fn(&mut ChannelBlock)>> = vec![
+            Box::new(|c| {
+                channel("t", DataType::UnsignedIntegerLE, 0, 0)(c);
+                (c.channel_type, c.sync_type) = (3, 1);
+            }),
+            Box::new(channel("after", DataType::UnsignedIntegerLE, data_bytes, 32)),
+            Box::new(channel("across", DataType::UnsignedIntegerLE, data_bytes / 2, 32)),
+        ];
+        write(
+            &files.input,
+            &[Group {
+                name: "G",
+                channels,
+                data_bytes,
+                invalidation_bytes: 0,
+                record: Box::new(move |i| (i as u32 + 1).to_le_bytes()[..data_bytes as usize].to_vec()),
+                signal: Vec::new(),
+            }],
+        );
+        check_both(&files, &["t", "after", "across"]);
+        let cut = files.cut(1.0, 3.0).unwrap();
+        for name in ["after", "across"] {
+            assert_eq!(read(&cut, name), [None, None, None], "{name}");
+        }
+    }
+}

@@ -1,7 +1,6 @@
 //! Saving, loading and checking an index.
 
-use super::MdfIndex;
-use crate::blocks::common::check_stored_lengths;
+use super::{MdfIndex, check_block_sizes};
 use crate::error::MdfError;
 
 impl MdfIndex {
@@ -68,12 +67,8 @@ impl MdfIndex {
                     .map_err(|_| MdfError::InvalidIndex("a channel group has data but record size 0".into()))?;
             }
             group.check_list_data()?;
-            check_stored_lengths(
-                group
-                    .data_blocks
-                    .iter()
-                    .chain(&group.invalidation_blocks)
-                    .map(|b| b.size),
+            check_block_sizes(
+                group.data_blocks.iter().chain(&group.invalidation_blocks),
                 self.file_size,
             )?;
             let sources = self.sources.len();

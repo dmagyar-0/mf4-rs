@@ -3,12 +3,13 @@
 
 #[cfg(any(feature = "http", not(target_arch = "wasm32")))]
 use super::Source;
+use super::check_block_sizes;
 use super::{DataBlockInfo, IndexedChannel, IndexedChannelGroup, MdfIndex, RecordLayout};
 use crate::api::mdf::Mdf;
 use crate::attachment::IndexedAttachment;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{BlockParse, check_stored_lengths};
+use crate::blocks::common::BlockParse;
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::dz_block::{DZ_HEADER_LEN, HeaderListBlock};
 use crate::blocks::limits::CopyBudget;
@@ -29,11 +30,8 @@ struct GroupData {
 }
 
 impl GroupData {
-    fn check_stored_lengths(&self, file_size: u64) -> Result<(), MdfError> {
-        check_stored_lengths(
-            self.data_blocks.iter().chain(&self.invalidation_blocks).map(|b| b.size),
-            file_size,
-        )
+    fn check_block_sizes(&self, file_size: u64) -> Result<(), MdfError> {
+        check_block_sizes(self.data_blocks.iter().chain(&self.invalidation_blocks), file_size)
     }
 }
 
@@ -96,7 +94,7 @@ impl IndexParts {
     /// Check a list of data blocks, which groups or channels may share.
     fn check_blocks(&mut self, blocks: &[DataBlockInfo]) -> Result<(), MdfError> {
         self.memory.charge(std::mem::size_of_val(blocks) as u64)?;
-        check_stored_lengths(blocks.iter().map(|b| b.size), self.file_size)
+        check_block_sizes(blocks.iter(), self.file_size)
     }
 
     fn channel<R: ByteRangeReader<Error = MdfError>>(
@@ -144,7 +142,7 @@ impl IndexParts {
     ) -> Result<(), MdfError> {
         self.check_blocks(&data.data_blocks)?;
         self.check_blocks(&data.invalidation_blocks)?;
-        data.check_stored_lengths(self.file_size)?;
+        data.check_block_sizes(self.file_size)?;
         self.cg_links.push((address, block.master_cg_addr));
         let mut group = IndexedChannelGroup {
             name,

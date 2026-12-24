@@ -183,3 +183,94 @@ fn a_forged_cycle_count_is_refused() {
     assert_eq!(cut.read("Text", &window).unwrap().values.len(), 2);
     let _ = (std::fs::remove_file(&output), std::fs::remove_file(&input));
 }
+
+/// Groups that share a virtual master may hold different numbers of records:
+/// the first one must not limit the times of the others.
+#[test]
+fn a_shared_virtual_master_serves_its_longest_group() {
+    let mut b = vec![0u8; 64];
+    b[..8].copy_from_slice(b"MDF     ");
+    b[8..16].copy_from_slice(b"4.20    ");
+    b[28..30].copy_from_slice(&420u16.to_le_bytes());
+    let mut add = |block: Vec<u8>| {
+        let at = b.len() as u64;
+        b.extend_from_slice(&block);
+        at
+    };
+    let header = add(raw_block(b"##HD", &[0; 6], &[0; 32]));
+    let mut group = |name: &str, channel: Vec<u8>, bytes: u32, records: u64, master: u64, next: u64| {
+        let name = add(raw_block(b"##TX", &[], format!("{name}\0").as_bytes()));
+        let cn = add(raw_block(b"##CN", &[0, 0, name, 0, 0, 0, 0, 0], &channel));
+        let mut data = vec![0; 32];
+        data[8..16].copy_from_slice(&records.to_le_bytes());
+        data[16] = if master != 0 { 8 } else { 0 }; // remote master
+        data[24..28].copy_from_slice(&bytes.to_le_bytes());
+        let links = [0, cn, 0, 0, 0, 0, master];
+        let cg = add(raw_block(b"##CG", &links[..if master != 0 { 7 } else { 6 }], &data));
+        let values: Vec<u8> = (0..records * bytes as u64).map(|i| i as u8).collect();
+        let dt = if bytes > 0 {
+            add(raw_block(b"##DT", &[], &values))
+        } else {
+            0
+        };
+        (cg, add(raw_block(b"##DG", &[next, cg, dt, 0], &[0; 8])))
+    };
+    let (master, dg) = group("t", cn_data(3, 1, 0, 0, 0, 0, 0), 0, 10, 0, 0);
+    let (_, dg) = group("long", cn_data(0, 0, 0, 0, 8, 0, 0), 1, 10, master, dg);
+    let (_, dg) = group("short", cn_data(0, 0, 0, 0, 8, 0, 0), 1, 6, master, dg);
+    put_u64(&mut b, header as usize + 24, dg);
+
+    let mdf = Mdf::from_bytes(b.clone()).unwrap();
+    let index = MdfIndex::from_bytes(b.clone()).unwrap();
+    let mut index = index.open(SliceRangeReader::new(b));
+    for options in [ReadOptions::new(), ReadOptions::new().time(Some(5.0), Some(9.0))] {
+        let expected = if options.start_time.is_some() { 5 } else { 10 };
+        for signal in [
+            mdf.read("long", &options).unwrap(),
+            index.read("long", &options).unwrap(),
+        ] {
+            assert_eq!((signal.values.len(), signal.timestamps.len()), (expected, expected));
+        }
+    }
+}
+
+/// An index serves what is left of a file that was cut off in its data.
+#[test]
+fn an_index_reads_the_intact_part_of_a_truncated_file() {
+    let records: Vec<u8> = (0..100u64).flat_map(|i| (i as f64).to_le_bytes()).collect();
+    let bytes = file(&[("Time", 2, 4, 0, 64, 0)], Some(&records), 100, 8, 0);
+    let data = bytes.windows(4).position(|w| w == b"##DT").unwrap();
+    // The data block is the last but one: end the file inside it, and put the
+    // rest, which the header refers to, before it.
+    let mut moved = bytes[..data].to_vec();
+    let dg = &bytes[data + 24 + records.len()..];
+    let new_dt = (data + dg.len()) as u64;
+    moved.extend_from_slice(dg);
+    put_u64(&mut moved, 64 + 24, data as u64);
+    put_u64(&mut moved, data + 24 + 16, new_dt);
+    moved.extend_from_slice(&bytes[data..data + 24 + 400]);
+
+    let built = MdfIndex::from_bytes(moved.clone()).unwrap();
+    let saved = MdfIndex::from_json(&built.to_json().unwrap()).unwrap();
+    for index in [built, saved] {
+        let mut index = index.open(SliceRangeReader::new(moved.clone()));
+        let window = ReadOptions::new().records(10, 5);
+        assert_eq!(index.values("Time", &window).unwrap(), [10.0, 11.0, 12.0, 13.0, 14.0]);
+        assert!(index.values("Time", None).is_err());
+    }
+    // Neither does a virtual channel trust a length past the end.
+    let counter = file(&[COUNTER, ("V", 0, 0, 0, 8, 0)], Some(&[1, 2, 3]), 3, 1, 0);
+    let at = counter.windows(4).position(|w| w == b"##DT").unwrap();
+    let mut forged = counter;
+    put_u64(&mut forged, at + 8, 1 << 50);
+    let index = MdfIndex::from_bytes(forged.clone()).unwrap();
+    let mut index = index.open(SliceRangeReader::new(forged));
+    assert!(index.values("Counter", None).is_err());
+    assert_eq!(
+        index.values("V", &ReadOptions::new().records(0, 3)).unwrap(),
+        [1.0, 2.0, 3.0]
+    );
+    // An impossible length is refused.
+    put_u64(&mut moved, new_dt as usize + 8, u64::MAX - 7);
+    assert!(MdfIndex::from_bytes(moved).is_err());
+}
