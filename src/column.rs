@@ -86,7 +86,7 @@ use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::metadata_block::MetadataBlock;
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::ByteRangeReader;
 
 /// Default payload size of one data block (4 MiB).
 pub const DEFAULT_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
@@ -271,7 +271,7 @@ pub fn to_column_oriented(
     crate::output_file::replace_file(output.as_ref(), &[input.as_ref()], |file| {
         // Plain positional reads rather than a memory map: the data is copied
         // out in chunks either way, and this keeps the resident set small.
-        let mut reader = crate::index::FileRangeReader::new(path)?;
+        let mut reader = crate::io::FileRangeReader::new(path)?;
         let mut sink = SeekSink::new(std::io::BufWriter::with_capacity(1 << 20, file));
         let report = to_column_oriented_with(&mut reader, &mut sink, options)?;
         sink.into_inner()?;

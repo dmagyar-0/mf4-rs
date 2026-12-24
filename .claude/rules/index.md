@@ -1,12 +1,17 @@
 ---
 paths:
-  - "src/index.rs"
+  - "src/index/**"
+  - "src/io/**"
   - "src/fragments.rs"
   - "src/parsing/reader_walk.rs"
   - "src/parsing/record_stream.rs"
 ---
 
-# Index system (`src/index.rs`)
+# Index system (`src/index/`)
+
+One type, `MdfIndex`, whose methods are split by job: `mod.rs` (the stored structs, `Source`), `build.rs` (local and range builds), `persist.rs` (JSON, `validate`), `lookup.rs` (groups, channels, metadata), `sections.rs` (data blocks as one record stream, inflation, windows), `decode.rs` (records to values, conversions), `byte_ranges.rs`, `read.rs` (contract reads, URL batching, `MdfReader`). A new file must be added to `INDEX_FILES` in `tests/api_contract.rs`.
+
+Dependencies go one way: `api`, `index` → `parsing` → `types` → `blocks` → `io` → `error` (`value` is below `blocks`). The readers live in `src/io/` and are re-exported from `index` for users; low layers import them from `crate::io`, never from `crate::index`. `review/2026-12-audit/scripts/module_graph.py` lists the edges.
 
 ## Structure
 
@@ -25,6 +30,7 @@ paths:
 
 ## When modifying it
 
+- Which conversions a read still has to fetch is decided in one place, `MdfIndex::deferred_conversions`; URL reads (`prime_conversions`) and the wasm `conversionRanges*Step` (`missing_conversion_ranges`) both use it. The blocks a fragment read needs come from `MdfIndex::signal_ranges`
 - Conversion resolution at read time is centralized in `MdfIndex::resolve_conversion` (prefers a resolved `conversion`, else fetches + resolves via the reader using `conversion_addr`). The decode helpers (`decode_records_to_values` / `decode_records_to_f64` / `read_vlsd_channel_values`) take the resolved `Option<&ConversionBlock>` as a parameter rather than reading it off the channel
 - The wasm fragment-read path resolves deferred conversions via `conversionRangesStep` (a `RecordingRangeReader`-driven gap loop in `js/src/mdf-index.ts`), so the JS side fetches the conversion blocks a network-built index needs before decoding
 - VLSD channels (`channel_type == 1`) are readable through the index: each channel's `##SD` fragment chain is captured at build time in `IndexedChannel.vlsd_data_blocks`, and `read()` / `values()` resolve each record's inline 8-byte offset into that stream. `byte_ranges()` still refuses VLSD channels (a static range cannot express the offset indirection). Old JSON indexes without `vlsd_data_blocks` load fine but error on VLSD reads with a "rebuild the index" message.

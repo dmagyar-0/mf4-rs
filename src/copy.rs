@@ -10,11 +10,11 @@ use crate::blocks::common::{BlockParse, CopyBudget, DataType, block_at};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
-use crate::index::{MAX_UNBACKED_RECORDS, unbacked_records_error};
 use crate::parsing::decoder::{check_value_validity, vlsd_offset};
 use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::writer::MdfWriter;
 

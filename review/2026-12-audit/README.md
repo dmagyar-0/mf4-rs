@@ -68,12 +68,12 @@ Effort: S is small, M is medium, L is large.
 | DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | open |
 | DUP-8 | low | S | reproduced | Leftover file, field and public items | done except removals (next major) |
 | DUP-9 | low | S | read | Out-of-date documents | open |
-| ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | open |
-| ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | open |
+| ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | done |
+| ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | done |
 | ARCH-3 | medium | M | read | Too many internals are public | open |
 | ARCH-4 | medium | M | measured | Long functions with literal link offsets | done |
 | ARCH-5 | medium | M | measured | One error variant covers too many failures | open |
-| ARCH-6 | low | S | read | Some logic sits in the bindings | open |
+| ARCH-6 | low | S | read | Some logic sits in the bindings | done |
 | SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | done |
 | SPEED-2 | high | M | confirmed | Writing is quadratic in channels and groups | open |
 | SPEED-3 | high | M | confirmed | Numeric reads repeat checks per value | open |

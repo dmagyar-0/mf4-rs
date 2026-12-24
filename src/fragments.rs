@@ -12,7 +12,7 @@
 #![cfg_attr(not(feature = "wasm"), allow(dead_code))]
 
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::ByteRangeReader;
 
 /// Sort and merge overlapping/adjacent byte ranges into a minimal cover.
 pub(crate) fn merge_ranges(ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {

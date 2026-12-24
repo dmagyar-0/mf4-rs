@@ -6,7 +6,7 @@
 //! [`MdfIndex::read`](crate::index::MdfIndex::read),
 //! [`MdfReader::read`](crate::index::MdfReader::read)).
 
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// A channel's samples together with the group's master (time) axis.
 ///

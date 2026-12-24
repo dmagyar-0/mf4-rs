@@ -284,6 +284,36 @@ impl MdfWriter {
             .ok_or_else(|| MdfError::InvalidArgument(format!("unknown channel group '{group_id}'")))
     }
 
+    /// Append one record of plain values, which `value(position, data type)`
+    /// turns into what the channel at that position encodes (see
+    /// [`record_value`]). What the bindings' `write_record` calls.
+    #[cfg_attr(not(any(feature = "pyo3", feature = "wasm")), allow(dead_code))]
+    pub(crate) fn write_plain_record<E: From<MdfError>>(
+        &mut self,
+        group_id: &str,
+        count: usize,
+        mut value: impl FnMut(usize, &DataType) -> Result<DecodedValue, E>,
+    ) -> Result<(), E> {
+        let channels = &self
+            .open_dts
+            .get(group_id)
+            .ok_or_else(|| MdfError::InvalidArgument(format!("no open data block for group '{group_id}'")))?
+            .channels;
+        if count != channels.len() {
+            return Err(MdfError::InvalidArgument(format!(
+                "expected {} values for this group, got {count}",
+                channels.len()
+            ))
+            .into());
+        }
+        let record = channels
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| value(i, &channel.data_type))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.write_record(group_id, &record)?)
+    }
+
     /// Id of the channel most recently added to a group (the link target for
     /// the next one).
     fn last_channel(&self, group_id: &str) -> Result<Option<String>, MdfError> {

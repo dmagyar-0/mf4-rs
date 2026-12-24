@@ -7,7 +7,7 @@ use crate::error::MdfError;
 use std::borrow::Cow;
 
 use crate::blocks::conversion::ConversionBlock;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// Length of a `##CN` data section (format and range fields).
 const CN_DATA_LEN: usize = 72;

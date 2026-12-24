@@ -1,6 +1,7 @@
 //! File attachments (`##AT` blocks): the walk shared by `Mdf` and
 //! `MdfIndex`, and the decoding / encoding of embedded data.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use md5::{Digest, Md5};
@@ -8,8 +9,18 @@ use md5::{Digest, Md5};
 use crate::blocks::attachment_block::{AT_FLAG_COMPRESSED, AT_FLAG_EMBEDDED, AT_FLAG_MD5_VALID, AttachmentBlock};
 use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
 use crate::error::MdfError;
-use crate::index::{ByteRangeReader, IndexedAttachment};
+use crate::io::ByteRangeReader;
 use crate::types::AttachmentInfo;
+
+/// One file attachment of an index: its metadata and where its embedded
+/// data starts in the file (`info.embedded_size` bytes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexedAttachment {
+    /// The attachment's contract metadata.
+    pub info: AttachmentInfo,
+    /// File offset of the embedded data (meaningless for an external file).
+    pub data_offset: u64,
+}
 
 /// Upper bound on an `##AT` block's link count (it defines four): a larger
 /// count is a corrupt block, not one worth reading.

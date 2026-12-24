@@ -1,4 +1,4 @@
-//! Walk an MDF file's metadata via a [`crate::index::ByteRangeReader`].
+//! Walk an MDF file's metadata via a [`crate::io::ByteRangeReader`].
 //!
 //! Mirrors the mmap-based walk in [`crate::parsing::mdf_file::MdfFile::parse_from_file`]
 //! but issues range reads instead of slicing into a memory map. Only metadata
@@ -33,7 +33,7 @@ use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::ByteRangeReader;
 use std::collections::HashSet;
 
 /// Record `addr` as visited, refusing a linked list that revisits a block

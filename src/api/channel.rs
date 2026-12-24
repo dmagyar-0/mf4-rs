@@ -4,13 +4,13 @@ use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::common::read_string_block;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
 use crate::error::MdfError;
-use crate::index::{MAX_UNBACKED_RECORDS, unbacked_records_error};
 use crate::parsing::decoder::{
     DecodedValue, check_value_validity, decode_channel_value, decode_f64_from_record, vlsd_offset,
 };
 use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::parsing::source_info::SourceInfo;
 use crate::signal::decoded_opt_to_f64;

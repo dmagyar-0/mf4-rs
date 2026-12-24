@@ -1,4 +1,4 @@
-//! VLSD channel reads through the core index reader (`src/index.rs`).
+//! VLSD channel reads through the core index reader (`src/index/`).
 //!
 //! Covers the single-fragment round trip across the three read entry points
 //! (bound reader, lazy source, explicit `FileRangeReader`), the multi-fragment

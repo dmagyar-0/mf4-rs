@@ -1,7 +1,7 @@
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::blocks::conversion::formula::Formula;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// Attempts to extract a numeric value from a [`DecodedValue`].
 /// Returns `Some(f64)` if the input is numeric, or `None` otherwise.

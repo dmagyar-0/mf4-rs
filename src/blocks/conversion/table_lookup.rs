@@ -1,7 +1,7 @@
 use super::linear::extract_numeric;
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// General table lookup: either interpolated or nearest neighbour.
 /// `cc_val` must be `[key0, val0, key1, val1, …]` with ascending keys (as

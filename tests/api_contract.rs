@@ -35,6 +35,18 @@ fn strings(value: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// Every file of the `index` module that can hold methods of its types.
+const INDEX_FILES: &[&str] = &[
+    "src/index/mod.rs",
+    "src/index/build.rs",
+    "src/index/byte_ranges.rs",
+    "src/index/decode.rs",
+    "src/index/lookup.rs",
+    "src/index/persist.rs",
+    "src/index/read.rs",
+    "src/index/sections.rs",
+];
+
 /// Names of the `pub fn`s in the inherent `impl` blocks of `type_name`.
 fn public_methods(files: &[&str], type_name: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -112,7 +124,7 @@ fn class_methods_match_the_contract() {
     ];
     let cases: [(&str, &[&str]); 3] = [
         ("Mdf", &["src/api/mdf.rs"]),
-        ("MdfIndex", &["src/index.rs"]),
+        ("MdfIndex", INDEX_FILES),
         ("MdfWriter", &writer_files),
     ];
     for (class, files) in cases {
@@ -130,7 +142,7 @@ fn class_methods_match_the_contract() {
 fn reader_mirrors_the_index_read_api() {
     // `MdfReader` (an index bound to a custom byte source) must offer the
     // same data methods as `MdfIndex`.
-    let reader = public_methods(&["src/index.rs"], "MdfReader");
+    let reader = public_methods(INDEX_FILES, "MdfReader");
     for name in ["read", "read_many", "values", "time_range"] {
         assert!(reader.contains(name), "MdfReader is missing `{name}`");
     }

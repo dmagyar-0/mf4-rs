@@ -232,13 +232,17 @@ pub enum GroupRef {
 }
 
 impl GroupRef {
-    /// How the group is named in a *channel not found* error: its name, or
-    /// `#<position>`; `None` for [`GroupRef::Any`].
-    pub(crate) fn label(&self) -> Option<String> {
-        match self {
+    /// The *channel not found* error of a lookup in this group (a position is
+    /// reported as `#<position>`).
+    pub(crate) fn channel_not_found(&self, name: &str) -> MdfError {
+        let group = match self {
             GroupRef::Any => None,
             GroupRef::Name(name) => Some(name.clone()),
             GroupRef::Index(i) => Some(format!("#{i}")),
+        };
+        MdfError::ChannelNotFound {
+            name: name.to_string(),
+            group,
         }
     }
 }

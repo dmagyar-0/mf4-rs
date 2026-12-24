@@ -59,7 +59,8 @@ The codebase is organized into distinct layers:
 - `cut.rs` - Time-based file cutting functionality
 - `merge.rs` - File merging utilities
 - `error.rs` - Centralized error handling
-- `index.rs` - MDF file indexing system for fast metadata-based access
+- `index/` - MDF file indexing system for fast metadata-based access
+- `io/` - Byte-range readers: file, memory map, bytes, cache, HTTP
 - `column.rs` - Streaming conversion to column-oriented MDF 4.20 files optimised for cloud reads
 - `signal.rs` - `Signal` struct pairing channel values with the group's master/time axis
 

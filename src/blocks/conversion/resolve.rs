@@ -15,7 +15,7 @@ use crate::blocks::common::{
     BlockHeader, BlockParse, read_string_block, read_string_block_via_reader, slice_at, too_short,
 };
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::ByteRangeReader;
 
 /// Deepest chain of nested conversions.
 const MAX_DEPTH: usize = 20;

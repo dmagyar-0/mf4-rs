@@ -2,7 +2,7 @@ use super::linear::extract_numeric;
 use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// Given `cc_val = [min0, max0, min1, max1, …]`, return the first index where
 /// `raw` falls into `[min_i, max_i]`.

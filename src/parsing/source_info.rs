@@ -3,7 +3,7 @@
 use crate::blocks::common::{BlockHeader, BlockParse, read_string_block, read_string_block_via_reader};
 use crate::blocks::source_block::{SourceBlock, read_source_block};
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::ByteRangeReader;
 
 /// The contract's source type, re-exported here where it used to live.
 pub use crate::types::SourceInfo;

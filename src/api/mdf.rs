@@ -1,9 +1,10 @@
 use crate::api::channel::{Channel, PreparedChannel};
 use crate::api::channel_group::ChannelGroup;
+use crate::attachment::IndexedAttachment;
 use crate::block_layout::FileLayout;
 use crate::blocks::common::CopyBudget;
 use crate::error::MdfError;
-use crate::index::{BorrowedSliceReader, ByteRangeReader, IndexedAttachment};
+use crate::io::{BorrowedSliceReader, ByteRangeReader};
 use crate::parsing::mdf_file::MdfFile;
 use crate::signal::Signal;
 use crate::types::{
@@ -203,7 +204,7 @@ impl Mdf {
     /// [`MdfIndex::from_url`](crate::index::MdfIndex::from_url).
     #[cfg(feature = "http")]
     pub fn from_url(url: &str) -> Result<Self, MdfError> {
-        let mut http = crate::index::HttpRangeReader::new(url)?;
+        let mut http = crate::io::HttpRangeReader::new(url)?;
         Self::from_bytes(http.fetch_all()?)
     }
 
@@ -667,7 +668,6 @@ impl Mdf {
     }
 
     fn locate(&self, name: &str, group: &GroupRef) -> Result<(ChannelGroup<'_>, usize), MdfError> {
-        self.find(name, group)?
-            .ok_or_else(|| MdfError::channel_not_found_in(name, group))
+        self.find(name, group)?.ok_or_else(|| group.channel_not_found(name))
     }
 }

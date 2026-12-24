@@ -2,7 +2,7 @@ use super::{bitfield, linear, table_lookup, text};
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::blocks::conversion::types::ConversionType;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 impl ConversionBlock {
     /// Applies the conversion formula to a decoded channel value.

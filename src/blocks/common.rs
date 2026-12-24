@@ -357,13 +357,13 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
 ///
 /// A name/unit/comment text block is a *leaf*: the walk does not follow a link
 /// out of it, so reads go through
-/// [`read_range_optional`](crate::index::ByteRangeReader::read_range_optional).
+/// [`read_range_optional`](crate::io::ByteRangeReader::read_range_optional).
 /// For on-demand readers that is identical to `read_range`; for an incremental
 /// gap-gathering reader it lets the walk record a not-yet-fetched text block and
 /// carry on (returning `Ok(None)` here) instead of aborting on the first miss.
 pub fn read_string_block_via_reader<R>(reader: &mut R, address: u64) -> Result<Option<String>, MdfError>
 where
-    R: crate::index::ByteRangeReader<Error = MdfError>,
+    R: crate::io::ByteRangeReader<Error = MdfError>,
 {
     if address == 0 {
         return Ok(None);

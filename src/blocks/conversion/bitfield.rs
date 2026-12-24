@@ -2,7 +2,7 @@ use super::text::nested_at;
 use crate::blocks::common::{BlockHeader, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// Safely read a name text block referenced by `addr` from `file_data`.
 ///

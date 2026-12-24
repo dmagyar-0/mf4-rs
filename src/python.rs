@@ -13,7 +13,6 @@ use pyo3::{Borrowed, IntoPyObjectExt, create_exception, wrap_pyfunction};
 use pyo3_stub_gen::define_stub_info_gatherer;
 #[cfg(feature = "stubs")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
-use std::collections::HashMap;
 
 use crate::api::mdf::Mdf;
 use crate::block_layout::{BlockInfo, FileLayout, GapInfo, LinkInfo};
@@ -1258,8 +1257,6 @@ impl PyMdfIndex {
 #[pyclass(unsendable, name = "MdfWriter")]
 pub struct PyMdfWriter {
     writer: Option<MdfWriter>,
-    /// Channel data types per open group, cached for `write_record`.
-    record_types: HashMap<String, Vec<DataType>>,
 }
 
 impl PyMdfWriter {
@@ -1313,7 +1310,6 @@ impl PyMdfWriter {
     fn new(path: &str) -> PyResult<Self> {
         Ok(PyMdfWriter {
             writer: Some(MdfWriter::new(path)?),
-            record_types: HashMap::new(),
         })
     }
 
@@ -1453,33 +1449,16 @@ impl PyMdfWriter {
     /// Open the data block of a channel group. Call after all of the group's
     /// channels and conversions are added.
     fn start_data_block(&mut self, group_id: &str) -> PyResult<()> {
-        let types = self.writer()?.channel_data_types(group_id)?;
-        self.writer()?.start_data_block(group_id)?;
-        self.record_types.insert(group_id.to_string(), types);
-        Ok(())
+        Ok(self.writer()?.start_data_block(group_id)?)
     }
 
     /// Append one record: one plain value per channel, in the order the
     /// channels were added (``float`` / ``int`` / ``str`` / ``bytes``).
     fn write_record(&mut self, group_id: &str, values: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
-        let types = self
-            .record_types
-            .get(group_id)
-            .ok_or_else(|| MdfException::new_err(format!("no open data block for group '{group_id}'")))?;
-        if values.len() != types.len() {
-            return Err(MdfException::new_err(format!(
-                "expected {} values for this group, got {}",
-                types.len(),
-                values.len()
-            )));
-        }
-        let record = values
-            .iter()
-            .zip(types)
-            .enumerate()
-            .map(|(i, (value, data_type))| record_value(value, data_type, i))
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok(self.writer()?.write_record(group_id, &record)?)
+        self.writer()?
+            .write_plain_record(group_id, values.len(), |i, data_type| {
+                record_value(&values[i], data_type, i)
+            })
     }
 
     /// Append many records at once from one numpy array per channel (the fast
@@ -1525,7 +1504,6 @@ impl PyMdfWriter {
     /// Close a channel group's data block. Call once per group after all
     /// records are written.
     fn finish_data_block(&mut self, group_id: &str) -> PyResult<()> {
-        self.record_types.remove(group_id);
         Ok(self.writer()?.finish_data_block(group_id)?)
     }
 

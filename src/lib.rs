@@ -20,6 +20,7 @@ pub mod cut;
 pub mod error;
 pub(crate) mod fragments;
 pub mod index;
+pub(crate) mod io;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod mapping;
 /// File-merging utilities (native only; not available on `wasm32-unknown-unknown`).
@@ -29,6 +30,7 @@ pub mod merge;
 pub(crate) mod output_file;
 pub mod signal;
 pub mod types;
+mod value;
 pub mod writer;
 
 pub mod parsing {

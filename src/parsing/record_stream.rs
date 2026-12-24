@@ -15,7 +15,25 @@ use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
 use crate::error::MdfError;
-use crate::index::confirms_records;
+
+/// Most records read at once from a group whose count no stored data
+/// confirms: a virtual channel stores nothing, so a file of a few hundred
+/// bytes can claim any number.
+pub(crate) const MAX_UNBACKED_RECORDS: u64 = 1 << 24;
+
+pub(crate) fn unbacked_records_error(count: u64) -> MdfError {
+    MdfError::InvalidArgument(format!(
+        "refusing to read {count} records of a virtual channel at once: the group stores no data \
+         that confirms this count. Read it in record windows of at most {MAX_UNBACKED_RECORDS} records"
+    ))
+}
+
+/// Whether blocks of `stored` bytes in the file confirm that a group has
+/// `records` records. A compressed block's header states its inflated length,
+/// which nothing checks until it is inflated.
+pub(crate) fn confirms_records(records: u64, stored: u64, compressed: bool) -> bool {
+    !compressed || records <= stored.saturating_mul(16).max(MAX_UNBACKED_RECORDS)
+}
 
 /// The data section of one data block: a slice of the file, or a `##DZ`
 /// block inflated on first access.
