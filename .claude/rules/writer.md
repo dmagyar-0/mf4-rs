@@ -13,8 +13,10 @@ paths:
 - `new_mmap` and every other memory map go through `src/mapping.rs`, the only file that may use `unsafe` (`unsafe_code = "deny"` in `Cargo.toml`)
 - Maintains `block_positions: HashMap<String, u64>` for patching links after blocks are written; `write_block_with_id()` records positions in it. A forgotten link patch produces a broken file
 - Auto-splits data blocks when they exceed `MAX_DT_BLOCK_SIZE` (4MB), creating `DataListBlock` chains
-- Supports two I/O backends: `BufWriter<File>` (default, 1MB buffer) and `MmapMut` (via `new_mmap`)
+- Supports two I/O backends: `PatchWriter` (`io.rs`; default, 1 MB buffer; patches bytes still in the buffer there, because a `BufWriter` flushes on every seek) and `MmapMut` (via `new_mmap`)
 - `ChannelEncoder` enum provides fast per-channel encoding without dynamic dispatch per value
+- Block ids come from `next_id(prefix)`, a counter per prefix; never count `block_positions`
+- All record writes go through `write_one` / `write_batch` / `write_columns` / `write_raw_records` and start new blocks with `OpenDataBlock::room` + `split_dt_block`
 - `set_record_template()` has no effect (deprecated)
 - `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
 - `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs

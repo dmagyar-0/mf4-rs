@@ -256,11 +256,7 @@ impl MdfWriter {
         payload: &[u8],
     ) -> Result<(usize, u64), MdfError> {
         self.check_attachment_allowed()?;
-        let index = self
-            .block_positions
-            .keys()
-            .filter(|k| k.starts_with(ATTACHMENT_ID_PREFIX))
-            .count();
+        let index = self.attachment_count;
         let at_id = format!("{ATTACHMENT_ID_PREFIX}{index}");
         let block = AttachmentBlock {
             next_at_addr: 0,
@@ -273,6 +269,7 @@ impl MdfWriter {
             // ##AT link 0 (at_at_next).
             _ => self.update_block_link(&format!("{ATTACHMENT_ID_PREFIX}{}", index - 1), 24, &at_id)?,
         }
+        self.attachment_count += 1;
         Ok((index, position))
     }
 

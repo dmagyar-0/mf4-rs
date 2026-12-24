@@ -122,8 +122,7 @@ impl MdfWriter {
 
     /// Adds a data group block to the file and links it from the header block.
     pub fn add_data_group(&mut self, prev_dg_id: Option<&str>) -> Result<String, MdfError> {
-        let dg_count = self.block_positions.keys().filter(|k| k.starts_with("dg_")).count();
-        let dg_id = format!("dg_{}", dg_count);
+        let dg_id = self.next_id("dg");
         let dg_block = DataGroupBlock::default();
         let dg_bytes = dg_block.to_bytes()?;
         let _pos = self.write_block_with_id(&dg_bytes, &dg_id)?;
@@ -151,8 +150,7 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelGroupBlock),
     {
-        let cg_count = self.block_positions.keys().filter(|k| k.starts_with("cg_")).count();
-        let cg_id = format!("cg_{}", cg_count);
+        let cg_id = self.next_id("cg");
 
         let mut cg_block = ChannelGroupBlock::default();
         configure(&mut cg_block);
@@ -204,8 +202,7 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_value_to_text_conversion")?;
-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
-        let cc_id = format!("cc_{}", cc_count);
+        let cc_id = self.next_id("cc");
 
         let mut refs = Vec::new();
         for (idx, (_, txt)) in mapping.iter().enumerate() {
@@ -269,8 +266,7 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_linear_conversion")?;
-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
-        let cc_id = format!("cc_{}", cc_count);
+        let cc_id = self.next_id("cc");
         let block = ConversionBlock {
             header: BlockHeader {
                 id: "##CC".into(),
@@ -398,8 +394,7 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        let cn_count = self.block_positions.keys().filter(|k| k.starts_with("cn_")).count();
-        let cn_id = format!("cn_{}", cn_count);
+        let cn_id = self.next_id("cn");
 
         let mut ch = ChannelBlock::default();
         configure(&mut ch);

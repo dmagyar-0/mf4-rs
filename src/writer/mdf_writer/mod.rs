@@ -19,20 +19,17 @@ mod vlsd;
 /// Helper structure tracking an open DTBLOCK during writing
 struct OpenDataBlock {
     dg_id: String,
-    dt_id: String,
     start_pos: u64,
     record_size: usize,
     record_count: u64,
     /// Total number of records written across all DT blocks for this group
     total_record_count: u64,
     channels: Vec<ChannelBlock>,
-    dt_ids: Vec<String>,
     dt_positions: Vec<u64>,
     dt_sizes: Vec<u64>,
-    /// Scratch buffer reused for record encoding
+    /// The record being encoded. Every record sets all channels, and the bytes
+    /// between them stay zero, so it is never cleared. Empty for raw records.
     record_buf: Vec<u8>,
-    /// Template filled with constant values used to initialise each record
-    record_template: Vec<u8>,
     /// Precomputed per-channel encoders
     encoders: Vec<ChannelEncoder>,
     /// Per-channel VLSD payload accumulator. `Some(buf)` for VLSD channels
@@ -40,6 +37,9 @@ struct OpenDataBlock {
     /// the running [u32 length][bytes] stream that will be emitted as a ##SD
     /// block in `finish_data_block`.
     vlsd_payloads: Vec<Option<Vec<u8>>>,
+    /// Lengths of the VLSD payloads before the current record, to undo it if
+    /// one of its values is refused.
+    vlsd_marks: Vec<usize>,
     /// Writer-side channel IDs (cn_*) for VLSD channels, used to patch the
     /// `cn_data` link to the SD block in `finish_data_block`.
     vlsd_channel_ids: Vec<Option<String>>,
@@ -51,13 +51,15 @@ pub struct MdfWriter {
     file: Box<dyn WriteSeek>,
     offset: u64,
     block_positions: HashMap<String, u64>,
+    /// How many ids [`MdfWriter::next_id`] has given out per prefix.
+    id_counters: HashMap<&'static str, usize>,
+    attachment_count: usize,
     open_dts: HashMap<String, OpenDataBlock>,
     /// In-memory VLSD payload buffers keyed by channel id. Each entry holds
     /// the concatenated `[u32 length][bytes]…` stream collected between
     /// `start_signal_data_block` and `finish_signal_data_block`. Buffers are
     /// flushed to ##SD blocks (chained via ##DL when large) on finish.
     sd_buffers: HashMap<String, Vec<u8>>,
-    dt_counter: usize,
     last_dg: Option<String>,
     cg_to_dg: HashMap<String, String>,
     cg_offsets: HashMap<String, usize>,

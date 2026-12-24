@@ -106,16 +106,8 @@ impl MdfWriter {
         let mut sd_sizes: Vec<u64> = Vec::with_capacity(fragments.len());
         for fragment in &fragments {
             let block_len = 24u64 + fragment.len() as u64;
-            let sd_id = self.next_sd_id();
-            let header = BlockHeader {
-                id: "##SD".to_string(),
-                reserved0: 0,
-                block_len,
-                links_nr: 0,
-            };
-            let mut bytes = header.to_bytes()?;
-            bytes.extend_from_slice(fragment);
-            let pos = self.write_block_with_id(&bytes, &sd_id)?;
+            let sd_id = self.next_id("sd");
+            let pos = self.write_signal_block(fragment, &sd_id)?;
             sd_positions.push(pos);
             sd_sizes.push(block_len);
         }
@@ -137,20 +129,23 @@ impl MdfWriter {
                 // section to the concatenated stream.
                 acc = acc.saturating_add(block_len.saturating_sub(24));
             }
-            let dl_id = self.next_dl_id();
+            let dl_id = self.next_id("dl");
             let dl_block = DataListBlock::new_variable(sd_positions, virtual_offsets);
             let dl_bytes = dl_block.to_bytes()?;
             self.write_block_with_id(&dl_bytes, &dl_id)
         }
     }
 
-    fn next_sd_id(&self) -> String {
-        let n = self.block_positions.keys().filter(|k| k.starts_with("sd_")).count();
-        format!("sd_{}", n)
-    }
-
-    fn next_dl_id(&self) -> String {
-        let n = self.block_positions.keys().filter(|k| k.starts_with("dl_")).count();
-        format!("dl_{}", n)
+    /// Write `payload` as one ##SD block.
+    pub(super) fn write_signal_block(&mut self, payload: &[u8], sd_id: &str) -> Result<u64, MdfError> {
+        let header = BlockHeader {
+            id: "##SD".to_string(),
+            reserved0: 0,
+            block_len: 24 + payload.len() as u64,
+            links_nr: 0,
+        };
+        let position = self.write_block_with_id(&header.to_bytes()?, sd_id)?;
+        self.write_bytes(payload)?;
+        Ok(position)
     }
 }
