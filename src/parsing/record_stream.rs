@@ -10,10 +10,10 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use crate::blocks::common::{BlockHeader, BlockParse, body, bytes_from, check_stored_lengths};
+use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, check_stored_lengths, data_body};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
+use crate::blocks::dz_block::{DzBlock, HeaderListBlock, MAX_DEFLATE_RATIO};
 use crate::error::MdfError;
 
 /// Most records read at once from a group whose count no stored data
@@ -30,9 +30,10 @@ pub(crate) fn unbacked_records_error(count: u64) -> MdfError {
 
 /// Whether blocks of `stored` bytes in the file confirm that a group has
 /// `records` records. A compressed block's header states its inflated length,
-/// which nothing checks until it is inflated.
+/// which nothing checks until it is inflated; no more than
+/// [`MAX_DEFLATE_RATIO`] is possible.
 pub(crate) fn confirms_records(records: u64, stored: u64, compressed: bool) -> bool {
-    !compressed || records <= stored.saturating_mul(16).max(MAX_UNBACKED_RECORDS)
+    !compressed || records <= stored.saturating_mul(MAX_DEFLATE_RATIO).max(MAX_UNBACKED_RECORDS)
 }
 
 /// The data section of one data block: a slice of the file, or a `##DZ`
@@ -95,7 +96,7 @@ impl<'a> Section<'a> {
                 expected: ids.join(" / "),
             });
         }
-        let data = body(&header, bytes)?;
+        let data = data_body(&header, bytes)?;
         Ok(Section::Plain(DataBlock { header, data }))
     }
 

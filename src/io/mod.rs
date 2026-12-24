@@ -47,6 +47,13 @@ pub trait ByteRangeReader {
     }
 }
 
+/// Whether `error` only means that a gap-gathering `reader` does not have the
+/// bytes yet, so that the walk may skip them in this pass.
+pub(crate) fn is_gap<R: ByteRangeReader<Error = MdfError>>(reader: &R, error: &MdfError) -> bool {
+    // Past the end of the file (`BoundedReader`): no pass will have them.
+    reader.is_probing() && !matches!(error, MdfError::TooShortBuffer { .. })
+}
+
 /// Local file reader implementation.
 ///
 /// Not available on `wasm32-unknown-unknown`; implement [`ByteRangeReader`] over
@@ -228,6 +235,43 @@ pub struct CachingRangeReader<R: ByteRangeReader<Error = MdfError>> {
     known_size: Option<u64>,
 }
 
+/// A read of more chunks than this goes straight to the wrapped reader.
+const MAX_CACHED_CHUNKS: u64 = 1024;
+
+/// Refuses reads past the end of the file, as a reader of local data does. A
+/// remote reader would ask for them, and a gap-gathering one report them.
+pub(crate) struct BoundedReader<'a, R> {
+    pub(crate) inner: &'a mut R,
+    pub(crate) size: u64,
+}
+
+impl<R: ByteRangeReader<Error = MdfError>> BoundedReader<'_, R> {
+    fn check(&self, offset: u64, length: u64) -> Result<(), MdfError> {
+        match offset.checked_add(length) {
+            Some(end) if end <= self.size => Ok(()),
+            _ => Err(MdfError::too_short(self.size as usize, offset.saturating_add(length))),
+        }
+    }
+}
+
+impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for BoundedReader<'_, R> {
+    type Error = MdfError;
+
+    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+        self.check(offset, length)?;
+        self.inner.read_range(offset, length)
+    }
+
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
+        self.check(offset, length)?;
+        self.inner.read_range_optional(offset, length)
+    }
+
+    fn is_probing(&self) -> bool {
+        self.inner.is_probing()
+    }
+}
+
 impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
     /// The wrapped reader.
     #[cfg(feature = "http")]
@@ -311,9 +355,9 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
     /// block) stay free, while large uncached data reads still forward straight
     /// through.
     fn try_serve_from_cache(&self, offset: u64, length: u64) -> Option<Vec<u8>> {
+        let read_end = offset.checked_add(length)?;
         let first = offset / self.chunk_size;
-        let last = (offset + length - 1) / self.chunk_size;
-        let read_end = offset + length;
+        let last = (read_end - 1) / self.chunk_size;
         for i in first..=last {
             let chunk = self.chunks.get(&i)?;
             let chunk_start = i * self.chunk_size;
@@ -439,9 +483,20 @@ impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for CachingRangeReade
             return Ok(bytes);
         }
 
+        // A length read from the file can be anything: refuse what cannot be
+        // served before going through its chunks.
+        let read_end = offset.saturating_add(length);
+        if let Some(size) = self.known_size
+            && read_end > size
+        {
+            return Err(MdfError::too_short(size as usize, read_end));
+        }
         let first = offset / self.chunk_size;
-        let last = (offset + length - 1) / self.chunk_size;
-        let read_end = offset + length;
+        let last = (read_end - 1) / self.chunk_size;
+        if last - first > MAX_CACHED_CHUNKS {
+            self.underlying_requests += 1;
+            return self.inner.read_range(offset, length);
+        }
 
         // A chunk cached from an earlier EOF-clamped read may be shorter than
         // the span this read needs from it. Drop such chunks so ensure_chunks

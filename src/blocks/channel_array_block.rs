@@ -62,7 +62,7 @@ pub(crate) struct ElementBudget {
 impl ElementBudget {
     pub(crate) fn new(file_size: u64) -> Self {
         ElementBudget {
-            shared: (file_size / 64).max(1 << 18),
+            shared: (file_size / 64).max(1 << 20),
             stored: file_size,
             group: 0,
         }
@@ -82,8 +82,9 @@ impl ElementBudget {
         name: &str,
         record_bytes: u32,
     ) -> Option<Vec<ChannelBlock>> {
-        // Every element holds a copy of the name.
-        let cost = array.element_count().saturating_mul(1 + name.len() as u64 / 256);
+        // Every element holds a copy of the name and the attachment links.
+        let each = 1 + name.len() as u64 / 256 + channel.attachment_addrs.len() as u64 / 32;
+        let cost = array.element_count().saturating_mul(each);
         let own = cost.min(self.group);
         let shared = self.shared.checked_sub(cost - own)?;
         let elements = array.element_channels(channel, name, record_bytes)?;

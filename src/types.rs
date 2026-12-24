@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 
 /// `cc_flags` bit 1: `cc_phy_range_min` / `cc_phy_range_max` hold a valid range.
@@ -67,6 +68,10 @@ pub struct SourceInfo {
 }
 
 impl SourceInfo {
+    pub(crate) fn charge(&self, budget: &mut CopyBudget) -> Result<(), MdfError> {
+        budget.texts([&self.name, &self.path, &self.comment])
+    }
+
     /// Name of an `si_type` value.
     pub(crate) fn source_type_name(value: u8) -> &'static str {
         match value {

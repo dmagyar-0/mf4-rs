@@ -281,16 +281,6 @@ impl DataType {
     }
 }
 
-/// The error for bytes `[.., expected)` of a buffer that holds only `actual`.
-pub(crate) fn too_short(actual: usize, expected: u64) -> MdfError {
-    MdfError::TooShortBuffer {
-        actual,
-        expected: usize::try_from(expected).unwrap_or(usize::MAX),
-        file: file!(),
-        line: line!(),
-    }
-}
-
 /// The `len` bytes of `data` at file address `addr`.
 ///
 /// Every address and length in a file is untrusted, so parsers must go through
@@ -299,7 +289,7 @@ pub(crate) fn too_short(actual: usize, expected: u64) -> MdfError {
 pub(crate) fn slice_at(data: &[u8], addr: u64, len: u64) -> Result<&[u8], MdfError> {
     let end = addr.checked_add(len);
     end.and_then(|end| data.get(usize::try_from(addr).ok()?..usize::try_from(end).ok()?))
-        .ok_or_else(|| too_short(data.len(), addr.saturating_add(len)))
+        .ok_or_else(|| MdfError::too_short(data.len(), addr.saturating_add(len)))
 }
 
 /// Everything in `data` from file address `addr` on: at least `min` bytes.
@@ -325,6 +315,18 @@ pub(crate) fn block_at(data: &[u8], addr: u64) -> Result<(BlockHeader, &[u8]), M
 /// the beginning of `bytes`: everything its `header` declares after itself.
 pub(crate) fn body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
     slice_at(bytes, 24, header.block_len.saturating_sub(24))
+}
+
+/// [`body`] of a block of sample data, which must not claim to be shorter than
+/// its own header (a text that does is just empty).
+pub(crate) fn data_body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
+    if header.block_len < 24 {
+        return Err(MdfError::BlockSerializationError(format!(
+            "{} block declares {} bytes, less than its own header",
+            header.id, header.block_len
+        )));
+    }
+    body(header, bytes)
 }
 
 /// Read a text or metadata block at `address` and return its contents.
@@ -376,11 +378,11 @@ where
     let header = BlockHeader::from_bytes(&header_bytes)?;
 
     match header.id.as_str() {
-        "##TX" => match reader.read_range_optional(address, header.block_len)? {
+        "##TX" => match reader.read_range_optional(address, header.block_len.max(24))? {
             Some(bytes) => Ok(Some(TextBlock::from_bytes(&bytes)?.text)),
             None => Ok(None),
         },
-        "##MD" => match reader.read_range_optional(address, header.block_len)? {
+        "##MD" => match reader.read_range_optional(address, header.block_len.max(24))? {
             Some(bytes) => Ok(Some(MetadataBlock::from_bytes(&bytes)?.xml)),
             None => Ok(None),
         },
@@ -403,38 +405,4 @@ pub(crate) fn check_stored_lengths(stored: impl Iterator<Item = u64>, file_size:
         )));
     }
     Ok(())
-}
-
-/// Memory a file's shared metadata may take. Channels can refer to the same
-/// text or conversion block and each holds a copy of it, so a small file could
-/// otherwise fill the memory. Data stored once per use always fits.
-pub(crate) struct CopyBudget(u64);
-
-impl CopyBudget {
-    /// The budget for a file of `file_size` bytes (0 when unknown).
-    pub(crate) fn new(file_size: u64) -> Self {
-        CopyBudget(file_size.max(256 << 20))
-    }
-
-    /// Take `bytes` out of the budget; `false` once it is spent.
-    pub(crate) fn take(&mut self, bytes: u64) -> bool {
-        let left = self.0.checked_sub(bytes);
-        self.0 = left.unwrap_or(0);
-        left.is_some()
-    }
-
-    pub(crate) fn is_spent(&self) -> bool {
-        self.0 == 0
-    }
-
-    /// Account for a channel's texts.
-    pub(crate) fn texts(&mut self, texts: [&Option<String>; 3]) -> Result<(), MdfError> {
-        let bytes = texts.into_iter().flatten().map(|t| t.len() as u64).sum();
-        if self.take(bytes) {
-            return Ok(());
-        }
-        Err(MdfError::BlockSerializationError(
-            "the channels share more text (names, units, comments) than fits in memory".to_string(),
-        ))
-    }
 }

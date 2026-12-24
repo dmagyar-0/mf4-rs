@@ -6,6 +6,7 @@
 //! disk, verifying link chains and comparing structure against the MDF 4.1
 //! specification.
 
+use crate::blocks::limits::CopyBudget;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,7 +18,7 @@ use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, bytes_from, read_string_block, slice_at};
+use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, read_string_block, slice_at};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
@@ -636,7 +637,12 @@ impl<'a> Walker<'a> {
             self.make_link("comment_addr", cn.comment_addr),
         ];
         let mut links = links;
-        for (i, &addr) in cn.attachment_addrs.iter().enumerate() {
+        // Left out like the name: forged channels can overlap, each with 65,535.
+        let attachments = match self.names.take(cn.attachment_addrs.len() as u64 * 100) {
+            true => cn.attachment_addrs.as_slice(),
+            false => &[],
+        };
+        for (i, &addr) in attachments.iter().enumerate() {
             links.push(self.make_link(&format!("attachment_addr[{i}]"), addr));
         }
 

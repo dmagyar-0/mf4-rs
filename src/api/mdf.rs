@@ -2,7 +2,7 @@ use crate::api::channel::{Channel, PreparedChannel};
 use crate::api::channel_group::ChannelGroup;
 use crate::attachment::IndexedAttachment;
 use crate::block_layout::FileLayout;
-use crate::blocks::common::CopyBudget;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 use crate::io::{BorrowedSliceReader, ByteRangeReader};
 use crate::parsing::mdf_file::MdfFile;
@@ -86,7 +86,7 @@ impl Lookup {
         let mut budget = CopyBudget::new(file.mmap.len() as u64);
         let mut name_of = |c: &Channel<'_>| match budget.is_spent() {
             true => None,
-            false => c.name().ok().filter(|name| budget.texts([name, &None, &None]).is_ok()),
+            false => c.name().ok().filter(|name| budget.texts([name]).is_ok()),
         };
         let channel_names: Vec<Vec<Option<Option<String>>>> = groups
             .iter()
@@ -212,7 +212,7 @@ impl Mdf {
 
     /// Metadata of every channel group, in file order.
     pub fn groups(&self) -> Result<Vec<GroupInfo>, MdfError> {
-        let mut budget = CopyBudget::new(self.raw.mmap.len() as u64);
+        let mut budget = CopyBudget::for_metadata(self.raw.mmap.len() as u64);
         self.channel_groups()
             .iter()
             .map(|g| g.info_within(&mut budget))
@@ -237,11 +237,12 @@ impl Mdf {
             .map(|g| g.raw_channel_group().raw_channels.len())
             .collect();
         let members = logical_group_members(&names, &self.lookup().time_groups, &channel_counts, first);
+        let mut budget = CopyBudget::for_metadata(self.raw.mmap.len() as u64);
         let infos = members
             .iter()
-            .map(|&m| groups[m].info())
+            .map(|&m| groups[m].info_within(&mut budget))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(merge_group_infos(groups[first].info()?, infos)))
+        Ok(Some(merge_group_infos(groups[first].info_within(&mut budget)?, infos)))
     }
 
     /// Metadata of the first channel named `name`, or `None`. Pass `group` to
@@ -257,14 +258,14 @@ impl Mdf {
     /// Names of every named channel across all groups (duplicates kept).
     pub fn channel_names(&self) -> Result<Vec<String>, MdfError> {
         let mut names = Vec::new();
-        let mut budget = CopyBudget::new(self.raw.mmap.len() as u64);
+        let mut budget = CopyBudget::for_metadata(self.raw.mmap.len() as u64);
         for (g, channels) in self.lookup().channel_names.iter().enumerate() {
             for (c, name) in channels.iter().enumerate() {
                 let name = match name {
                     Some(name) => name.clone(),
                     None => self.group_at(g).channels()[c].name()?,
                 };
-                budget.texts([&name, &None, &None])?;
+                budget.texts([&name])?;
                 names.extend(name);
             }
         }

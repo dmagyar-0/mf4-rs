@@ -75,10 +75,11 @@
 //! remote master has a different record count is written without a time
 //! axis (noted in [`ColumnReport::skipped_channels`]).
 
+use crate::blocks::limits::CopyBudget;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
-use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, check_stored_lengths, read_string_block_via_reader};
+use crate::blocks::common::{BlockHeader, BlockParse, check_stored_lengths, read_string_block_via_reader};
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DZ_HEADER_LEN, DzBlock, DzInfo};
 use crate::blocks::file_history_block::{FileHistoryBlock, file_history_comment, now_ns};

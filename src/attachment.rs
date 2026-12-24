@@ -1,6 +1,7 @@
 //! File attachments (`##AT` blocks): the walk shared by `Mdf` and
 //! `MdfIndex`, and the decoding / encoding of embedded data.
 
+use crate::blocks::limits::CopyBudget;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -8,8 +9,9 @@ use md5::{Digest, Md5};
 
 use crate::blocks::attachment_block::{AT_FLAG_COMPRESSED, AT_FLAG_EMBEDDED, AT_FLAG_MD5_VALID, AttachmentBlock};
 use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
+use crate::blocks::dz_block::MAX_DEFLATE_RATIO;
 use crate::error::MdfError;
-use crate::io::ByteRangeReader;
+use crate::io::{ByteRangeReader, is_gap};
 use crate::types::AttachmentInfo;
 
 /// One file attachment of an index: its metadata and where its embedded
@@ -59,6 +61,7 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     let mut seen = HashSet::new();
+    let mut budget = CopyBudget::for_metadata(file_size);
     let mut addr = first;
     while addr != 0 {
         if !seen.insert(addr) {
@@ -78,7 +81,7 @@ where
         }
         let head = match reader.read_range(addr, 24) {
             Ok(bytes) => bytes,
-            Err(_) if reader.is_probing() => break,
+            Err(e) if is_gap(reader, &e) => break,
             Err(e) => return Err(e),
         };
         let header = BlockHeader::from_bytes(&head)?;
@@ -100,7 +103,7 @@ where
         }
         let bytes = match reader.read_range(addr, fixed_len) {
             Ok(bytes) => bytes,
-            Err(_) if reader.is_probing() => break,
+            Err(e) if is_gap(reader, &e) => break,
             Err(e) => return Err(e),
         };
         let block = AttachmentBlock::from_bytes(&bytes)?;
@@ -114,6 +117,7 @@ where
             embedded_size: if block.is_embedded() { block.embedded_size } else { 0 },
             md5: block.has_md5().then(|| hex(&block.md5)),
         };
+        budget.texts([&info.file_name, &info.mime_type, &info.comment])?;
         out.push(IndexedAttachment {
             info,
             data_offset: addr + block.payload_offset(),
@@ -140,11 +144,6 @@ pub(crate) fn embedded(list: &[IndexedAttachment], index: usize) -> Result<&Inde
     }
     Ok(entry)
 }
-
-/// Deflate expands at most about 1032:1, so a compressed payload declaring a
-/// larger original size is corrupt; refusing it up front bounds the memory a
-/// crafted file can make `decode` allocate.
-const MAX_DEFLATE_RATIO: u64 = 1032;
 
 /// The original data of an attachment from its stored bytes: decompressed
 /// when compressed, and checked against the MD5 checksum when it has one.

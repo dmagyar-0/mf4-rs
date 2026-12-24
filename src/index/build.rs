@@ -5,11 +5,16 @@
 use super::Source;
 use super::{DataBlockInfo, IndexedChannel, IndexedChannelGroup, MdfIndex, RecordLayout};
 use crate::api::mdf::Mdf;
-use crate::blocks::common::{BlockParse, CopyBudget, check_stored_lengths};
+use crate::attachment::IndexedAttachment;
+use crate::blocks::channel_block::ChannelBlock;
+use crate::blocks::channel_group_block::ChannelGroupBlock;
+use crate::blocks::common::{BlockParse, check_stored_lengths};
+use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::dz_block::{DZ_HEADER_LEN, HeaderListBlock};
+use crate::blocks::limits::CopyBudget;
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::error::MdfError;
-use crate::io::{BorrowedSliceReader, ByteRangeReader};
+use crate::io::{BorrowedSliceReader, BoundedReader, ByteRangeReader, is_gap};
 #[cfg(feature = "http")]
 use crate::io::{CachingRangeReader, HttpRangeReader};
 use crate::types::SourceInfo;
@@ -67,6 +72,117 @@ impl SourceTable {
     }
 }
 
+/// An index being built, from a file in memory or through a range reader.
+struct IndexParts {
+    file_size: u64,
+    groups: Vec<IndexedChannelGroup>,
+    sources: SourceTable,
+    /// (own `##CG` address, remote master `##CG` address) per group.
+    cg_links: Vec<(u64, u64)>,
+    memory: CopyBudget,
+}
+
+impl IndexParts {
+    fn new(file_size: u64, memory: CopyBudget) -> Self {
+        IndexParts {
+            file_size,
+            groups: Vec::new(),
+            sources: SourceTable::default(),
+            cg_links: Vec::new(),
+            memory,
+        }
+    }
+
+    /// Check a list of data blocks, which groups or channels may share.
+    fn check_blocks(&mut self, blocks: &[DataBlockInfo]) -> Result<(), MdfError> {
+        self.memory.charge(std::mem::size_of_val(blocks) as u64)?;
+        check_stored_lengths(blocks.iter().map(|b| b.size), self.file_size)
+    }
+
+    fn channel<R: ByteRangeReader<Error = MdfError>>(
+        &mut self,
+        reader: &mut R,
+        block: &ChannelBlock,
+        [name, unit, comment]: [Option<String>; 3],
+        source: Option<usize>,
+        conversion: Option<ConversionBlock>,
+    ) -> Result<IndexedChannel, MdfError> {
+        let vlsd_data_address = (block.channel_type == 1 && block.data != 0).then_some(block.data);
+        let vlsd_data_blocks = match vlsd_data_address {
+            Some(address) => MdfIndex::extract_vlsd_data_blocks(reader, address)?,
+            None => Vec::new(),
+        };
+        self.check_blocks(&vlsd_data_blocks)?;
+        Ok(IndexedChannel {
+            name,
+            unit,
+            comment,
+            source,
+            data_type: block.data_type.clone(),
+            byte_offset: block.byte_offset,
+            bit_offset: block.bit_offset,
+            bit_count: block.bit_count,
+            channel_type: block.channel_type,
+            flags: block.flags,
+            pos_invalidation_bit: block.pos_invalidation_bit,
+            conversion,
+            conversion_addr: block.conversion_addr,
+            vlsd_data_address,
+            vlsd_data_blocks,
+        })
+    }
+
+    fn add_group(
+        &mut self,
+        address: u64,
+        record_id_len: u8,
+        block: &ChannelGroupBlock,
+        [name, comment]: [Option<String>; 2],
+        source: Option<usize>,
+        channels: Vec<IndexedChannel>,
+        data: GroupData,
+    ) -> Result<(), MdfError> {
+        self.check_blocks(&data.data_blocks)?;
+        self.check_blocks(&data.invalidation_blocks)?;
+        data.check_stored_lengths(self.file_size)?;
+        self.cg_links.push((address, block.master_cg_addr));
+        self.groups.push(IndexedChannelGroup {
+            name,
+            comment,
+            source,
+            record_id_len,
+            record_size: block.samples_byte_nr,
+            invalidation_bytes: block.invalidation_bytes_nr,
+            record_count: block.cycles_nr,
+            channels,
+            data_blocks: data.data_blocks,
+            master_group: None,
+            list_data: data.list_data,
+            invalidation_blocks: data.invalidation_blocks,
+        });
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        start_time_ns: Option<u64>,
+        attachments: Vec<IndexedAttachment>,
+        attachment_error: Option<MdfError>,
+    ) -> Result<MdfIndex, MdfError> {
+        self.groups.iter().try_for_each(|group| group.check_list_data())?;
+        MdfIndex::link_remote_masters(&mut self.groups, &self.cg_links);
+        Ok(MdfIndex {
+            file_size: self.file_size,
+            start_time_ns,
+            channel_groups: self.groups,
+            attachments,
+            attachment_error: attachment_error.map(|e| e.to_string()),
+            sources: self.sources.sources,
+            source: None,
+        })
+    }
+}
+
 impl MdfIndex {
     /// Create an index from an MDF file on disk.
     ///
@@ -105,20 +221,13 @@ impl MdfIndex {
         Ok(index)
     }
 
-    /// Shared index-building logic operating on an already-parsed [`MDF`].
     fn build_index(mdf: Mdf, file_size: u64) -> Result<Self, MdfError> {
-        let start_time_ns = mdf.start_time_ns();
-        let mut indexed_groups = Vec::new();
-        // Resolved conversions to store in the index, and channel texts.
+        let mut parts = IndexParts::new(file_size, CopyBudget::for_metadata(file_size));
+        // Resolved conversions to store in the index.
         let mut conversion_budget = CopyBudget::new(file_size);
-        let mut text_budget = CopyBudget::new(file_size);
-        // (own ##CG address, remote master ##CG address) per group.
-        let mut cg_links: Vec<(u64, u64)> = Vec::new();
-        let mut sources = SourceTable::default();
 
         for group in mdf.channel_groups() {
             let raw_cg = group.raw_channel_group();
-            cg_links.push((raw_cg.addr, raw_cg.block.master_cg_addr));
             // Unsorted data groups (a record-ID prefix with several channel
             // groups sharing the same data blocks) would make every CG index
             // the same interleaved records as if they were all its own.
@@ -131,18 +240,16 @@ impl MdfIndex {
                 ));
             }
 
-            let mut indexed_channels = Vec::new();
             let mmap = group.mmap();
-            let mut source_at = |addr: u64| sources.intern(addr, || Ok(SourceInfo::lenient(mmap, addr)));
-
+            let reader = &mut BorrowedSliceReader { data: mmap };
+            let mut channels = Vec::with_capacity(raw_cg.raw_channels.len());
             for channel in group.channels() {
                 let block = channel.block();
-
                 // A conversion that cannot be resolved (or no longer fits the
                 // budget) is left to the first read, as in a range-reader
                 // build: only its address is recorded, and a broken one
                 // fails that read rather than the whole build.
-                let resolved_conversion = block.conversion.clone().and_then(|mut conversion| {
+                let conversion = block.conversion.clone().and_then(|mut conversion| {
                     if conversion_budget.is_spent() {
                         return None;
                     }
@@ -150,73 +257,34 @@ impl MdfIndex {
                     conversion_budget.take(conversion.own_size() + bytes);
                     result.ok().map(|()| conversion)
                 });
-
-                let vlsd_data_blocks = if block.channel_type == 1 && block.data != 0 {
-                    let mut slice_reader = BorrowedSliceReader { data: mmap };
-                    let blocks = Self::extract_vlsd_data_blocks(&mut slice_reader, block.data)?;
-                    check_stored_lengths(blocks.iter().map(|b| b.size), file_size)?;
-                    blocks
-                } else {
-                    Vec::new()
-                };
-
-                let (name, unit, comment) = (channel.name()?, channel.unit()?, channel.comment()?);
-                text_budget.texts([&name, &unit, &comment])?;
-                indexed_channels.push(IndexedChannel {
-                    name,
-                    unit,
-                    comment,
-                    source: source_at(block.source_addr)?,
-                    data_type: block.data_type.clone(),
-                    byte_offset: block.byte_offset,
-                    bit_offset: block.bit_offset,
-                    bit_count: block.bit_count,
-                    channel_type: block.channel_type,
-                    flags: block.flags,
-                    pos_invalidation_bit: block.pos_invalidation_bit,
-                    conversion: resolved_conversion,
-                    conversion_addr: block.conversion_addr,
-                    vlsd_data_address: if block.channel_type == 1 && block.data != 0 {
-                        Some(block.data)
-                    } else {
-                        None
-                    },
-                    vlsd_data_blocks,
-                });
+                let texts = [channel.name()?, channel.unit()?, channel.comment()?];
+                parts.memory.texts([&texts[0], &texts[1], &texts[2]])?;
+                let source = parts
+                    .sources
+                    .intern(block.source_addr, || Ok(SourceInfo::lenient(mmap, block.source_addr)))?;
+                channels.push(parts.channel(reader, block, texts, source, conversion)?);
             }
 
-            let data = Self::extract_data_blocks(&group)?;
-
-            indexed_groups.push(IndexedChannelGroup {
-                name: group.name()?,
-                comment: group.comment()?,
-                source: source_at(raw_cg.block.acq_source_addr)?,
-                record_id_len: group.raw_data_group().block.record_id_len,
-                record_size: group.raw_channel_group().block.samples_byte_nr,
-                invalidation_bytes: group.raw_channel_group().block.invalidation_bytes_nr,
-                record_count: group.raw_channel_group().block.cycles_nr,
-                channels: indexed_channels,
-                data_blocks: data.data_blocks,
-                master_group: None,
-                list_data: data.list_data,
-                invalidation_blocks: data.invalidation_blocks,
-            });
+            let texts = [group.name()?, group.comment()?];
+            parts.memory.texts([&texts[0], &texts[1]])?;
+            let source_addr = raw_cg.block.acq_source_addr;
+            let source = parts
+                .sources
+                .intern(source_addr, || Ok(SourceInfo::lenient(mmap, source_addr)))?;
+            let data = MdfIndex::extract_data_blocks_via_reader(reader, raw_dg.block.data_block_addr, None, 0)?;
+            parts.add_group(
+                raw_cg.addr,
+                raw_dg.block.record_id_len,
+                &raw_cg.block,
+                texts,
+                source,
+                channels,
+                data,
+            )?;
         }
-        for group in &indexed_groups {
-            group.check_list_data()?;
-        }
-        Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
         let (attachments, attachment_error) = mdf.attachment_entries_lenient();
-        Ok(MdfIndex {
-            file_size,
-            start_time_ns,
-            channel_groups: indexed_groups,
-            attachments,
-            attachment_error: attachment_error.map(|e| e.to_string()),
-            sources: sources.sources,
-            source: None,
-        })
+        parts.finish(mdf.start_time_ns(), attachments, attachment_error)
     }
 
     /// Fill [`IndexedChannelGroup::master_group`] for groups without a local
@@ -232,19 +300,6 @@ impl MdfIndex {
                 .position(|&(addr, _)| addr == target)
                 .filter(|&m| m != g && groups[m].master_channel().is_some());
         }
-    }
-
-    /// Extract data block information from a channel group.
-    ///
-    /// The same bounds-checked, cycle-checked walk as a range-reader build
-    /// (over the in-memory file), reading every fragment header: a
-    /// truncated file is an error, not a panic.
-    fn extract_data_blocks(group: &crate::api::channel_group::ChannelGroup) -> Result<GroupData, MdfError> {
-        let mut reader = BorrowedSliceReader { data: group.mmap() };
-        let data =
-            Self::extract_data_blocks_via_reader(&mut reader, group.raw_data_group().block.data_block_addr, None, 0)?;
-        data.check_stored_lengths(group.mmap().len() as u64)?;
-        Ok(data)
     }
 
     /// Create an index from an in-memory MDF byte buffer.
@@ -272,57 +327,33 @@ impl MdfIndex {
     where
         R: ByteRangeReader<Error = MdfError>,
     {
-        use crate::parsing::reader_walk;
-
-        let walk = reader_walk::walk(reader, file_size)?;
-
-        let start_time_ns = if walk.header.abs_time == 0 {
-            None
-        } else {
-            Some(walk.header.abs_time)
+        if file_size == 0 {
+            return Self::build_from_reader(reader, 0);
+        }
+        let mut reader = BoundedReader {
+            inner: reader,
+            size: file_size,
         };
+        Self::build_from_reader(&mut reader, file_size)
+    }
 
-        let mut indexed_groups = Vec::with_capacity(walk.groups.len());
-        let mut sources = SourceTable::default();
-        let cg_links: Vec<(u64, u64)> = walk.groups.iter().map(|g| (g.cg_addr, g.cg.master_cg_addr)).collect();
+    fn build_from_reader<R>(reader: &mut R, file_size: u64) -> Result<Self, MdfError>
+    where
+        R: ByteRangeReader<Error = MdfError>,
+    {
+        let walk = crate::parsing::reader_walk::walk(reader, file_size)?;
+        let start_time_ns = Some(walk.header.abs_time).filter(|&time| time != 0);
+        let mut parts = IndexParts::new(file_size, walk.memory);
         for group in walk.groups {
-            let mut indexed_channels = Vec::with_capacity(group.channels.len());
+            let mut channels = Vec::with_capacity(group.channels.len());
             for ch in group.channels {
-                let block = ch.block;
-                let source = sources.intern(block.source_addr, || {
-                    SourceInfo::via_reader(reader, block.source_addr, file_size)
+                let source = parts.sources.intern(ch.block.source_addr, || {
+                    SourceInfo::via_reader(reader, ch.block.source_addr, file_size)
                 })?;
-                let vlsd_data_blocks = if block.channel_type == 1 && block.data != 0 {
-                    let blocks = Self::extract_vlsd_data_blocks(reader, block.data)?;
-                    check_stored_lengths(blocks.iter().map(|b| b.size), file_size)?;
-                    blocks
-                } else {
-                    Vec::new()
-                };
-                indexed_channels.push(IndexedChannel {
-                    name: ch.name,
-                    unit: ch.unit,
-                    comment: ch.comment,
-                    source,
-                    data_type: block.data_type.clone(),
-                    byte_offset: block.byte_offset,
-                    bit_offset: block.bit_offset,
-                    bit_count: block.bit_count,
-                    channel_type: block.channel_type,
-                    flags: block.flags,
-                    pos_invalidation_bit: block.pos_invalidation_bit,
-                    // Remote / range-reader builds defer conversion resolution:
-                    // only the block's location is recorded here; it is fetched
-                    // and resolved lazily on the first value read.
-                    conversion: None,
-                    conversion_addr: ch.conversion_addr,
-                    vlsd_data_address: if block.channel_type == 1 && block.data != 0 {
-                        Some(block.data)
-                    } else {
-                        None
-                    },
-                    vlsd_data_blocks,
-                });
+                // Conversions are deferred: only the block's location is
+                // recorded, and it is fetched and resolved on the first read.
+                let texts = [ch.name, ch.unit, ch.comment];
+                channels.push(parts.channel(reader, &ch.block, texts, source, None)?);
             }
 
             // The group's record layout, so equal-length ##DL / ##LD lists
@@ -333,29 +364,21 @@ impl MdfIndex {
                 invalidation_bytes: group.cg.invalidation_bytes_nr as u64,
             };
             let data = Self::extract_data_blocks_via_reader(reader, group.data_block_addr, Some(layout), file_size)?;
-            data.check_stored_lengths(file_size)?;
-
-            let acq_source = group.cg.acq_source_addr;
-            let source = sources.intern(acq_source, || SourceInfo::via_reader(reader, acq_source, file_size))?;
-            indexed_groups.push(IndexedChannelGroup {
-                name: group.cg_name,
-                comment: group.cg_comment,
+            let source_addr = group.cg.acq_source_addr;
+            let source = parts
+                .sources
+                .intern(source_addr, || SourceInfo::via_reader(reader, source_addr, file_size))?;
+            let texts = [group.cg_name, group.cg_comment];
+            parts.add_group(
+                group.cg_addr,
+                group.record_id_len,
+                &group.cg,
+                texts,
                 source,
-                record_id_len: group.record_id_len,
-                record_size: group.cg.samples_byte_nr,
-                invalidation_bytes: group.cg.invalidation_bytes_nr,
-                record_count: group.cg.cycles_nr,
-                channels: indexed_channels,
-                data_blocks: data.data_blocks,
-                master_group: None,
-                list_data: data.list_data,
-                invalidation_blocks: data.invalidation_blocks,
-            });
+                channels,
+                data,
+            )?;
         }
-        for group in &indexed_groups {
-            group.check_list_data()?;
-        }
-        Self::link_remote_masters(&mut indexed_groups, &cg_links);
 
         let (attachments, attachment_error) =
             crate::attachment::walk_lenient(reader, walk.header.first_attachment_addr, file_size);
@@ -364,19 +387,11 @@ impl MdfIndex {
         if let Some(MdfError::IOError(e)) = attachment_error {
             return Err(MdfError::IOError(e));
         }
-        Ok(MdfIndex {
-            file_size,
-            start_time_ns,
-            channel_groups: indexed_groups,
-            attachments,
-            attachment_error: attachment_error.map(|e| e.to_string()),
-            sources: sources.sources,
-            source: None,
-        })
+        parts.finish(start_time_ns, attachments, attachment_error)
     }
 
-    /// Mirror of [`Self::extract_data_blocks`] that fetches headers via a
-    /// [`ByteRangeReader`] instead of slicing into a memory map.
+    /// The data blocks of a group: bounds- and cycle-checked, for local and
+    /// remote files alike.
     ///
     /// When `reader.is_probing()` (an incremental gap-discovery pass — see
     /// [`ByteRangeReader::is_probing`]), a failed read stops walking this
@@ -419,7 +434,7 @@ impl MdfIndex {
                 match reader.read_range($offset, $len) {
                     Ok(b) => b,
                     Err(e) => {
-                        if reader.is_probing() {
+                        if is_gap(reader, &e) {
                             return Ok(out);
                         }
                         return Err(e);
@@ -687,7 +702,7 @@ impl MdfIndex {
                 match reader.read_range($offset, $len) {
                     Ok(b) => b,
                     Err(e) => {
-                        if reader.is_probing() {
+                        if is_gap(reader, &e) {
                             return Ok(data_blocks);
                         }
                         return Err(e);

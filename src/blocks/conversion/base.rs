@@ -1,5 +1,5 @@
 use super::types::ConversionType;
-use crate::blocks::common::{BlockHeader, BlockParse};
+use crate::blocks::common::{BlockHeader, BlockParse, slice_at};
 use crate::error::MdfError;
 use byteorder::{ByteOrder, LittleEndian};
 
@@ -65,6 +65,7 @@ impl BlockParse<'_> for ConversionBlock {
     const ID: &'static str = "##CC";
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = Self::parse_header(bytes)?;
+        let bytes = slice_at(bytes, 0, header.block_len)?;
 
         // The links and the fixed 8-byte data prefix (type, precision, flags,
         // counts) must be present before anything is read or allocated: a

@@ -12,6 +12,7 @@ pub mod dz_block;
 pub mod file_history_block;
 pub mod header_block;
 pub mod identification_block;
+pub(crate) mod limits;
 pub mod list_data_block;
 pub mod metadata_block;
 pub mod signal_data_block;

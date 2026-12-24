@@ -63,6 +63,17 @@ fn channel_not_found_message(name: &str, group: &Option<String>) -> String {
 }
 
 impl MdfError {
+    /// The error for bytes `[.., expected)` of a buffer or file that holds only
+    /// `actual`.
+    pub(crate) fn too_short(actual: usize, expected: u64) -> Self {
+        MdfError::TooShortBuffer {
+            actual,
+            expected: usize::try_from(expected).unwrap_or(usize::MAX),
+            file: file!(),
+            line: line!(),
+        }
+    }
+
     /// Build a [`MdfError::ChannelNotFound`].
     pub fn channel_not_found(name: &str, group: Option<&str>) -> Self {
         MdfError::ChannelNotFound {

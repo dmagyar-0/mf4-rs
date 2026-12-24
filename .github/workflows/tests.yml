@@ -31,6 +31,9 @@ jobs:
 
   lint:
     name: Format, clippy, advisories
+    # Not before a release: a lint new in the latest stable Rust, or an
+    # advisory published overnight, must not hold back a fix.
+    if: github.workflow == 'Tests'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

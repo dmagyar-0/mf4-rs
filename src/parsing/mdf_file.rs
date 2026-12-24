@@ -1,8 +1,9 @@
+use crate::blocks::limits::WalkLimits;
 use crate::blocks::{
-    channel_array_block::{self, ChannelArrayBlock, ElementBudget},
+    channel_array_block::{self, ChannelArrayBlock},
     channel_block::ChannelBlock,
     channel_group_block::ChannelGroupBlock,
-    common::{BlockParse, CopyBudget, block_at, bytes_from, read_string_block},
+    common::{BlockParse, block_at, bytes_from, read_string_block},
     data_group_block::DataGroupBlock,
     header_block::HeaderBlock,
     identification_block::IdentificationBlock,
@@ -108,41 +109,29 @@ impl MdfFile {
         let identification = IdentificationBlock::from_bytes(&data[0..64])?;
         let header = HeaderBlock::from_bytes(&data[64..64 + 104])?;
 
-        let mut element_budget = ElementBudget::new(data.len() as u64);
-        let mut conversion_budget = CopyBudget::new(data.len() as u64);
+        let mut limits = WalkLimits::new(data.len() as u64);
         let mut data_groups = Vec::new();
         let mut dg_addr = header.first_dg_addr;
-        let mut visited_dg = std::collections::HashSet::new();
+        let dg_list = limits.start_list();
         while dg_addr != 0 {
-            if !visited_dg.insert(dg_addr) {
-                return Err(MdfError::BlockLinkError(format!(
-                    "cycle detected in data group linked list at address {:#x}",
-                    dg_addr
-                )));
-            }
+            limits.visit(dg_list, dg_addr, "data group")?;
             let data_group_block = DataGroupBlock::from_bytes(bytes_from(data, dg_addr, 64)?)?;
             let next_dg_addr = data_group_block.next_dg_addr;
 
             let mut next_cg_addr = data_group_block.first_cg_addr;
             let mut raw_channel_groups = Vec::new();
-            let mut visited_cg = std::collections::HashSet::new();
+            let cg_list = limits.start_list();
             while next_cg_addr != 0 {
-                if !visited_cg.insert(next_cg_addr) {
-                    return Err(MdfError::BlockLinkError(format!(
-                        "cycle detected in channel group linked list at address {:#x}",
-                        next_cg_addr
-                    )));
-                }
+                limits.visit(cg_list, next_cg_addr, "channel group")?;
                 let cg_addr = next_cg_addr;
                 let channel_group_block = ChannelGroupBlock::from_bytes(bytes_from(data, cg_addr, 104)?)?;
                 next_cg_addr = channel_group_block.next_cg_addr;
-                element_budget.start_group(channel_group_block.samples_byte_nr);
+                limits.elements.start_group(channel_group_block.samples_byte_nr);
                 let channels = expand_array_channels(
-                    channel_group_block.read_channels_within(data, &mut conversion_budget)?,
+                    channel_group_block.read_channels_within(data, &mut limits)?,
                     data,
                     channel_group_block.samples_byte_nr,
-                    &mut element_budget,
-                    &mut conversion_budget,
+                    &mut limits,
                 )?;
 
                 let raw_channels: Vec<RawChannel> = channels
@@ -182,15 +171,14 @@ fn expand_array_channels(
     channels: Vec<ChannelBlock>,
     data: &[u8],
     record_bytes: u32,
-    budget: &mut ElementBudget,
-    conversions: &mut CopyBudget,
+    limits: &mut WalkLimits,
 ) -> Result<Vec<ChannelBlock>, MdfError> {
     if channels.iter().all(|c| c.component_addr == 0) {
         return Ok(channels);
     }
     let mut out = Vec::with_capacity(channels.len());
-    for mut channel in channels {
-        match array_elements(&mut channel, data, record_bytes, budget, conversions) {
+    for channel in channels {
+        match array_elements(&channel, data, record_bytes, limits) {
             Some(elements) => out.extend(elements),
             None => out.push(channel),
         }
@@ -199,11 +187,10 @@ fn expand_array_channels(
 }
 
 fn array_elements(
-    channel: &mut ChannelBlock,
+    channel: &ChannelBlock,
     data: &[u8],
     record_bytes: u32,
-    budget: &mut ElementBudget,
-    conversions: &mut CopyBudget,
+    limits: &mut WalkLimits,
 ) -> Option<Vec<ChannelBlock>> {
     if channel.component_addr == 0 {
         return None;
@@ -214,11 +201,14 @@ fn array_elements(
     }
     let ca = ChannelArrayBlock::from_bytes(block).ok()?;
     let name = read_string_block(data, channel.name_addr).ok()?.unwrap_or_default();
-    // Every element gets a copy of the conversion.
+    let mut elements = limits.elements.expand(&ca, channel, &name, record_bytes)?;
+    // Every element got a copy of the conversion.
     if let Some(conversion) = &channel.conversion
-        && !conversions.take(conversion.own_size().saturating_mul(ca.element_count()))
+        && !limits
+            .conversions
+            .take(conversion.own_size().saturating_mul(elements.len() as u64))
     {
-        channel.conversion = None;
+        elements.iter_mut().for_each(|element| element.conversion = None);
     }
-    budget.expand(&ca, channel, &name, record_bytes)
+    Some(elements)
 }

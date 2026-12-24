@@ -237,13 +237,16 @@ def test_write_columns_matches_write_record():
             np.array([8, 9], dtype=np.uint64),
             np.array([-8, -9], dtype=np.int64),
         ])
+        # Arrays over packed buffers, whose items are not aligned.
+        packed = lambda value: np.frombuffer(b"\0" + value.tobytes(), value.dtype, offset=1)
+        w.write_columns(g, [packed(x) for x in (np.array([3.0]), np.float32([4.5]), np.uint64([10]), np.int64([-10]))])
         w.finish_data_block(g)
         w.finalize()
         mdf = mf4_rs.Mdf.from_file(path)
-        assert list(mdf.values("Time")) == [0.0, 1.0, 2.0]
-        assert list(mdf.values("F32")) == [1.5, 2.5, 3.5]
-        assert list(mdf.values("U64")) == [7.0, 8.0, 9.0]
-        assert list(mdf.values("I64")) == [-7.0, -8.0, -9.0]
+        assert list(mdf.values("Time")) == [0.0, 1.0, 2.0, 3.0]
+        assert list(mdf.values("F32")) == [1.5, 2.5, 3.5, 4.5]
+        assert list(mdf.values("U64")) == [7.0, 8.0, 9.0, 10.0]
+        assert list(mdf.values("I64")) == [-7.0, -8.0, -9.0, -10.0]
 
         # Columns are range-checked like records: nothing is truncated.
         w = mf4_rs.MdfWriter(os.path.join(tmp, "narrow.mf4"))

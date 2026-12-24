@@ -1,6 +1,6 @@
 use crate::api::channel::Channel;
-use crate::blocks::common::CopyBudget;
 use crate::blocks::common::read_string_block;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
@@ -185,7 +185,7 @@ impl<'a> ChannelGroup<'a> {
 
     /// This group's metadata as a plain [`GroupInfo`](crate::types::GroupInfo).
     pub fn info(&self) -> Result<crate::types::GroupInfo, MdfError> {
-        self.info_within(&mut CopyBudget::new(self.mmap.len() as u64))
+        self.info_within(&mut CopyBudget::for_metadata(self.mmap.len() as u64))
     }
 
     /// [`info`](Self::info), an error once the channels' texts exceed `budget`.
@@ -194,11 +194,16 @@ impl<'a> ChannelGroup<'a> {
         for ch in self.channels() {
             let info = ch.info()?;
             budget.texts([&info.name, &info.unit, &info.comment])?;
+            info.source.iter().try_for_each(|s| s.charge(budget))?;
             channels.push(info);
         }
+        let (name, comment) = (self.name()?, self.comment()?);
+        let source = SourceInfo::lenient(self.mmap, self.raw_channel_group.block.acq_source_addr);
+        budget.texts([&name, &comment])?;
+        source.iter().try_for_each(|s| s.charge(budget))?;
         Ok(crate::types::GroupInfo {
-            name: self.name()?,
-            comment: self.comment()?,
+            name,
+            comment,
             record_count: self.raw_channel_group.block.cycles_nr,
             channel_names: channels.iter().filter_map(|c| c.name.clone()).collect(),
             master_channel: match self.master_channel() {
@@ -206,7 +211,7 @@ impl<'a> ChannelGroup<'a> {
                 None => None,
             },
             channels,
-            source: SourceInfo::lenient(self.mmap, self.raw_channel_group.block.acq_source_addr),
+            source,
         })
     }
 

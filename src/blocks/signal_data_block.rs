@@ -1,5 +1,5 @@
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{BlockHeader, body};
+use crate::blocks::common::{BlockHeader, data_body};
 use crate::error::MdfError;
 
 /// SDBLOCK: Signal Data Block (variable‐length signal values)
@@ -16,7 +16,7 @@ impl<'a> BlockParse<'a> for SignalDataBlock<'a> {
         // 1) Parse the common 24-byte block header
         let header = Self::parse_header(bytes)?;
         // 2) The rest is the VLSD stream: [u32 length][value bytes]…
-        let data = body(&header, bytes)?;
+        let data = data_body(&header, bytes)?;
 
         Ok(SignalDataBlock { header, data })
     }

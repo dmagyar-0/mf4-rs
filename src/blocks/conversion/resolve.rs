@@ -11,9 +11,7 @@ use std::collections::HashMap;
 
 use super::base::ConversionBlock;
 use super::types::ConversionType;
-use crate::blocks::common::{
-    BlockHeader, BlockParse, read_string_block, read_string_block_via_reader, slice_at, too_short,
-};
+use crate::blocks::common::{BlockHeader, BlockParse, read_string_block, read_string_block_via_reader, slice_at};
 use crate::error::MdfError;
 use crate::io::ByteRangeReader;
 
@@ -59,7 +57,7 @@ impl<R> ReaderSource<'_, R> {
     fn check(&self, addr: u64, len: u64) -> Result<(), MdfError> {
         match addr.checked_add(len) {
             Some(end) if end <= self.file_size => Ok(()),
-            _ => Err(too_short(
+            _ => Err(MdfError::too_short(
                 usize::try_from(self.file_size).unwrap_or(usize::MAX),
                 addr.saturating_add(len),
             )),

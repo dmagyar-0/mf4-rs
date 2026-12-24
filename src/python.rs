@@ -5,7 +5,7 @@
 //! `docs/api-contract.json`). `tests/test_api_contract.py` fails if the public
 //! names drift from that contract — add or rename things there first.
 
-use numpy::{PyArray1, PyReadonlyArray1};
+use numpy::{PyArray1, PyReadonlyArray1, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict};
 use pyo3::{Borrowed, IntoPyObjectExt, create_exception, wrap_pyfunction};
@@ -1474,6 +1474,13 @@ impl PyMdfWriter {
         }
         let mut owned = Vec::with_capacity(columns.len());
         for (i, col) in columns.iter().enumerate() {
+            // Rust slices have to be aligned; an array over a packed buffer
+            // (`numpy.frombuffer(..., offset=1)`) may not be.
+            let copy = match col.cast::<PyUntypedArray>() {
+                Ok(array) if !array.is_aligned() => Some(col.call_method0("copy")?),
+                _ => None,
+            };
+            let col = copy.as_ref().unwrap_or(col);
             owned.push(if let Ok(a) = col.extract::<PyReadonlyArray1<f64>>() {
                 OwnedArray::F64(a)
             } else if let Ok(a) = col.extract::<PyReadonlyArray1<f32>>() {

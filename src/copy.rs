@@ -2,11 +2,12 @@
 //! attachments, the file history, and the records of whole channel groups.
 //! Cut and merge are thin layers over [`copy_group`].
 
+use crate::blocks::limits::CopyBudget;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::api::channel::{Channel, PreparedChannel};
 use crate::blocks::channel_block::{CN_DATA_LINK, CN_FLAG_RANGE_VALID, CN_FLAGS_INVALIDATION, ChannelBlock};
-use crate::blocks::common::{BlockParse, CopyBudget, DataType, block_at};
+use crate::blocks::common::{BlockParse, DataType, block_at};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;

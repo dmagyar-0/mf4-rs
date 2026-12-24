@@ -1,8 +1,9 @@
+use crate::blocks::limits::WalkLimits;
 use byteorder::{ByteOrder, LittleEndian};
 
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{BlockHeader, CopyBudget, bytes_from};
+use crate::blocks::common::{BlockHeader, bytes_from};
 use crate::error::MdfError;
 
 #[derive(Debug)]
@@ -190,31 +191,29 @@ impl ChannelGroupBlock {
     /// A vector of fully parsed [`ChannelBlock`]s or an [`MdfError`] if any
     /// channel cannot be decoded.
     pub fn read_channels(&mut self, mmap: &[u8]) -> Result<Vec<ChannelBlock>, MdfError> {
-        self.read_channels_within(mmap, &mut CopyBudget::new(mmap.len() as u64))
+        self.read_channels_within(mmap, &mut WalkLimits::new(mmap.len() as u64))
     }
 
     /// [`read_channels`](Self::read_channels) loading conversions only while
-    /// `budget` lasts.
+    /// their budget lasts.
     pub(crate) fn read_channels_within(
         &self,
         mmap: &[u8],
-        budget: &mut CopyBudget,
+        limits: &mut WalkLimits,
     ) -> Result<Vec<ChannelBlock>, MdfError> {
         let mut channels = Vec::new();
         let mut current_ch_addr = self.first_ch_addr;
-        let mut visited = std::collections::HashSet::new();
+        let list = limits.start_list();
 
         while current_ch_addr != 0 {
-            if !visited.insert(current_ch_addr) {
-                return Err(MdfError::BlockLinkError(format!(
-                    "cycle detected in channel linked list at address {:#x}",
-                    current_ch_addr
-                )));
-            }
+            limits.visit(list, current_ch_addr, "channel")?;
             let mut channel = ChannelBlock::from_bytes(bytes_from(mmap, current_ch_addr, 160)?)?;
-            if !budget.is_spent() {
-                channel.resolve_conversion(mmap)?;
-                budget.take(channel.conversion.as_ref().map_or(0, |c| c.own_size()));
+            limits.channel(&channel)?;
+            // A conversion that cannot be parsed fails the reads that need it
+            // (`load_conversion`), not the whole file.
+            if !limits.conversions.is_spent() && channel.resolve_conversion(mmap).is_ok() {
+                let size = channel.conversion.as_ref().map_or(0, |c| c.own_size());
+                limits.conversions.take(size);
             }
             current_ch_addr = channel.next_ch_addr;
             channels.push(channel);

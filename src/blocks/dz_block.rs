@@ -192,7 +192,7 @@ impl DzBlock<'_> {
 }
 
 /// Upper bound of deflate's compression ratio (1032:1, rounded up).
-const MAX_DEFLATE_RATIO: u64 = 1040;
+pub(crate) const MAX_DEFLATE_RATIO: u64 = 1040;
 
 /// Inflate the compressed bytes `data` of a `##DZ` block described by `info`
 /// (see [`DzBlock::decompress`]).

@@ -18,10 +18,7 @@ impl BlockParse<'_> for TextBlock {
         // The stored text is a NUL-terminated C string: everything from the
         // first NUL byte onwards (terminator + alignment padding) is ignored.
         // Do NOT strip leading NULs — that would alter the decoded name.
-        let terminated = match data.iter().position(|&b| b == 0) {
-            Some(pos) => &data[..pos],
-            None => data,
-        };
+        let terminated = std::ffi::CStr::from_bytes_until_nul(data).map_or(data, |text| text.to_bytes());
         let text = String::from_utf8_lossy(terminated).to_string();
 
         Ok(Self { header, text })

@@ -1,5 +1,5 @@
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{BlockHeader, body};
+use crate::blocks::common::{BlockHeader, data_body};
 use crate::error::MdfError;
 
 #[derive(Debug, Clone)]
@@ -28,7 +28,7 @@ impl<'a> BlockParse<'a> for DataBlock<'a> {
             });
         }
 
-        let data = body(&header, bytes)?;
+        let data = data_body(&header, bytes)?;
         Ok(Self { header, data })
     }
 }

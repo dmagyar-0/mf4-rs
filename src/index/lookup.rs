@@ -3,6 +3,7 @@
 use super::{IndexedChannel, IndexedChannelGroup, MdfIndex, Source};
 use crate::attachment::IndexedAttachment;
 use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::io::BorrowedSliceReader;
@@ -37,7 +38,10 @@ impl MdfIndex {
     /// available through the public [`channel_groups`](Self::channel_groups)
     /// field.
     pub fn groups(&self) -> Result<Vec<GroupInfo>, MdfError> {
-        Ok((0..self.channel_groups.len()).map(|g| self.group_info(g)).collect())
+        let mut budget = CopyBudget::for_metadata(self.file_size);
+        (0..self.channel_groups.len())
+            .map(|g| self.group_info(g, &mut budget))
+            .collect()
     }
 
     /// Metadata of the first channel group named `name`, or `None`.
@@ -51,10 +55,12 @@ impl MdfIndex {
         };
         let channel_counts: Vec<usize> = self.channel_groups.iter().map(|g| g.channels.len()).collect();
         let members = logical_group_members(&names, &self.time_groups(), &channel_counts, first);
-        Ok(Some(merge_group_infos(
-            self.group_info(first),
-            members.iter().map(|&m| self.group_info(m)),
-        )))
+        let mut budget = CopyBudget::for_metadata(self.file_size);
+        let infos = members
+            .iter()
+            .map(|&m| self.group_info(m, &mut budget))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(merge_group_infos(self.group_info(first, &mut budget)?, infos)))
     }
 
     fn group_names(&self) -> Vec<Option<String>> {
@@ -118,9 +124,20 @@ impl MdfIndex {
         self.channel_groups.get(g)?.channels.get(c)
     }
 
-    fn group_info(&self, g: usize) -> GroupInfo {
+    fn group_info(&self, g: usize, budget: &mut CopyBudget) -> Result<GroupInfo, MdfError> {
         let group = &self.channel_groups[g];
-        GroupInfo {
+        // Channels share their sources; the infos hold a copy each.
+        let mut charge = |source: Option<usize>| match source.and_then(|i| self.sources.get(i)) {
+            Some(source) => source.charge(budget),
+            None => Ok(()),
+        };
+        charge(group.source)?;
+        let mut channels = Vec::with_capacity(group.channels.len());
+        for channel in &group.channels {
+            charge(channel.source)?;
+            channels.push(channel.info(&self.sources));
+        }
+        Ok(GroupInfo {
             name: group.name.clone(),
             comment: group.comment.clone(),
             record_count: group.record_count,
@@ -136,9 +153,9 @@ impl MdfIndex {
                         .and_then(|mg| mg.master_channel())
                 })
                 .and_then(|c| c.name.clone()),
-            channels: group.channels.iter().map(|c| c.info(&self.sources)).collect(),
+            channels,
             source: group.source.and_then(|i| self.sources.get(i)).cloned(),
-        }
+        })
     }
 
     /// Position of a channel by name, optionally restricted to a group (by

@@ -9,7 +9,7 @@ use mf4_rs::blocks::common::DataType;
 use mf4_rs::column::to_column_oriented_bytes;
 use mf4_rs::cut::cut_mdf_by_time;
 use mf4_rs::error::MdfError;
-use mf4_rs::index::SliceRangeReader;
+use mf4_rs::index::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
 use mf4_rs::merge::merge_files;
 use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions, Signal};
 
@@ -258,8 +258,8 @@ fn array_channels_have_a_limit_per_file() {
     }
     file.group(next, 0, 0, 65_536);
     let count = Mdf::from_bytes(file.0.clone()).unwrap().channel_names().unwrap().len();
-    // 2^18 elements, i.e. four arrays; the others stay one channel each.
-    assert_eq!(count, 4 * 65_536 + 96);
+    // 2^20 elements, i.e. 16 arrays; the others stay one channel each.
+    assert_eq!(count, 16 * 65_536 + 84);
     let index = MdfIndex::from_bytes(file.0.clone()).unwrap();
     assert_eq!(index.channel_groups[0].channels.len(), count);
 }
@@ -319,6 +319,145 @@ fn metadata_shared_by_many_channels_is_not_copied_without_limit() {
     for values in all_values(&shared(false), "C7") {
         assert_eq!(values.unwrap(), [1.0; 8]);
     }
+}
+
+/// Data groups may list the same channel group (its data follows from the
+/// group listing it), but not so many of them that they fill the memory.
+#[test]
+fn groups_sharing_channels_are_not_copied_without_limit() {
+    let shared = |channels: usize, groups: usize| {
+        let mut file = File::new();
+        let mut next = 0;
+        for _ in 0..channels {
+            next = file.channel("c", (0, 0), 8, [next, 0, 0]);
+        }
+        let dt = file.block(b"##DT", &[], &[1; 8]);
+        let cg = file.group(next, dt, 8, 1);
+        let mut dg = 0;
+        for _ in 0..groups {
+            dg = file.block(b"##DG", &[dg, cg, dt, 0], &[0; 8]);
+        }
+        file.set(64 + 24, dg);
+        file.0
+    };
+    for values in all_values(&shared(3, 4), "c") {
+        assert_eq!(values.unwrap(), [1.0; 8]);
+    }
+    for values in all_values(&shared(2000, 2000), "c") {
+        assert!(values.unwrap_err().to_string().contains("share"));
+    }
+}
+
+/// An index of `file` is refused, and its layout does not fill the memory.
+fn refused(file: &File) {
+    let bytes = &file.0;
+    let ranged = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64);
+    let local = MdfIndex::from_bytes(bytes.clone());
+    for index in [local, ranged] {
+        assert!(index.and_then(|index| index.groups()).is_err());
+    }
+    let _ = FileLayout::from_bytes(bytes);
+}
+
+#[test]
+fn texts_shared_by_many_groups_are_not_copied_without_limit() {
+    // 1,500 groups named by one text of 1 MB.
+    let mut file = File::new();
+    let channel = file.channel("c", (0, 0), 8, [0; 3]);
+    let long = file.text(&"u".repeat(1 << 20));
+    let mut dg = 0;
+    for _ in 0..1500 {
+        let cg = file.group(channel, 0, 0, 1);
+        file.set(cg + 24 + 2 * 8, long);
+        dg = file.block(b"##DG", &[dg, cg, 0, 0], &[0; 8]);
+    }
+    file.set(64 + 24, dg);
+    refused(&file);
+    assert!(Mdf::from_bytes(file.0).unwrap().groups().is_err());
+}
+
+#[test]
+fn a_source_shared_by_many_channels_is_not_copied_without_limit() {
+    // 1,500 channels with one source whose path is 1 MB long.
+    let mut file = File::new();
+    let long = file.text(&"u".repeat(1 << 20));
+    let source = file.block(b"##SI", &[0, long, 0], &[0; 8]);
+    let mut channel = 0;
+    for _ in 0..1500 {
+        channel = file.channel("c", (0, 0), 8, [channel, 0, 0]);
+        file.set(channel + 24 + 3 * 8, source);
+    }
+    file.group(channel, 0, 0, 1);
+    refused(&file);
+    assert!(Mdf::from_bytes(file.0).unwrap().groups().is_err());
+}
+
+#[test]
+fn a_block_list_shared_by_many_groups_is_not_copied_without_limit() {
+    // 1,500 groups sharing a list of 30,000 data blocks.
+    let mut file = File::new();
+    let channel = file.channel("c", (0, 0), 8, [0; 3]);
+    let mut links = vec![0];
+    links.extend((0..30_000).map(|_| file.block(b"##DT", &[], &[0; 8])));
+    let mut fixed = vec![0; 4];
+    fixed.extend(30_000u32.to_le_bytes());
+    (0..30_000u64).for_each(|i| fixed.extend((i * 8).to_le_bytes()));
+    let list = file.block(b"##DL", &links, &fixed);
+    let mut dg = 0;
+    for _ in 0..1500 {
+        let cg = file.group(channel, 0, 240_000, 1);
+        dg = file.block(b"##DG", &[dg, cg, list, 0], &[0; 8]);
+    }
+    file.set(64 + 24, dg);
+    refused(&file);
+}
+
+/// A reader for remote files is not asked for bytes past the end of the file,
+/// whatever lengths the file states.
+#[test]
+fn a_range_reader_never_reads_past_the_end() {
+    struct Strict(Vec<u8>);
+    impl ByteRangeReader for Strict {
+        type Error = MdfError;
+        fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+            let end = offset.checked_add(length).filter(|&end| end <= self.0.len() as u64);
+            let end = end.unwrap_or_else(|| panic!("asked for {length} bytes at {offset}"));
+            Ok(self.0[offset as usize..end as usize].to_vec())
+        }
+    }
+    let bytes = converted(File::new(), 0);
+    let text = bytes.windows(4).position(|w| w == b"##TX").unwrap() as u64;
+    for length in [1 << 20, 1 << 40, u64::MAX] {
+        let mut file = File(bytes.clone());
+        file.set(text + 8, length);
+        let size = file.0.len() as u64;
+        assert!(MdfIndex::from_range_reader(&mut Strict(file.0.clone()), size).is_err());
+        let mut cached = CachingRangeReader::with_chunk_size(SliceRangeReader::new(file.0), 64);
+        cached.set_known_size(size);
+        assert!(cached.read_range(text, length).is_err());
+    }
+}
+
+/// Blocks shorter than their own header, and a broken conversion, are treated
+/// alike however the file is opened.
+#[test]
+fn short_blocks_and_broken_conversions_give_the_same_result() {
+    let mut file = File::new();
+    let cc = file.block(b"##CC", &[0, 0, 0, 0], &conversion(4, 0, &[1.0, 2.0]));
+    let good = converted(file, cc);
+    let find = |id: &[u8]| good.windows(4).position(|w| w == id).unwrap() as u64;
+    for (id, readable) in [(b"##TX", true), (b"##DT", false), (b"##CC", false)] {
+        let mut file = File(good.clone());
+        file.set(find(id) + 8, 8);
+        let name = if readable { "" } else { "A" };
+        let all: Vec<_> = all_values(&file.0, name).into_iter().map(|v| v.ok()).collect();
+        assert!(all.iter().all(|v| *v == all[0]), "{id:?}: {all:?}");
+        assert_eq!(all[0].is_some(), readable, "{id:?}");
+    }
+    // A broken conversion leaves the file's other channels readable.
+    let mut file = File(good.clone());
+    file.set(find(b"##CC") + 8, 8);
+    assert!(Mdf::from_bytes(file.0).is_ok());
 }
 
 /// The inflated length in a `##DZ` header is a claim, not stored data.
