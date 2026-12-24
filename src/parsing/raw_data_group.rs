@@ -70,7 +70,7 @@ impl RawDataGroup {
     /// Number of records of `cg`, and whether stored data confirms it: the
     /// whole records in the data blocks, whatever the group's cycle count
     /// says (0 in a file that was never finalized). A group that stores no
-    /// bytes per record (a virtual time channel) has only its cycle count; it
+    /// bytes per record (only virtual or zero-width channels) has only its cycle count; it
     /// is limited to the records of the first of `file_groups` that uses it as
     /// its master and does store data. `MdfIndex::records` is the same rule.
     pub(crate) fn records(
@@ -79,10 +79,7 @@ impl RawDataGroup {
         file_groups: &[RawDataGroup],
         mmap: &[u8],
     ) -> Result<(u64, bool), MdfError> {
-        let record_bytes = self.block.record_id_len as u64
-            + cg.block.samples_byte_nr as u64
-            + self.stored_invalidation_bytes(cg, mmap)? as u64;
-        if record_bytes > 0 {
+        if self.stores_records(cg, mmap)? {
             let sections = self.record_sections(cg, mmap)?;
             let records = sections.record_count();
             return Ok((records, sections.confirms(records)));
@@ -104,6 +101,13 @@ impl RawDataGroup {
             }
             None => (cg.block.cycles_nr, false),
         })
+    }
+
+    /// Whether the records of `cg` have any bytes.
+    pub(crate) fn stores_records(&self, cg: &RawChannelGroup, mmap: &[u8]) -> Result<bool, MdfError> {
+        Ok(self.block.record_id_len > 0
+            || cg.block.samples_byte_nr > 0
+            || self.stored_invalidation_bytes(cg, mmap)? > 0)
     }
 
     /// Invalidation bytes each record of `cg` stores: `cg_inval_bytes`,

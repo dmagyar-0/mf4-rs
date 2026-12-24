@@ -180,12 +180,12 @@ impl<'a> Channel<'a> {
     /// of record windows can then be decoded without repeating that work.
     pub(crate) fn prepare(&self, raw: bool) -> Result<PreparedChannel<'a>, MdfError> {
         let block = self.block;
-        let records = if matches!(block.channel_type, 3 | 6) {
-            // Virtual channels store no bytes: the raw value is the record index.
+        let stores_records = self.raw_data_group.stores_records(self.raw_channel_group, self.mmap)?;
+        let records = if matches!(block.channel_type, 3 | 6) || !stores_records {
             let (count, backed) = self
                 .raw_data_group
                 .records(self.raw_channel_group, self.file_groups, self.mmap)?;
-            Records::Virtual { count, backed }
+            Records::Unstored { count, backed }
         } else {
             let sections = self.raw_data_group.record_sections(self.raw_channel_group, self.mmap)?;
             if block.channel_type == 1 && block.data != 0 {
@@ -209,7 +209,7 @@ impl<'a> Channel<'a> {
             id,
             data,
             invalidation: match &records {
-                Records::Virtual { .. } => 0,
+                Records::Unstored { .. } => 0,
                 Records::Fixed(sections) | Records::Vlsd(sections, _) => sections
                     .record_length()
                     .saturating_sub(id.saturating_add(data as usize)),
@@ -258,9 +258,10 @@ fn resolved<'a>(
 
 /// Where a prepared channel's records come from.
 enum Records<'a> {
-    /// A virtual channel (`cn_type` 3 / 6): `count` records, no bytes.
+    /// A virtual channel (`cn_type` 3 / 6), or any channel of a group that
+    /// stores no bytes per record: `count` records.
     /// `backed`: stored data confirms the count.
-    Virtual { count: u64, backed: bool },
+    Unstored { count: u64, backed: bool },
     /// Fixed-length values inside the records.
     Fixed(RecordSections<'a>),
     /// VLSD: each record holds an offset into the signal-data stream.
@@ -280,7 +281,7 @@ impl PreparedChannel<'_> {
     /// Number of records the channel holds.
     pub(crate) fn record_count(&self) -> u64 {
         match &self.records {
-            Records::Virtual { count, .. } => *count,
+            Records::Unstored { count, .. } => *count,
             Records::Fixed(sections) | Records::Vlsd(sections, _) => sections.record_count(),
         }
     }
@@ -290,7 +291,7 @@ impl PreparedChannel<'_> {
         let end = end.min(self.record_count());
         let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
         match &self.records {
-            &Records::Virtual { backed, .. } => {
+            &Records::Unstored { backed, .. } => {
                 if !backed && end.saturating_sub(start) > MAX_UNBACKED_RECORDS {
                     return Err(unbacked_records_error(end - start));
                 }
@@ -320,7 +321,7 @@ impl PreparedChannel<'_> {
         out: &mut Vec<T>,
     ) -> Result<(), MdfError> {
         match &self.records {
-            Records::Virtual { .. } => self.decoder.decode_positions(first..first + count, out),
+            Records::Unstored { .. } => self.decoder.decode_positions(first..first + count, out),
             _ => self.decoder.decode_run(run, out),
         }
     }

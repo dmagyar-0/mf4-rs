@@ -76,6 +76,7 @@
 //! axis (noted in [`ColumnReport::skipped_channels`]).
 
 use crate::blocks::limits::CopyBudget;
+use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
@@ -326,6 +327,7 @@ where
     for dg in 0..src.dgs.len() {
         count_records(reader, &mut src, dg, chunk)?;
     }
+    count_unstored_records(&mut src);
     let mut report = ColumnReport {
         source_groups: src.groups.iter().filter(|g| !g.is_vlsd_storage()).count(),
         ..Default::default()
@@ -570,6 +572,16 @@ impl SrcChannel {
         }
     }
 
+    /// Bytes its column stores per record (see [`OutGroup::data_bytes`]), for
+    /// a channel that [`fits`](Self::fits) in a record.
+    fn stored_len(&self) -> u32 {
+        if self.is_virtual() {
+            0
+        } else {
+            (self.byte_len() as u32).max(1)
+        }
+    }
+
     /// Whether the channel's bytes lie inside a record of `samples` data bytes.
     fn fits(&self, samples: u32) -> bool {
         self.bit_offset <= 7 && self.byte_offset as u64 + self.byte_len() <= samples as u64
@@ -587,8 +599,13 @@ struct SrcGroup {
     inval_bytes: u32,
     name: Option<String>,
     channels: Vec<SrcChannel>,
-    /// Records actually present in the data (filled by `count_records`).
+    /// `cg_cycle_count`: what the group says it has.
+    cycles: u64,
+    /// Records actually present in the data (filled by `count_records`, and
+    /// by `count_unstored_records` for a group whose records have no bytes).
     records: u64,
+    /// Whether stored data confirms `records`.
+    backed: bool,
 }
 
 impl SrcGroup {
@@ -724,7 +741,9 @@ where
                 links: cg.links,
                 name,
                 channels,
+                cycles: u64_at(&cg.data, 8),
                 records: 0,
+                backed: true,
             });
             cg_addr = next_cg;
         }
@@ -1220,6 +1239,30 @@ where
     Ok(())
 }
 
+/// Whether the records of group `g` have any bytes.
+fn stores_records(src: &Source, g: &SrcGroup) -> bool {
+    src.dgs[g.dg].rec_id_len > 0 || g.samples > 0 || g.inval_bytes > 0
+}
+
+/// Set the number of records of the groups that store no bytes per record:
+/// their cycle count, by the rule of `RawDataGroup::records`.
+fn count_unstored_records(src: &mut Source) {
+    for i in 0..src.groups.len() {
+        let g = &src.groups[i];
+        if g.is_vlsd_storage() || stores_records(src, g) {
+            continue;
+        }
+        let user = src
+            .groups
+            .iter()
+            .find(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
+            .map(|u| u.records);
+        let g = &mut src.groups[i];
+        g.records = user.map_or(g.cycles, |records| g.cycles.min(records));
+        g.backed = user.is_some();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Planning
 // ---------------------------------------------------------------------------
@@ -1231,7 +1274,9 @@ struct OutGroup {
     is_time: bool,
     /// Index (into the output groups) of the time group, for signal groups.
     master: Option<usize>,
-    /// Bytes copied from each source record.
+    /// Bytes stored for each record: those of the channel, or one zero byte
+    /// for a channel without any that is not virtual. Its number of records
+    /// is only known from the data.
     data_bytes: u32,
     /// Whether the column keeps an invalidation byte per record (stored in
     /// `##DI` blocks next to the `##DV` values, listed by an `##LD`). Only
@@ -1317,9 +1362,9 @@ where
                     channel: master_of[t].unwrap(),
                     is_time: true,
                     master: None,
-                    data_bytes: ch.byte_len() as u32, // fits in the u32 record
-                    // A byte-less (virtual) channel has no ##DV stream to pair a ##DI with.
-                    inval: ch.byte_len() > 0 && invalid.contains(&(t, master_of[t].unwrap())),
+                    data_bytes: ch.stored_len(),
+                    // A virtual channel has no ##DV stream to pair a ##DI with.
+                    inval: !ch.is_virtual() && invalid.contains(&(t, master_of[t].unwrap())),
                     records: tg.records,
                     sd_blocks: Vec::new(),
                     vlsd: false,
@@ -1385,13 +1430,24 @@ where
                 channel: ci,
                 is_time: false,
                 master,
-                data_bytes: ch.byte_len() as u32,
-                inval: ch.byte_len() > 0 && invalid.contains(&(gi, ci)),
+                data_bytes: ch.stored_len(),
+                inval: !ch.is_virtual() && invalid.contains(&(gi, ci)),
                 records: g.records,
                 sd_blocks,
                 vlsd,
             });
         }
+    }
+    // Their padding is written although no source data confirms the count.
+    let unbacked = out
+        .iter()
+        .filter(|o| o.data_bytes > 0 && !src.groups[o.src_group].backed)
+        .fold(0u64, |n, o| n.saturating_add(o.records));
+    if unbacked > MAX_UNBACKED_RECORDS {
+        return Err(MdfError::InvalidArgument(format!(
+            "refusing to write {unbacked} records without data: the file stores no data that confirms this \
+             count, and at most {MAX_UNBACKED_RECORDS} are written without"
+        )));
     }
     report.time_groups = out.iter().filter(|o| o.is_time).count();
     report.signal_groups = out.len() - report.time_groups;
@@ -2183,6 +2239,7 @@ struct Extract {
     /// Stream of the values (`None` for a byte-less column).
     stream: Option<usize>,
     offset: usize,
+    /// Bytes in the source record; 0 stands for a column of zero bytes.
     len: usize,
     /// Stream of the invalidation bytes, and the `(byte index in the record
     /// after the id, bit mask)` of the source invalidation bit.
@@ -2238,7 +2295,7 @@ where
             extracts[pos].push(Extract {
                 stream,
                 offset: ch.byte_offset as usize,
-                len: p.out.data_bytes as usize,
+                len: ch.byte_len() as usize,
                 inval,
             });
         }
@@ -2255,7 +2312,12 @@ where
             stream_records(reader, src, dgi, chunk, |pos, rec| {
                 for e in &extracts[pos] {
                     if let Some(s) = e.stream {
-                        streams[s].push(&rec[e.offset..e.offset + e.len], sink)?;
+                        let value = if e.len == 0 {
+                            &[0][..]
+                        } else {
+                            &rec[e.offset..e.offset + e.len]
+                        };
+                        streams[s].push(value, sink)?;
                     }
                     if let Some((s, byte, mask)) = e.inval {
                         streams[s].push(&[u8::from(rec[byte] & mask != 0)], sink)?;
@@ -2263,6 +2325,17 @@ where
                 }
                 Ok(())
             })?;
+            if d.groups.iter().all(|&g| !stores_records(src, &src.groups[g])) {
+                // No record to stream: only the zero bytes of such columns.
+                for s in streams.iter_mut() {
+                    let mut left = s.geom.total_bytes;
+                    while left > 0 {
+                        let n = left.min(MIN_STREAM_BUFFER as u64);
+                        s.push(&[0; MIN_STREAM_BUFFER][..n as usize], sink)?;
+                        left -= n;
+                    }
+                }
+            }
             for s in streams.iter_mut() {
                 s.flush(sink)?;
                 if s.written != s.geom.total_bytes {

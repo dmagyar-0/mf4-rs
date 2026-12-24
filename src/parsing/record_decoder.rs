@@ -31,7 +31,7 @@ impl RecordParts {
 
 /// A sample as a read returns it: `Option<DecodedValue>` (`None`: invalid)
 /// or `f64` (`NaN`: invalid or no number).
-pub(crate) trait Sample: Sized {
+pub(crate) trait Sample: Sized + Clone {
     fn from_value(value: Option<DecodedValue>) -> Self;
     /// Append the samples of the records in `run`, all stored as `field`.
     fn decode_field(field: &Field, run: &[u8], linear: Option<(f64, f64)>, out: &mut Vec<Self>);
@@ -292,13 +292,31 @@ impl<'a> RecordDecoder<'a> {
         Ok(())
     }
 
-    /// The samples of a virtual channel, which stores nothing: the value of a
-    /// record is its position.
+    /// The samples of records that are not looked at: a virtual channel stores
+    /// nothing, and the value of a record is its position. Of any other
+    /// channel, these are records without bytes.
     pub(crate) fn decode_positions<T: Sample>(
         &self,
         records: std::ops::Range<u64>,
         out: &mut Vec<T>,
     ) -> Result<(), MdfError> {
+        let block = &*self.block;
+        if !matches!(block.channel_type, 3 | 6) {
+            if records.is_empty() {
+                return Ok(());
+            }
+            let sample = if self.all_invalid {
+                T::from_value(None)
+            } else if block.channel_type == 1 && block.data != 0 {
+                // Fails: there is no room for the offset of an entry.
+                vlsd_offset(block, &[], self.layout.id)?;
+                T::from_value(None)
+            } else {
+                T::decode_one(self, &[])?
+            };
+            out.extend(std::iter::repeat_n(sample, (records.end - records.start) as usize));
+            return Ok(());
+        }
         for record in records {
             let value = Some(DecodedValue::UnsignedInteger(record));
             out.push(T::from_value(self.physical(value)?));

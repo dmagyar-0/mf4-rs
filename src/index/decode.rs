@@ -57,8 +57,8 @@ impl MdfIndex {
     ) -> Result<Vec<T>, MdfError> {
         let (group, channel) = self.group_and_channel(g, c)?;
         let decoder = Self::decoder(group, channel, self.read_conversion(channel, reader, raw)?);
-        if channel.is_virtual() {
-            return self.virtual_samples(group, &decoder, 0, self.records(group)?);
+        if channel.is_virtual() || !Self::stores_records(group) {
+            return self.unstored_samples(group, &decoder, 0, self.records(group)?);
         }
         if Self::holds_no_records(group) {
             return Ok(Vec::new());
@@ -100,8 +100,8 @@ impl MdfIndex {
         count: u64,
         reader: &mut R,
     ) -> Result<Vec<T>, MdfError> {
-        if channel.is_virtual() {
-            return self.virtual_samples(group, decoder, start, count);
+        if channel.is_virtual() || !Self::stores_records(group) {
+            return self.unstored_samples(group, decoder, start, count);
         }
         if Self::holds_no_records(group) {
             return Ok(Vec::new());
@@ -114,10 +114,11 @@ impl MdfIndex {
         Ok(samples)
     }
 
-    /// Samples of a virtual channel (`cn_type` 3/6) for records
-    /// `[start, start + count)`: the raw value is the record index, converted
-    /// through the channel's conversion (MDF 4.1 §6.6.3).
-    fn virtual_samples<T: Sample>(
+    /// Samples of records `[start, start + count)` that need no data: those of
+    /// a virtual channel (`cn_type` 3/6), whose raw value is the record index
+    /// (MDF 4.1 §6.6.3), or of any channel in a group whose records have no
+    /// bytes.
+    fn unstored_samples<T: Sample>(
         &self,
         group: &IndexedChannelGroup,
         decoder: &RecordDecoder<'_>,

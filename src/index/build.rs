@@ -146,7 +146,7 @@ impl IndexParts {
         self.check_blocks(&data.invalidation_blocks)?;
         data.check_stored_lengths(self.file_size)?;
         self.cg_links.push((address, block.master_cg_addr));
-        self.groups.push(IndexedChannelGroup {
+        let mut group = IndexedChannelGroup {
             name,
             comment,
             source,
@@ -159,7 +159,13 @@ impl IndexParts {
             master_group: None,
             list_data: data.list_data,
             invalidation_blocks: data.invalidation_blocks,
-        });
+        };
+        if !MdfIndex::stores_records(&group) {
+            // No record refers to the blocks, and `validate` refuses them.
+            group.data_blocks = Vec::new();
+            group.invalidation_blocks = Vec::new();
+        }
+        self.groups.push(group);
         Ok(())
     }
 
