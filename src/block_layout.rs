@@ -696,7 +696,26 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let cc = ConversionBlock::from_bytes(self.bytes_at(offset, 24)?)?;
+        // One that cannot be parsed is listed with its error, and what it
+        // refers to shows up as gaps.
+        let bytes = self.bytes_at(offset, 24)?;
+        let header = BlockHeader::from_bytes(bytes)?;
+        let cc = match ConversionBlock::from_bytes(bytes) {
+            Err(e) if header.id == "##CC" => {
+                let size = header.block_len.clamp(24, bytes.len() as u64);
+                self.blocks.push(BlockInfo {
+                    offset,
+                    end_offset: offset.saturating_add(size),
+                    size,
+                    block_type: header.id,
+                    description: format!("Conversion (damaged: {e})"),
+                    links: Vec::new(),
+                    extra: None,
+                });
+                return Ok(());
+            }
+            parsed => parsed?,
+        };
         let size = cc.header.block_len;
 
         let mut links = vec![

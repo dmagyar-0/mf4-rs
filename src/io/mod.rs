@@ -428,6 +428,10 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
                 }
                 Err(e) => {
                     self.underlying_requests += 1;
+                    // Fewer bytes do not help against a refused or dropped request.
+                    if matches!(&e, MdfError::Http { status, .. } if *status != Some(416)) {
+                        return Err(e);
+                    }
                     // The whole-chunk read may extend past EOF (the resource
                     // size need not be a multiple of chunk_size). Learn the
                     // true end from the error when it reports one, otherwise

@@ -661,6 +661,11 @@ where
     let mut dgs = Vec::new();
     let mut groups = Vec::new();
     let mut visited = HashSet::new();
+    // Groups that share data blocks each get a copy: limit what a small file
+    // can grow to.
+    let (mut end, mut copied) = (0u64, 0u64);
+    // Lists that several groups share are followed once.
+    let mut storages: HashMap<u64, Storage> = HashMap::new();
     let mut dg_addr = hd.links[0];
     while dg_addr != 0 {
         if !visited.insert(dg_addr) {
@@ -671,7 +676,23 @@ where
             return Err(err(format!("expected a ##DG block at {dg_addr:#x}")));
         }
         let dg_index = dgs.len();
-        let storage = collect_data_blocks(reader, dg.links[2])?;
+        let storage = match storages.get(&dg.links[2]) {
+            Some(storage) => storage.clone(),
+            None => {
+                let storage = collect_data_blocks(reader, dg.links[2])?;
+                storages.insert(dg.links[2], storage.clone());
+                storage
+            }
+        };
+        for (at, len) in storage.blocks.iter().chain(&storage.inval_blocks).map(SrcBlock::stored) {
+            end = end.max(at.saturating_add(len));
+            copied = copied.saturating_add(len);
+        }
+        if !CopyBudget::new(end).take(copied) {
+            return Err(MdfError::Unsupported(
+                "the channel groups share more data blocks than can be copied for each".into(),
+            ));
+        }
         let mut src_dg = SrcDg {
             rec_id_len: dg.data[0],
             comment: dg.links[3],
@@ -778,24 +799,11 @@ where
         dgs.push(src_dg);
         dg_addr = dg.links[0];
     }
-    // Groups that share data blocks each get a copy: limit what a small file
-    // can grow to.
-    let blocks = || {
-        dgs.iter()
-            .flat_map(|d| d.blocks.iter().chain(&d.inval_blocks))
-            .map(SrcBlock::stored)
-    };
-    let end = blocks().map(|(at, len)| at.saturating_add(len)).max().unwrap_or(0);
-    if !CopyBudget::new(end).take(blocks().fold(0, |n, (_, len)| n.saturating_add(len))) {
-        return Err(MdfError::Unsupported(
-            "the channel groups share more data blocks than can be copied for each".into(),
-        ));
-    }
     Ok(Source { hd, dgs, groups })
 }
 
 /// A data group's data blocks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Storage {
     blocks: Vec<SrcBlock>,
     list_data: bool,
@@ -1247,17 +1255,20 @@ fn stores_records(src: &Source, g: &SrcGroup) -> bool {
 /// Set the number of records of the groups that store no bytes per record:
 /// their cycle count, by the rule of `RawDataGroup::records`.
 fn count_unstored_records(src: &mut Source) {
+    // Most records of a group with data, by its remote master.
+    let mut users: HashMap<u64, u64> = HashMap::new();
+    for u in &src.groups {
+        if u.samples > 0 && !src.dgs[u.dg].blocks.is_empty() {
+            let most = users.entry(u.remote_master_link()).or_default();
+            *most = u.records.max(*most);
+        }
+    }
     for i in 0..src.groups.len() {
         let g = &src.groups[i];
         if g.is_vlsd_storage() || stores_records(src, g) {
             continue;
         }
-        let user = src
-            .groups
-            .iter()
-            .filter(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
-            .map(|u| u.records)
-            .max();
+        let user = users.get(&g.cg_addr).copied();
         let g = &mut src.groups[i];
         g.records = user.map_or(g.cycles, |records| g.cycles.min(records));
         g.backed = user.is_some();
@@ -1934,6 +1945,33 @@ struct Layout {
     file_size: u64,
 }
 
+/// Refuse channels that share so many bytes, each getting a copy, that a
+/// small file would make an output of any size. The smallest legal channel
+/// grows 8-fold: one bit becomes a byte.
+fn check_growth(src: &Source, placed: &[PlacedGroup]) -> Result<(), MdfError> {
+    let sum = |blocks: &[SrcBlock]| blocks.iter().fold(0u64, |n, b| n.saturating_add(b.len));
+    let mut source = src.dgs.iter().fold(0u64, |n, d| n.saturating_add(sum(&d.blocks)));
+    let (mut output, mut signals) = (0u64, HashSet::new());
+    for p in placed {
+        // A virtual channel's zeros have a limit of their own.
+        if src.groups[p.out.src_group].channels[p.out.channel].is_virtual() {
+            continue;
+        }
+        let bytes = p.out.records.saturating_mul(p.out.data_bytes as u64);
+        let signal = sum(&p.out.sd_blocks);
+        output = output.saturating_add(bytes).saturating_add(signal);
+        if p.out.sd_blocks.first().is_some_and(|b| signals.insert(b.data_offset)) {
+            source = source.saturating_add(signal);
+        }
+    }
+    if !CopyBudget::for_metadata(source.saturating_mul(16)).take(output) {
+        return Err(MdfError::Unsupported(
+            "the channels share more data than can be copied for each".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn build_layout<R>(
     reader: &mut R,
     src: &Source,
@@ -2020,6 +2058,8 @@ where
             }
         })
         .collect();
+
+    check_growth(src, &placed)?;
 
     // Structural blocks, in output order: DG, CG, CN (+ DL).
     struct Addrs {

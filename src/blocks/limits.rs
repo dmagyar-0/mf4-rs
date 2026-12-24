@@ -66,6 +66,9 @@ pub(crate) struct WalkLimits {
     lists: u32,
 }
 
+/// Metadata that is read of any file, whatever size a server claims for it.
+const MAX_METADATA: u64 = 64 << 30;
+
 /// Memory a channel or group that is listed again is taken to use.
 const REPEATED_BLOCK_BYTES: u64 = 1024;
 
@@ -73,8 +76,8 @@ impl WalkLimits {
     pub(crate) fn new(file_size: u64) -> Self {
         WalkLimits {
             elements: ElementBudget::new(file_size),
-            conversions: CopyBudget::new(file_size),
-            memory: CopyBudget::for_metadata(file_size),
+            conversions: CopyBudget::new(file_size.min(MAX_METADATA)),
+            memory: CopyBudget::for_metadata(file_size.min(MAX_METADATA)),
             visited: HashMap::new(),
             lists: 0,
         }

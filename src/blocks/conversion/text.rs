@@ -75,6 +75,16 @@ pub fn apply_value_to_text(
         None => return Ok(value),
     };
     let matched = block.cc_val.iter().position(|&k| k == raw);
+    value_to_text_at(block, value, matched, file_data)
+}
+
+/// The numeric `value`, whose key is at `matched` in the table of `block`.
+pub(super) fn value_to_text_at(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    matched: Option<usize>,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
     let is_match = matched.is_some();
     // On no match, fall through to the default entry (index cc_val.len()).
     let idx = matched.unwrap_or(block.cc_val.len());

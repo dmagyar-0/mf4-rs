@@ -586,6 +586,169 @@ fn a_forged_length_does_not_size_the_column_output() {
     assert!(to_column_oriented_bytes(&file.0, &Default::default()).is_err());
 }
 
+/// Channels that share bytes get a copy each in a column file.
+#[test]
+fn channels_sharing_data_are_not_converted_without_limit() {
+    // 5,000 channels with the same 1 MB of signal data.
+    let mut file = File::new();
+    let mut entry = (1u32 << 20).to_le_bytes().to_vec();
+    entry.resize(4 + (1 << 20), b'x');
+    let signal = file.block(b"##SD", &[], &entry);
+    let mut channel = 0;
+    for _ in 0..5000 {
+        channel = file.channel("c", (1, 0), 64, [channel, 0, 0]);
+        file.set(channel + 24 + 5 * 8, signal);
+        file.0[channel as usize + 24 + 64 + 2] = 6; // text
+    }
+    let data = file.block(b"##DT", &[], &[0; 8]);
+    file.group(channel, data, 1, 8);
+    let error = to_column_oriented_bytes(&file.0, &Default::default()).unwrap_err();
+    assert!(error.to_string().contains("share more data"), "{error}");
+}
+
+#[test]
+fn overlapping_metadata_is_not_copied_without_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    // Attachments 96 bytes apart, each reaching to the end of the file.
+    let mut attachments = File::new();
+    let ats: Vec<u64> = (0..4000)
+        .map(|_| attachments.block(b"##AT", &[0; 4], &[0; 40]))
+        .collect();
+    let end = attachments.0.len() as u64;
+    for (i, &at) in ats.iter().enumerate() {
+        attachments.set(at + 8, end - at);
+        attachments.set(at + 24, ats.get(i + 1).copied().unwrap_or(0));
+        attachments.0[at as usize + 56] = 1; // embedded
+        attachments.set(at + 56 + 24, end - at - 96);
+        attachments.set(at + 56 + 32, end - at - 96);
+    }
+    attachments.set(64 + 24 + 3 * 8, ats[0]);
+    let channel = attachments.channel("c", (0, 0), 8, [0; 3]);
+    let data = attachments.block(b"##DT", &[], &[0; 8]);
+    attachments.group(channel, data, 8, 1);
+    // Channel names 24 bytes apart, likewise.
+    let mut names = File::new();
+    let texts: Vec<u64> = (0..5000).map(|_| names.block(b"##TX", &[], &[])).collect();
+    let end = names.0.len() as u64;
+    let mut channel = 0;
+    for &text in &texts {
+        names.set(text + 8, end - text);
+        channel = names.channel("c", (0, 0), 8, [channel, 0, 0]);
+        names.set(channel + 24 + 2 * 8, text);
+    }
+    let data = names.block(b"##DT", &[], &[0; 8]);
+    names.group(channel, data, 8, 1);
+    for file in [attachments, names] {
+        std::fs::write(path("in"), &file.0).unwrap();
+        for result in [
+            cut_mdf_by_time(&path("in"), &path("out"), -1.0, 100.0),
+            merge_files(&path("out"), &path("in"), &path("in")),
+        ] {
+            let size = std::fs::metadata(path("out")).map_or(0, |m| m.len());
+            assert!(result.is_err() || size < 4 * file.0.len() as u64, "{size} bytes");
+        }
+    }
+}
+
+/// `Mdf` left out a compressed block that claims to be empty and is not.
+#[test]
+fn a_compressed_block_that_claims_to_be_empty_is_checked() {
+    let zlib = [0x78, 0x01, 0x01, 4, 0, 0xfb, 0xff, 1, 2, 3, 4, 0, 0x18, 0, 0x0b];
+    let empty = [0x78, 0x9c, 0x03, 0, 0, 0, 0, 1];
+    for (stream, valid) in [(&zlib[..], false), (&empty[..], true)] {
+        let mut file = File::new();
+        let cn = file.channel("A", (0, 0), 8, [0; 3]);
+        let first = file.block(b"##DT", &[], &[1; 4]);
+        let mut fixed = b"DT\0\0\0\0\0\0".to_vec();
+        fixed.extend(0u64.to_le_bytes());
+        fixed.extend((stream.len() as u64).to_le_bytes());
+        fixed.extend(stream);
+        let zipped = file.block(b"##DZ", &[], &fixed);
+        let last = file.block(b"##DT", &[], &[2; 4]);
+        let mut dl = vec![0; 32];
+        dl[4] = 3;
+        let list = file.block(b"##DL", &[0, first, zipped, last], &dl);
+        file.group(cn, list, 8, 1);
+        for values in all_values(&file.0, "A") {
+            assert_eq!(values.is_ok(), valid, "{values:?}");
+        }
+    }
+}
+
+/// An index can be damaged as well as a file.
+#[test]
+fn a_damaged_index_does_not_fill_the_memory() {
+    let mut file = File::new();
+    let cn = file.channel("A", (1, 0), 64, [0; 3]);
+    let sd = file.block(b"##SD", &[], &vec![0; 4 << 20]);
+    file.set(cn + 24 + 5 * 8, sd);
+    file.0[cn as usize + 24 + 64 + 2] = 6;
+    let dt = file.block(b"##DT", &[], &[0; 8]);
+    file.group(cn, dt, 1, 8);
+    let index = MdfIndex::from_bytes(file.0.clone()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&index.to_json().unwrap()).unwrap();
+    let blocks = &mut json["channel_groups"][0]["channels"][0]["vlsd_data_blocks"];
+    *blocks = vec![blocks[0].clone(); 2000].into();
+    assert!(MdfIndex::from_json(&json.to_string()).is_err());
+
+    // Without a file size, a block's length confirms no record count.
+    let mut file = File::new();
+    let cn = file.channel("A", (3, 0), 0, [0; 3]);
+    let dt = file.block(b"##DT", &[], &[0; 8]);
+    file.group(cn, dt, 8, 1);
+    let index = MdfIndex::from_bytes(file.0.clone()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&index.to_json().unwrap()).unwrap();
+    json["file_size"] = 0.into();
+    json["channel_groups"][0]["record_count"] = (1u64 << 47).into();
+    json["channel_groups"][0]["data_blocks"][0]["size"] = (1u64 << 50).into();
+    let index = MdfIndex::from_json(&json.to_string()).unwrap();
+    assert!(index_values(&file.0, &index, "A").is_err());
+}
+
+#[test]
+fn a_conversion_of_impossible_length_affects_only_itself() {
+    let mut file = File::new();
+    let bad = file.block(b"##CC", &[0; 4], &conversion(1, 0, &[0.0, 1.0]));
+    file.set(bad + 8, u64::MAX - 7);
+    let table = file.block(b"##CC", &[0, 0, 0, 0, bad], &conversion(8, 1, &[0.0, 1.0]));
+    let good = file.block(b"##CC", &[0; 4], &conversion(1, 0, &[1.0, 2.0]));
+    let b = file.channel("B", (0, 0), 8, [0, 0, good]);
+    let a = file.channel("A", (0, 0), 8, [b, 0, table]);
+    let dt = file.block(b"##DT", &[], &[3; 8]);
+    file.group(a, dt, 8, 1);
+    let index = MdfIndex::from_bytes(file.0.clone()).unwrap();
+    assert!(index.channel_groups[0].channels[1].conversion.is_some());
+    for values in all_values(&file.0, "B") {
+        assert_eq!(values.unwrap(), [7.0; 8]);
+    }
+    // The layout is the tool for looking at such a file.
+    let layout = FileLayout::from_bytes(&file.0).unwrap();
+    let damaged = layout.blocks.iter().find(|b| b.offset == bad).unwrap();
+    assert!(damaged.description.contains("damaged"), "{}", damaged.description);
+    assert!(layout.blocks.iter().any(|b| b.offset == good));
+}
+
+/// The new file is private while a private one is being replaced, and an
+/// index is replaced only by a complete one.
+#[cfg(unix)]
+#[test]
+fn saving_an_index_replaces_the_old_one_at_once() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.json");
+    let index = MdfIndex::from_bytes(sample()).unwrap();
+    index.save(path.to_str().unwrap()).unwrap();
+    let old = std::fs::metadata(&path).unwrap().ino();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    index.save(path.to_str().unwrap()).unwrap();
+    let new = std::fs::metadata(&path).unwrap();
+    assert_ne!(new.ino(), old);
+    assert_eq!(new.mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    MdfIndex::load(path.to_str().unwrap()).unwrap();
+}
+
 /// A file with most of what the crate can write.
 fn sample() -> Vec<u8> {
     use mf4_rs::DecodedValue::{Float, String, UnsignedInteger};

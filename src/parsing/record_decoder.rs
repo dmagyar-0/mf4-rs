@@ -2,10 +2,11 @@
 //! `Mdf`, `MdfIndex` and the time axis of a cut.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::common::DataType;
-use crate::blocks::conversion::{ConversionBlock, ConversionType};
+use crate::blocks::conversion::{ConversionBlock, ConversionType, Prepared};
 use crate::error::MdfError;
 use crate::parsing::decoder::{
     CN_FLAG_ALL_INVALID, CN_FLAG_INVAL_BIT_VALID, check_value_validity, decode_channel_value, decode_f64_from_record,
@@ -205,6 +206,8 @@ pub(crate) struct RecordDecoder<'a> {
     check_bit: bool,
     /// `None` also for one that changes nothing.
     conversion: Option<Cow<'a, ConversionBlock>>,
+    /// How `conversion` is applied.
+    prepared: Arc<Prepared>,
     /// Offset and factor of a linear conversion.
     linear: Option<(f64, f64)>,
     field: Option<Field>,
@@ -228,6 +231,7 @@ impl<'a> RecordDecoder<'a> {
             false => None,
         };
         RecordDecoder {
+            prepared: Arc::new(conversion.as_deref().map_or(Prepared::Direct, Prepared::new)),
             all_invalid: block.flags & CN_FLAG_ALL_INVALID != 0,
             check_bit: layout.invalidation > 0 && block.flags & CN_FLAG_INVAL_BIT_VALID != 0,
             block,
@@ -243,6 +247,7 @@ impl<'a> RecordDecoder<'a> {
         RecordDecoder {
             block: Cow::Borrowed(&self.block),
             conversion: self.conversion.as_deref().map(Cow::Borrowed),
+            prepared: self.prepared.clone(),
             ..*self
         }
         .ignoring_validity()
@@ -263,7 +268,7 @@ impl<'a> RecordDecoder<'a> {
 
     fn physical(&self, value: Option<DecodedValue>) -> Result<Option<DecodedValue>, MdfError> {
         match (value, &self.conversion) {
-            (Some(value), Some(conversion)) => conversion.apply_decoded(value, &[]).map(Some),
+            (Some(value), Some(conversion)) => self.prepared.apply(conversion, value).map(Some),
             (value, _) => Ok(value),
         }
     }

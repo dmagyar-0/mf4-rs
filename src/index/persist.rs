@@ -2,6 +2,8 @@
 
 use super::{MdfIndex, check_block_sizes};
 use crate::error::MdfError;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::output_file::replace_file;
 
 impl MdfIndex {
     /// Save the index to a JSON file.
@@ -10,8 +12,10 @@ impl MdfIndex {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, index_path: &str) -> Result<(), MdfError> {
         let json = self.to_json()?;
-        std::fs::write(index_path, json).map_err(MdfError::IOError)?;
-        Ok(())
+        // An index that is there is kept when this fails.
+        replace_file(std::path::Path::new(index_path), &[], |mut file| {
+            Ok(std::io::Write::write_all(&mut file, json.as_bytes())?)
+        })
     }
 
     /// Load an index from a JSON file.
@@ -84,6 +88,7 @@ impl MdfIndex {
                 }
             }
             for channel in &group.channels {
+                check_block_sizes(channel.vlsd_data_blocks.iter(), self.file_size)?;
                 for db in &channel.vlsd_data_blocks {
                     if db.size < 24 {
                         return Err(MdfError::InvalidIndex(format!(

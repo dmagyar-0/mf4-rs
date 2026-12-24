@@ -26,7 +26,7 @@ pub(crate) struct SourceFile<'a> {
     mdf: &'a MdfFile,
     /// Address of each copied metadata block and of its copy, so that a block
     /// used in several places is written once.
-    copies: HashMap<u64, u64>,
+    copies: Copies,
     /// The same for `##AT` blocks.
     attachments: HashMap<u64, u64>,
     /// Records whose number nothing confirms that may still be copied.
@@ -37,7 +37,7 @@ impl<'a> SourceFile<'a> {
     pub(crate) fn new(mdf: &'a MdfFile) -> Self {
         SourceFile {
             mdf,
-            copies: HashMap::new(),
+            copies: Copies::default(),
             attachments: HashMap::new(),
             unbacked: MAX_UNBACKED_RECORDS,
         }
@@ -713,6 +713,27 @@ impl<'a> EntryCopier<'a> {
     }
 }
 
+/// The blocks copied from a source file.
+#[derive(Default)]
+struct Copies {
+    /// Address in the source to address in the output.
+    done: HashMap<u64, u64>,
+    /// Their size. Each is copied once, so only overlapping blocks can
+    /// exceed the size of the file.
+    bytes: u64,
+}
+
+impl Copies {
+    /// Account for `len` bytes of the source file `mmap`.
+    fn count(&mut self, len: usize, mmap: &[u8]) -> Result<(), MdfError> {
+        self.bytes = self.bytes.saturating_add(len as u64);
+        match self.bytes <= mmap.len() as u64 {
+            true => Ok(()),
+            false => Err(MdfError::InvalidFile("the metadata blocks overlap".to_string())),
+        }
+    }
+}
+
 /// Recursively copy a referenced block (`##TX`, `##MD`, `##SI`, or `##CC`)
 /// from the source MDF mmap into the writer, rewriting any link fields so
 /// the new block points at freshly written copies of its dependencies.
@@ -725,7 +746,7 @@ fn clone_block_to_writer(
     writer: &mut MdfWriter,
     mmap: &[u8],
     src_addr: u64,
-    cache: &mut HashMap<u64, u64>,
+    cache: &mut Copies,
 ) -> Result<u64, MdfError> {
     clone_nested(writer, mmap, src_addr, cache, 0)
 }
@@ -734,7 +755,7 @@ fn clone_nested(
     writer: &mut MdfWriter,
     mmap: &[u8],
     src_addr: u64,
-    cache: &mut HashMap<u64, u64>,
+    cache: &mut Copies,
     depth: usize,
 ) -> Result<u64, MdfError> {
     if depth > MAX_COPY_DEPTH {
@@ -745,13 +766,14 @@ fn clone_nested(
     if src_addr == 0 {
         return Ok(0);
     }
-    if let Some(&dst) = cache.get(&src_addr) {
+    if let Some(&dst) = cache.done.get(&src_addr) {
         return Ok(dst);
     }
     // A link outside the file is dropped.
     let Ok((header, block)) = block_at(mmap, src_addr) else {
         return Ok(0);
     };
+    cache.count(block.len(), mmap)?;
 
     let dst = match header.id.as_str() {
         "##TX" | "##MD" => {
@@ -761,7 +783,7 @@ fn clone_nested(
         "##SI" => {
             let src_block = SourceBlock::from_bytes(block)?;
             // Reserve the cache slot before recursing to break cycles.
-            cache.insert(src_addr, 0);
+            cache.done.insert(src_addr, 0);
             let new_name = clone_nested(writer, mmap, src_block.name_addr, cache, depth + 1)?;
             let new_path = clone_nested(writer, mmap, src_block.path_addr, cache, depth + 1)?;
             let new_comment = clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
@@ -784,14 +806,14 @@ fn clone_nested(
         }
         "##CC" => {
             let src_block = ConversionBlock::from_bytes(block)?;
-            cache.insert(src_addr, 0);
+            cache.done.insert(src_addr, 0);
             let new_tx_name = clone_nested(writer, mmap, src_block.cc_tx_name.unwrap_or(0), cache, depth + 1)?;
             let new_md_unit = clone_nested(writer, mmap, src_block.cc_md_unit.unwrap_or(0), cache, depth + 1)?;
             let new_md_comment = clone_nested(writer, mmap, src_block.cc_md_comment.unwrap_or(0), cache, depth + 1)?;
             let mut new_refs = Vec::with_capacity(src_block.cc_ref.len());
             for &r in &src_block.cc_ref {
                 // 0: `r` is being copied, so it refers to itself.
-                if r != 0 && cache.get(&r) == Some(&0) {
+                if r != 0 && cache.done.get(&r) == Some(&0) {
                     return Err(MdfError::ConversionChainCycle { address: r });
                 }
                 new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
@@ -817,7 +839,7 @@ fn clone_nested(
                 default_conversion: None,
             };
             let copy = writer.write_block(&new_cc.to_bytes()?)?;
-            cache.insert(src_addr, copy);
+            cache.done.insert(src_addr, copy);
             // Last, because the inverse may name this block as its own. No
             // reader follows this link, so a broken one is dropped.
             let inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1);
@@ -832,10 +854,10 @@ fn clone_nested(
     };
 
     if dst != 0 {
-        cache.insert(src_addr, dst);
+        cache.done.insert(src_addr, dst);
     } else {
         // Drop the cycle-breaker placeholder if cloning ultimately failed.
-        cache.remove(&src_addr);
+        cache.done.remove(&src_addr);
     }
     Ok(dst)
 }
@@ -861,7 +883,7 @@ fn copy_file_history_to_writer(
     writer: &mut MdfWriter,
     mmap: &[u8],
     first: u64,
-    cache: &mut HashMap<u64, u64>,
+    cache: &mut Copies,
 ) -> Result<(), MdfError> {
     use crate::blocks::file_history_block::FileHistoryBlock;
 
@@ -923,7 +945,7 @@ fn copy_attachments_to_writer(
     writer: &mut MdfWriter,
     mmap: &[u8],
     first: u64,
-    cache: &mut HashMap<u64, u64>,
+    cache: &mut Copies,
     reuse: &mut Vec<(AttachmentKey, u64)>,
 ) -> Result<(HashMap<u64, u64>, Vec<(AttachmentKey, u64)>), MdfError> {
     use crate::blocks::attachment_block::AttachmentBlock;
@@ -935,12 +957,13 @@ fn copy_attachments_to_writer(
         payload: &'m [u8],
         key: AttachmentKey,
     }
-    let read = |addr: u64| -> Option<Source<'_>> {
+    let read = |addr: u64, cache: &mut Copies| -> Option<Source<'_>> {
         let bytes = mmap.get(usize::try_from(addr).ok()?..)?;
         let block = AttachmentBlock::from_bytes(bytes).ok()?;
         let payload_start = usize::try_from(block.payload_offset()).ok()?;
         let len = usize::try_from(block.embedded_size).ok()?;
         let payload = bytes.get(payload_start..payload_start.checked_add(len)?)?;
+        cache.count(len, mmap).ok()?;
         let key: AttachmentKey = (
             read_string_block(mmap, block.file_name_addr).ok()?,
             read_string_block(mmap, block.mime_type_addr).ok()?,
@@ -957,7 +980,7 @@ fn copy_attachments_to_writer(
     let mut written = Vec::new();
     let mut addr = first;
     while addr != 0 && !map.contains_key(&addr) {
-        let Some(Source { block, payload, key }) = read(addr) else {
+        let Some(Source { block, payload, key }) = read(addr, cache) else {
             break;
         };
         let out = match reuse.iter().position(|(k, _)| *k == key) {

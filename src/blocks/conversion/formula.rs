@@ -11,7 +11,7 @@ use std::f64::consts;
 ///
 /// Neither parsing nor evaluation recurses, so nesting is not limited.
 #[derive(Debug)]
-pub(super) struct Formula {
+pub(crate) struct Formula {
     code: Vec<Op>,
     /// Most values on the stack at once.
     depth: usize,

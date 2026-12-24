@@ -74,7 +74,9 @@ pub enum MdfError {
         message: String,
         /// Status of the response, if the server's answer was the problem.
         status: Option<u16>,
-        /// The underlying transport or TLS error, if there was one.
+        /// The underlying transport or TLS error, if there was one. Left out
+        /// when its text would show a part of the URL that `message` hides
+        /// (query, user info).
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
@@ -170,9 +172,9 @@ impl MdfError {
 
     /// The error for a response with a failure `status`.
     #[cfg(feature = "http")]
-    pub(crate) fn http_status(status: u16) -> Self {
+    pub(crate) fn http_status(status: u16, url: &str) -> Self {
         MdfError::Http {
-            message: format!("HTTP request failed with status {status}"),
+            message: format!("HTTP request failed with status {status}: {url}"),
             status: Some(status),
             source: None,
         }
