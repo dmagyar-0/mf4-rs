@@ -15,7 +15,7 @@ paths:
 - Auto-splits data blocks when they exceed `MAX_DT_BLOCK_SIZE` (4MB), creating `DataListBlock` chains
 - Supports two I/O backends: `BufWriter<File>` (default, 1MB buffer) and `MmapMut` (via `new_mmap`)
 - `ChannelEncoder` enum provides fast per-channel encoding without dynamic dispatch per value
-- `set_record_template()` allows precomputing constant channel values to avoid redundant encoding
+- `set_record_template()` has no effect (deprecated)
 - `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
 - `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs
 - `finalize()` only flushes the underlying writer - ensure all data blocks are finished first via `finish_data_block()`

@@ -863,13 +863,13 @@ pub struct CachingRangeReader<R: ByteRangeReader<Error = MdfError>> {
 
 impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
     /// The wrapped reader.
-    #[allow(dead_code)]
+    #[cfg(feature = "http")]
     pub(crate) fn inner_mut(&mut self) -> &mut R {
         &mut self.inner
     }
 
     /// The wrapped reader and every cached chunk as `(offset, bytes)`.
-    #[allow(dead_code)]
+    #[cfg(feature = "http")]
     pub(crate) fn into_parts(self) -> (R, Vec<(u64, Vec<u8>)>) {
         let chunk_size = self.chunk_size;
         let chunks = self
@@ -928,6 +928,7 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
     }
 
     /// Pre-fetch a contiguous range into the cache.
+    #[deprecated(note = "read the range with `read_range` instead; it is cached the same way")]
     pub fn prefetch(&mut self, offset: u64, length: u64) -> Result<(), MdfError> {
         if length == 0 {
             return Ok(());
@@ -3307,7 +3308,7 @@ impl MdfIndex {
     /// wasm bindings can drive fragment-based conversion resolution: pointing a
     /// gap-reporting reader at this lets the JS side discover exactly which
     /// conversion-block byte ranges it must fetch before a fragment read.
-    #[allow(dead_code)] // used by the wasm bindings (wasm feature)
+    #[cfg(any(feature = "http", feature = "wasm"))]
     pub(crate) fn resolve_channel_conversion<R: ByteRangeReader<Error = MdfError>>(
         &self,
         g: usize,
@@ -5191,7 +5192,6 @@ impl MdfIndex {
     /// Avoids all per-block heap allocation by slicing directly into the provided
     /// memory-mapped region. This is the fastest `DecodedValue` read path when the
     /// entire file is already mapped into memory.
-    #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
     pub(crate) fn read_channel_values_from_slice(
         &self,
         group_index: usize,
@@ -5242,7 +5242,6 @@ impl MdfIndex {
     /// Combines zero-copy slice access with the f64 fast decode path. No per-block
     /// allocation, no `DecodedValue` enum boxing. This is the fastest possible read
     /// path. Invalid or undecodable samples are `f64::NAN`.
-    #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
     pub(crate) fn read_channel_values_from_slice_as_f64(
         &self,
         group_index: usize,
@@ -5295,7 +5294,6 @@ impl MdfIndex {
     /// `true` when a data block of `group` is compressed — indexed as such,
     /// or a derived fragment whose header in `file_data` turns out to be
     /// `##DZ`: such groups are read (and inflated) by the reader path.
-    #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
     fn has_compressed_blocks(group: &IndexedChannelGroup, file_data: &[u8]) -> bool {
         group.data_blocks.iter().any(|b| {
             b.is_compressed
@@ -5308,7 +5306,6 @@ impl MdfIndex {
     /// Slice a data block from file_data, skipping the 24-byte block header.
     /// Uses checked arithmetic so a forged offset/size errors instead of
     /// wrapping or panicking.
-    #[allow(dead_code)] // used by the Python bindings (pyo3 feature)
     fn slice_data_block<'a>(file_data: &'a [u8], data_block: &DataBlockInfo, check: BlockCheck) -> Result<&'a [u8], MdfError> {
         Self::data_section_size(data_block)?;
         let too_short = |expected: usize| MdfError::TooShortBuffer {

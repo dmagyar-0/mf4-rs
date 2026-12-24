@@ -269,6 +269,7 @@ impl ChannelBlock {
     ///
     /// # Returns
     /// The converted value or the original value on failure.
+    #[deprecated(note = "use `ConversionBlock::apply_decoded` on the `conversion` field instead")]
     pub fn apply_conversion_value(
         &self,
         raw: DecodedValue,

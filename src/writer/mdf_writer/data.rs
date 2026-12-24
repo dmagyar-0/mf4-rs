@@ -507,9 +507,9 @@ impl MdfWriter {
         Ok(dt)
     }
 
-    /// Precomputes constant values for a channel group. The provided slice must
-    /// have the same length as the channel list and will be encoded into the
-    /// internal record template used for each record.
+    /// Checks `values` against the channels of a group. It has no other effect:
+    /// every way to write records sets all channels.
+    #[deprecated(note = "has no effect; pass every value to `write_record`")]
     pub fn set_record_template(
         &mut self,
         cg_id: &str,

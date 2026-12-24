@@ -534,3 +534,44 @@ fn init_mdf_file_sets_current_start_time() -> Result<(), MdfError> {
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The memory-mapped writer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mapped_writer_writes_the_same_file_and_refuses_to_overflow() -> Result<(), MdfError> {
+    let write = |mut w: MdfWriter, records: u64| -> Result<(), MdfError> {
+        w.init_mdf_file()?;
+        let cg = w.add_channel_group_with(None, |_| {})?;
+        w.add_channel_with(&cg, None, |ch| {
+            ch.data_type = DataType::UnsignedIntegerLE;
+            ch.bit_count = 64;
+            ch.name = Some("Counter".into());
+        })?;
+        w.start_data_block_for_cg(&cg, 0)?;
+        for i in 0..records {
+            w.write_record_u64(&cg, &[i])?;
+        }
+        w.finish_data_block(&cg)?;
+        w.finalize()
+    };
+    let plain = tmp("fixw_plain.mf4");
+    let mapped = tmp("fixw_mapped.mf4");
+    write(MdfWriter::new(plain.to_str().unwrap())?, 1000)?;
+    write(MdfWriter::new_mmap(mapped.to_str().unwrap(), 64 * 1024)?, 1000)?;
+
+    let read = |p: &std::path::Path| -> Result<Vec<f64>, MdfError> {
+        Mdf::from_file(p.to_str().unwrap())?.values("Counter", None)
+    };
+    let expected: Vec<f64> = (0..1000).map(f64::from).collect();
+    assert_eq!(read(&plain)?, expected);
+    assert_eq!(read(&mapped)?, expected);
+
+    // A map that is too small is an error, not a panic.
+    let result = MdfWriter::new_mmap(mapped.to_str().unwrap(), 4096).and_then(|w| write(w, 1000));
+    assert!(result.is_err());
+    std::fs::remove_file(&plain)?;
+    std::fs::remove_file(&mapped)?;
+    Ok(())
+}

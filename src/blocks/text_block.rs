@@ -66,6 +66,7 @@ impl TextBlock {
     ///
     /// # Returns
     /// A new TextBlock with an empty text string
+    #[deprecated(note = "use `TextBlock::new(\"\")`")]
     pub fn new_empty() -> Self {
         Self::new("")
     }

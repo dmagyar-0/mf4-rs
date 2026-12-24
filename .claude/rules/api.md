@@ -14,7 +14,7 @@ paths:
 - `Signal` (`src/signal.rs`) - `{ name, unit, timestamps: Vec<f64>, values: Vec<Option<DecodedValue>> }`, with `values_f64()` / `has_timestamps()`.
 - Underneath the contract (Rust-only block access): `Mdf::channel_groups()` → `ChannelGroup` (`channel_group.rs`: `name()`, `comment()`, `source()`, `channels()`, `master_channel()` — local master, or the MDF 4.2 remote master via `cg_cg_master` — `read(name)`, `info()`) → `Channel` (`channel.rs`: `name()`, `unit()`, `comment()`, `source()`, `conversion()`, `decoded_values()` → `Vec<Option<DecodedValue>>`, `values()` → `Vec<f64>`, `info()`). `Mdf::find_channel(name, group)` returns a `Channel`.
 - All block-wrapper types carry lifetime `'a` tied to the memory-mapped file owned by `Mdf`
-- `src/lib.rs` declares the `api` and `parsing` modules inline: add new submodules there. `src/parsing/mod.rs` exists but is not compiled. The crate-root `pub use` list is part of the contract (`module_exports.rust` in `docs/api-contract.json`).
+- `src/lib.rs` declares the `api` and `parsing` modules inline: add new submodules there. The crate-root `pub use` list is part of the contract (`module_exports.rust` in `docs/api-contract.json`).
 - Errors (`src/error.rs`):
   - `ChannelNotFound { name, group }` - Raised by every data operation for an unknown channel (the contract's one error rule); build with `MdfError::channel_not_found(name, group)`
   - `InvalidArgument` - Unusable `ReadOptions` (mixed windows, record window past the end) or an unknown data-type name
