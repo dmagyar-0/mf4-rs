@@ -1,9 +1,9 @@
-use mf4_rs::writer::MdfWriter;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::error::MdfError;
-use mf4_rs::cut::cut_mdf_by_time;
 use mf4_rs::api::mdf::Mdf;
+use mf4_rs::blocks::common::DataType;
+use mf4_rs::cut::cut_mdf_by_time;
+use mf4_rs::error::MdfError;
+use mf4_rs::parsing::decoder::DecodedValue;
+use mf4_rs::writer::MdfWriter;
 
 fn main() -> Result<(), MdfError> {
     let input = "cut_example_input.mf4";
@@ -28,10 +28,7 @@ fn main() -> Result<(), MdfError> {
     for i in 0u64..10 {
         writer.write_record(
             &cg_id,
-            &[
-                DecodedValue::Float(i as f64 * 0.1),
-                DecodedValue::UnsignedInteger(i),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
         )?;
     }
     writer.finish_data_block(&cg_id)?;

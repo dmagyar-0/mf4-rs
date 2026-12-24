@@ -88,42 +88,237 @@ fn signal_catalogue() -> Vec<SigSpec> {
     use DataType::{SignedIntegerLE as I, UnsignedIntegerLE as U};
     macro_rules! lin {
         ($o:expr, $f:expr) => {
-            Conv::Linear { offset: $o, factor: $f }
+            Conv::Linear {
+                offset: $o,
+                factor: $f,
+            }
         };
     }
     vec![
-        SigSpec { name: "EngSpeed",       unit: "rpm",   data_type: U, bytes: 2, conv: lin!(0.0, 0.25) },
-        SigSpec { name: "VehSpeed",       unit: "km/h",  data_type: U, bytes: 2, conv: lin!(0.0, 0.01) },
-        SigSpec { name: "CoolantTemp",    unit: "degC",  data_type: U, bytes: 1, conv: lin!(-40.0, 1.0) },
-        SigSpec { name: "IntakeAirTemp",  unit: "degC",  data_type: U, bytes: 1, conv: lin!(-40.0, 1.0) },
-        SigSpec { name: "ThrottlePos",    unit: "%",     data_type: U, bytes: 1, conv: lin!(0.0, 0.392157) },
-        SigSpec { name: "AccelPedalPos",  unit: "%",     data_type: U, bytes: 1, conv: lin!(0.0, 0.4) },
-        SigSpec { name: "EngLoad",        unit: "%",     data_type: U, bytes: 1, conv: lin!(0.0, 0.392157) },
-        SigSpec { name: "FuelLevel",      unit: "%",     data_type: U, bytes: 1, conv: lin!(0.0, 0.4) },
-        SigSpec { name: "MAP",            unit: "kPa",   data_type: U, bytes: 1, conv: lin!(0.0, 1.0) },
-        SigSpec { name: "OilPressure",    unit: "bar",   data_type: U, bytes: 1, conv: lin!(0.0, 0.05) },
-        SigSpec { name: "OilTemp",        unit: "degC",  data_type: U, bytes: 1, conv: lin!(-40.0, 1.0) },
-        SigSpec { name: "FuelRate",       unit: "L/h",   data_type: U, bytes: 2, conv: lin!(0.0, 0.05) },
-        SigSpec { name: "MAF",            unit: "g/s",   data_type: U, bytes: 2, conv: lin!(0.0, 0.01) },
-        SigSpec { name: "BatteryVoltage", unit: "V",     data_type: U, bytes: 2, conv: lin!(0.0, 0.001) },
-        SigSpec { name: "BoostPressure",  unit: "kPa",   data_type: U, bytes: 2, conv: lin!(-100.0, 0.1) },
-        SigSpec { name: "WheelSpeedFL",   unit: "km/h",  data_type: U, bytes: 2, conv: lin!(0.0, 0.05625) },
-        SigSpec { name: "WheelSpeedFR",   unit: "km/h",  data_type: U, bytes: 2, conv: lin!(0.0, 0.05625) },
-        SigSpec { name: "WheelSpeedRL",   unit: "km/h",  data_type: U, bytes: 2, conv: lin!(0.0, 0.05625) },
-        SigSpec { name: "WheelSpeedRR",   unit: "km/h",  data_type: U, bytes: 2, conv: lin!(0.0, 0.05625) },
-        SigSpec { name: "EngTorque",      unit: "Nm",    data_type: I, bytes: 2, conv: lin!(0.0, 0.5) },
-        SigSpec { name: "SteeringAngle",  unit: "deg",   data_type: I, bytes: 2, conv: lin!(0.0, 0.1) },
-        SigSpec { name: "YawRate",        unit: "deg/s", data_type: I, bytes: 2, conv: lin!(0.0, 0.01) },
-        SigSpec { name: "LatAccel",       unit: "m/s^2", data_type: I, bytes: 2, conv: lin!(0.0, 0.001) },
-        SigSpec { name: "OdometerTotal",  unit: "km",    data_type: U, bytes: 4, conv: lin!(0.0, 0.125) },
-        SigSpec { name: "EngRunTime",     unit: "s",     data_type: U, bytes: 4, conv: lin!(0.0, 1.0) },
-        SigSpec { name: "TripFuelUsed",   unit: "L",     data_type: U, bytes: 4, conv: lin!(0.0, 0.001) },
-        SigSpec { name: "DTCCount",       unit: "",      data_type: U, bytes: 4, conv: lin!(0.0, 1.0) },
-        SigSpec { name: "GearPos",        unit: "",      data_type: U, bytes: 1, conv: Conv::ValueToText(GEAR, "Unknown") },
-        SigSpec { name: "IgnitionState",  unit: "",      data_type: U, bytes: 1, conv: Conv::ValueToText(IGNITION, "Invalid") },
-        SigSpec { name: "SystemStatus",   unit: "",      data_type: U, bytes: 1, conv: Conv::ValueToText(STATUS, "NotAvailable") },
-        SigSpec { name: "LambdaSensor",   unit: "",      data_type: U, bytes: 2, conv: Conv::Rational([0.0, 1.0, 0.0, 0.0, 0.0, 1024.0]) },
-        SigSpec { name: "PowerEstimate",  unit: "kW",    data_type: U, bytes: 2, conv: Conv::Algebraic("X*0.0736") },
+        SigSpec {
+            name: "EngSpeed",
+            unit: "rpm",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.25),
+        },
+        SigSpec {
+            name: "VehSpeed",
+            unit: "km/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.01),
+        },
+        SigSpec {
+            name: "CoolantTemp",
+            unit: "degC",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(-40.0, 1.0),
+        },
+        SigSpec {
+            name: "IntakeAirTemp",
+            unit: "degC",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(-40.0, 1.0),
+        },
+        SigSpec {
+            name: "ThrottlePos",
+            unit: "%",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 0.392157),
+        },
+        SigSpec {
+            name: "AccelPedalPos",
+            unit: "%",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 0.4),
+        },
+        SigSpec {
+            name: "EngLoad",
+            unit: "%",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 0.392157),
+        },
+        SigSpec {
+            name: "FuelLevel",
+            unit: "%",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 0.4),
+        },
+        SigSpec {
+            name: "MAP",
+            unit: "kPa",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 1.0),
+        },
+        SigSpec {
+            name: "OilPressure",
+            unit: "bar",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(0.0, 0.05),
+        },
+        SigSpec {
+            name: "OilTemp",
+            unit: "degC",
+            data_type: U,
+            bytes: 1,
+            conv: lin!(-40.0, 1.0),
+        },
+        SigSpec {
+            name: "FuelRate",
+            unit: "L/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.05),
+        },
+        SigSpec {
+            name: "MAF",
+            unit: "g/s",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.01),
+        },
+        SigSpec {
+            name: "BatteryVoltage",
+            unit: "V",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.001),
+        },
+        SigSpec {
+            name: "BoostPressure",
+            unit: "kPa",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(-100.0, 0.1),
+        },
+        SigSpec {
+            name: "WheelSpeedFL",
+            unit: "km/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.05625),
+        },
+        SigSpec {
+            name: "WheelSpeedFR",
+            unit: "km/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.05625),
+        },
+        SigSpec {
+            name: "WheelSpeedRL",
+            unit: "km/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.05625),
+        },
+        SigSpec {
+            name: "WheelSpeedRR",
+            unit: "km/h",
+            data_type: U,
+            bytes: 2,
+            conv: lin!(0.0, 0.05625),
+        },
+        SigSpec {
+            name: "EngTorque",
+            unit: "Nm",
+            data_type: I,
+            bytes: 2,
+            conv: lin!(0.0, 0.5),
+        },
+        SigSpec {
+            name: "SteeringAngle",
+            unit: "deg",
+            data_type: I,
+            bytes: 2,
+            conv: lin!(0.0, 0.1),
+        },
+        SigSpec {
+            name: "YawRate",
+            unit: "deg/s",
+            data_type: I,
+            bytes: 2,
+            conv: lin!(0.0, 0.01),
+        },
+        SigSpec {
+            name: "LatAccel",
+            unit: "m/s^2",
+            data_type: I,
+            bytes: 2,
+            conv: lin!(0.0, 0.001),
+        },
+        SigSpec {
+            name: "OdometerTotal",
+            unit: "km",
+            data_type: U,
+            bytes: 4,
+            conv: lin!(0.0, 0.125),
+        },
+        SigSpec {
+            name: "EngRunTime",
+            unit: "s",
+            data_type: U,
+            bytes: 4,
+            conv: lin!(0.0, 1.0),
+        },
+        SigSpec {
+            name: "TripFuelUsed",
+            unit: "L",
+            data_type: U,
+            bytes: 4,
+            conv: lin!(0.0, 0.001),
+        },
+        SigSpec {
+            name: "DTCCount",
+            unit: "",
+            data_type: U,
+            bytes: 4,
+            conv: lin!(0.0, 1.0),
+        },
+        SigSpec {
+            name: "GearPos",
+            unit: "",
+            data_type: U,
+            bytes: 1,
+            conv: Conv::ValueToText(GEAR, "Unknown"),
+        },
+        SigSpec {
+            name: "IgnitionState",
+            unit: "",
+            data_type: U,
+            bytes: 1,
+            conv: Conv::ValueToText(IGNITION, "Invalid"),
+        },
+        SigSpec {
+            name: "SystemStatus",
+            unit: "",
+            data_type: U,
+            bytes: 1,
+            conv: Conv::ValueToText(STATUS, "NotAvailable"),
+        },
+        SigSpec {
+            name: "LambdaSensor",
+            unit: "",
+            data_type: U,
+            bytes: 2,
+            conv: Conv::Rational([0.0, 1.0, 0.0, 0.0, 0.0, 1024.0]),
+        },
+        SigSpec {
+            name: "PowerEstimate",
+            unit: "kW",
+            data_type: U,
+            bytes: 2,
+            conv: Conv::Algebraic("X*0.0736"),
+        },
     ]
 }
 
@@ -152,11 +347,7 @@ fn message_name(group: usize) -> String {
 
 /// Serialise a `##SI` source block: 24-byte header + 3 links + 3 data bytes,
 /// padded to 56 bytes.
-fn source_block_bytes(
-    name_addr: u64,
-    path_addr: u64,
-    comment_addr: u64,
-) -> Result<Vec<u8>, MdfError> {
+fn source_block_bytes(name_addr: u64, path_addr: u64, comment_addr: u64) -> Result<Vec<u8>, MdfError> {
     let header = BlockHeader {
         id: "##SI".into(),
         reserved0: 0,
@@ -182,12 +373,7 @@ fn write_text(writer: &mut MdfWriter, id: &str, text: &str) -> Result<u64, MdfEr
 }
 
 /// Build a non-text `##CC` block for one signal.
-fn conversion_block(
-    cc_type: ConversionType,
-    cc_val: Vec<f64>,
-    cc_ref: Vec<u64>,
-    name_addr: u64,
-) -> ConversionBlock {
+fn conversion_block(cc_type: ConversionType, cc_val: Vec<f64>, cc_ref: Vec<u64>, name_addr: u64) -> ConversionBlock {
     ConversionBlock {
         header: BlockHeader {
             id: "##CC".into(),
@@ -220,7 +406,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next_u32(&mut self) -> u32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (self.0 >> 33) as u32
     }
 }
@@ -228,14 +417,8 @@ impl Lcg {
 fn main() -> Result<(), MdfError> {
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| "canape_like_100mb.mf4".to_string());
-    let groups: usize = args
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_GROUPS);
-    let records: usize = args
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_RECORDS);
+    let groups: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_GROUPS);
+    let records: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_RECORDS);
 
     let catalogue = signal_catalogue();
     // Record layout: master f64 first, then every signal byte-aligned in order.
@@ -310,25 +493,20 @@ fn main() -> Result<(), MdfError> {
         let bus_tx = write_text(&mut writer, &format!("fx_bus_{g}"), "CAN1")?;
 
         let master_unit = write_text(&mut writer, &format!("fx_unit_{}", master), "s")?;
-        let master_pos = writer.get_block_position(&master).ok_or_else(|| {
-            MdfError::BlockSerializationError("master channel position missing".into())
-        })?;
+        let master_pos = writer
+            .get_block_position(&master)
+            .ok_or_else(|| MdfError::BlockSerializationError("master channel position missing".into()))?;
         writer.update_link(master_pos + CN_LINK_UNIT, master_unit)?;
-        let master_path = write_text(
-            &mut writer,
-            &format!("fx_sipath_{}", master),
-            &format!("{message}.t"),
-        )?;
+        let master_path = write_text(&mut writer, &format!("fx_sipath_{}", master), &format!("{message}.t"))?;
         let master_si = source_block_bytes(bus_tx, master_path, 0)?;
-        let master_si_pos =
-            writer.write_block_with_id(&master_si, &format!("fx_si_{}", master))?;
+        let master_si_pos = writer.write_block_with_id(&master_si, &format!("fx_si_{}", master))?;
         writer.update_link(master_pos + CN_LINK_SOURCE, master_si_pos)?;
 
         for (i, spec) in catalogue.iter().enumerate() {
             let cn = &cn_ids[i];
-            let cn_pos = writer.get_block_position(cn).ok_or_else(|| {
-                MdfError::BlockSerializationError(format!("channel {cn} position missing"))
-            })?;
+            let cn_pos = writer
+                .get_block_position(cn)
+                .ok_or_else(|| MdfError::BlockSerializationError(format!("channel {cn} position missing")))?;
 
             if !spec.unit.is_empty() {
                 let unit = write_text(&mut writer, &format!("fx_unit_{cn}"), spec.unit)?;
@@ -342,32 +520,19 @@ fn main() -> Result<(), MdfError> {
                     writer.write_value_to_text_conversion(mapping, default, Some(cn))?;
                 }
                 other => {
-                    let cc_name = write_text(
-                        &mut writer,
-                        &format!("fx_ccname_{cn}"),
-                        &format!("{}_conv", spec.name),
-                    )?;
+                    let cc_name = write_text(&mut writer, &format!("fx_ccname_{cn}"), &format!("{}_conv", spec.name))?;
                     let (cc_type, cc_val, cc_ref) = match other {
-                        Conv::Linear { offset, factor } => (
-                            ConversionType::Linear,
-                            vec![*offset, *factor],
-                            Vec::new(),
-                        ),
+                        Conv::Linear { offset, factor } => (ConversionType::Linear, vec![*offset, *factor], Vec::new()),
                         Conv::Rational(p) => (ConversionType::Rational, p.to_vec(), Vec::new()),
                         Conv::Algebraic(formula) => {
-                            let tx = write_text(
-                                &mut writer,
-                                &format!("fx_ccformula_{cn}"),
-                                formula,
-                            )?;
+                            let tx = write_text(&mut writer, &format!("fx_ccformula_{cn}"), formula)?;
                             (ConversionType::Algebraic, Vec::new(), vec![tx])
                         }
                         Conv::ValueToText(..) => unreachable!("handled above"),
                     };
                     let cc = conversion_block(cc_type, cc_val, cc_ref, cc_name);
                     let cc_bytes = cc.to_bytes()?;
-                    let cc_pos =
-                        writer.write_block_with_id(&cc_bytes, &format!("fx_cc_{cn}"))?;
+                    let cc_pos = writer.write_block_with_id(&cc_bytes, &format!("fx_cc_{cn}"))?;
                     // ##CN link slot 5 (offset 56) is cn_cc_conversion.
                     writer.update_link(cn_pos + 56, cc_pos)?;
                 }

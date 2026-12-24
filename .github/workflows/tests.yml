@@ -1,17 +1,23 @@
 name: Tests
 
-# Runs the Rust, Python and TypeScript test suites on every PR. Each suite
+# Runs the Rust, Python and TypeScript test suites on every PR, and before
+# every release (called by release.yml). Each suite
 # includes the API-contract test for its language (docs/api-contract.json),
 # so a change that makes the three bindings drift apart fails here.
 
 on:
   pull_request:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # When release.yml calls this, `github.workflow` is the caller's name.
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
@@ -22,6 +28,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --features http
+
+  lint:
+    name: Format, clippy, advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --features http -- -D warnings
+      - run: cargo clippy --features pyo3 -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown --features wasm -- -D warnings
+      # Fails on vulnerabilities; unmaintained crates are only reported.
+      - run: cargo audit
 
   python:
     name: Python
@@ -40,7 +66,7 @@ jobs:
           pip install --no-deps dist/*.whl
       - name: Stubs are up to date
         run: |
-          cargo run --features pyo3 --bin stub_gen
+          cargo run --features stubs --bin stub_gen
           git diff --exit-code -- python/mf4_rs/
       - run: python tests/test_api_contract.py
       - run: python tests/test_asammdf_interop.py

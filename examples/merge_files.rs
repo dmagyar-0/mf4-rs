@@ -1,9 +1,9 @@
-use mf4_rs::writer::MdfWriter;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::merge::merge_files;
 use mf4_rs::api::mdf::Mdf;
+use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
+use mf4_rs::merge::merge_files;
+use mf4_rs::parsing::decoder::DecodedValue;
+use mf4_rs::writer::MdfWriter;
 
 fn main() -> Result<(), MdfError> {
     let input1 = "merge_input1.mf4";

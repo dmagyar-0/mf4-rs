@@ -51,11 +51,12 @@ Rust, Python and TypeScript expose **one API**: the same `Mdf`, `MdfIndex` and `
 
 ## Build and test
 
-CI (`.github/workflows/tests.yml`) runs all three suites on every PR.
+CI (`.github/workflows/tests.yml`) runs all three suites, the lints and `cargo audit` on every PR and before a release.
 
 ```bash
 # Rust: always run after a code change. The http feature adds the URL-read tests.
 cargo test --features http
+cargo fmt && cargo clippy --all-targets --features http -- -D warnings   # CI gates, also with pyo3 and wasm
 cargo test --test api_contract        # contract only
 
 # Python: run after changing the bindings or the file format.
