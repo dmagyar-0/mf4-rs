@@ -2,13 +2,14 @@
 //! attachments, the file history, and the records of whole channel groups.
 //! Cut and merge are thin layers over [`copy_group`].
 
-use crate::blocks::limits::CopyBudget;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 use crate::api::channel::{Channel, PreparedChannel};
 use crate::blocks::channel_block::{CN_DATA_LINK, CN_FLAG_RANGE_VALID, CN_FLAGS_INVALIDATION, ChannelBlock};
 use crate::blocks::common::{BlockParse, DataType, block_at};
 use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::limits::CopyBudget;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::{check_value_validity, vlsd_offset};
@@ -342,7 +343,7 @@ impl<'a> SourceRecords<'a> {
                 let channel = Channel::in_file(&master.block, data, raw, &mdf.mmap, &mdf.data_groups);
                 // Keeps times accumulated like `i * 0.1` inside both bounds.
                 let tolerance = |t: f64| t.abs().max(1.0) * 1e-12;
-                Some((channel.prepare(false)?, start - tolerance(start), end + tolerance(end)))
+                Some((channel.prepare_times()?, start - tolerance(start), end + tolerance(end)))
             }
             _ => None,
         };
@@ -355,16 +356,56 @@ impl<'a> SourceRecords<'a> {
         })
     }
 
-    /// Whether to copy `record`, the `index`-th.
-    fn selects(&self, record: &[u8], index: u64) -> Result<bool, MdfError> {
-        match &self.master {
-            Some((master, start, end)) => {
-                let time = master.time_in(record, index)?;
-                Ok(time >= *start && time <= *end)
+    /// Call `f` with the records to copy, in order: the bytes of as many as lie
+    /// next to each other, and their positions.
+    fn for_each_selected(&self, mut f: impl FnMut(&[u8], Range<u64>) -> Result<(), MdfError>) -> Result<(), MdfError> {
+        let length = self.sections.record_length();
+        let mut times: Vec<f64> = Vec::new();
+        // `f` for the selected ones of the records at `positions`.
+        let mut select = |run: &[u8], positions: Range<u64>| {
+            let Some((master, start, end)) = &self.master else {
+                return f(run, positions);
+            };
+            times.clear();
+            let count = positions.end - positions.start;
+            master.samples_in(run, positions.start, count, &mut times)?;
+            let mut at = 0;
+            for group in times.chunk_by(|a, b| in_range(*a, start, end) == in_range(*b, start, end)) {
+                let next = at + group.len();
+                if in_range(group[0], start, end) {
+                    let positions = positions.start + at as u64..positions.start + next as u64;
+                    f(&run[at * length..next * length], positions)?;
+                }
+                at = next;
             }
-            None => Ok(true),
+            Ok(())
+        };
+        let mut position = 0;
+        if length == 0 {
+            // Only virtual channels: nothing is stored.
+            while position < self.count {
+                let next = self.count.min(position + TIMES_AT_ONCE as u64);
+                select(&[], position..next)?;
+                position = next;
+            }
+            return Ok(());
         }
+        self.sections.for_each_run(0, self.count, |run| {
+            run.chunks(TIMES_AT_ONCE * length).try_for_each(|run| {
+                let next = position + (run.len() / length) as u64;
+                select(run, position..next)?;
+                position = next;
+                Ok(())
+            })
+        })
     }
+}
+
+/// Records whose times are decoded together, few enough for the cache.
+const TIMES_AT_ONCE: usize = 4096;
+
+fn in_range(time: f64, start: &f64, end: &f64) -> bool {
+    time >= *start && time <= *end
 }
 
 /// Append the records of `group` to the open data block of `cg_id`. The last
@@ -389,35 +430,17 @@ fn copy_records(
         if !layout.stores_index {
             return writer.add_empty_records(cg_id, records.count);
         }
-        for index in 0..records.count {
-            if records.selects(&[], index)? {
-                writer.write_raw_records(cg_id, &index.to_le_bytes())?;
-            }
-        }
-        return Ok(());
+        return records.for_each_selected(|_, mut positions| {
+            positions.try_for_each(|position| writer.write_raw_records(cg_id, &position.to_le_bytes()))
+        });
     }
 
     let data_bytes = group.raw.block.samples_byte_nr as usize;
     let same_layout = !layout.stores_index
         && data_bytes == layout.data_bytes
         && (id_bytes == 0 || group.raw.block.record_id == layout.id);
-    let mut index = 0;
     if same_layout && signals.is_empty() {
-        return records.sections.for_each_run(0, records.count, |run| {
-            if records.master.is_none() {
-                return writer.write_raw_records(cg_id, run);
-            }
-            // Copy the selected records that lie next to each other at once.
-            let mut from = 0;
-            for (i, record) in run.chunks_exact(length).enumerate() {
-                if !records.selects(record, index)? {
-                    writer.write_raw_records(cg_id, &run[from..i * length])?;
-                    from = (i + 1) * length;
-                }
-                index += 1;
-            }
-            writer.write_raw_records(cg_id, &run[from..])
-        });
+        return records.for_each_selected(|run, _| writer.write_raw_records(cg_id, run));
     }
 
     let mut readers = Vec::with_capacity(signals.len());
@@ -427,12 +450,7 @@ fn copy_records(
     // Data bytes both layouts have; what a shorter source record lacks is 0.
     let shared = data_bytes.min(layout.data_bytes);
     let out = pending;
-    records.sections.for_each(0, records.count, |record| {
-        let position = index;
-        index += 1;
-        if !records.selects(record, position)? {
-            return Ok(());
-        }
+    let mut copy = |record: &[u8], position: u64| {
         if out.len() >= 1 << 20 {
             writer.write_raw_records(cg_id, out)?;
             out.clear();
@@ -462,6 +480,11 @@ fn copy_records(
             }
         }
         Ok(())
+    };
+    records.for_each_selected(|run, positions| {
+        run.chunks_exact(length)
+            .zip(positions)
+            .try_for_each(|(record, position)| copy(record, position))
     })
 }
 

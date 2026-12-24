@@ -16,10 +16,13 @@ use crate::io::check_resource_size;
 use crate::io::{BorrowedSliceReader, MmapRangeReader};
 #[cfg(feature = "http")]
 use crate::io::{CachingRangeReader, HttpRangeReader};
+use crate::parallel::Shared;
 use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
 use crate::types::{GroupRef, ReadOptions, TimeRange, Window, resolve_records, search_time_window};
-use std::collections::HashMap;
+use std::borrow::Cow;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 /// Ranges recorded in one batched round that lie at most this far apart are
 /// fetched as one request (mirrors `WINDOW_BRIDGE_BYTES` in the TS driver).
@@ -109,15 +112,36 @@ impl ByteRangeReader for SourceReader {
             SourceReader::Url(ref mut r) => r.read_range(offset, length),
         }
     }
+
+    #[allow(unused_variables)]
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, MdfError> {
+        match *self {
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceReader::File(ref mut r) => r.read_range_cow(offset, length),
+            #[cfg(feature = "http")]
+            SourceReader::Url(ref mut r) => r.read_range_cow(offset, length),
+        }
+    }
 }
 
-/// Record windows resolved during one `read_many`, keyed by the time axis
-/// searched (`None` for a record window) and the group's record count.
-pub(super) type WindowCache = HashMap<(Option<(usize, usize)>, u64), (u64, u64)>;
+/// What the channels of one `read_many` share.
+struct Batch {
+    /// Record windows, by the time axis searched (`None` for a record window)
+    /// and the group's record count.
+    windows: Shared<(Option<(usize, usize)>, u64), (u64, u64)>,
+    /// Time axes, by the master's `(group, channel)` and the record window
+    /// `(start, count)`.
+    axes: Shared<(usize, usize, u64, u64), Vec<f64>>,
+}
 
-/// Time axes decoded during one `read_many`, keyed by the master's
-/// `(group, channel)` and the record window `(start, count)`.
-pub(super) type AxisCache = HashMap<(usize, usize, u64, u64), Vec<f64>>;
+impl Batch {
+    fn new() -> Self {
+        Batch {
+            windows: Shared::new(),
+            axes: Shared::new(),
+        }
+    }
+}
 
 /// A reader bound to an [`MdfIndex`] and a single byte-range data source.
 ///
@@ -173,11 +197,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
         let (g, c) = self.index.locate_checked(name, options.group_ref())?;
-        if window == Window::All {
-            return self.read_signal(g, c, options.raw);
-        }
-        let (start, count) = self.index.resolve_window(g, c, window, &mut self.reader)?;
-        read_signal_window(self.index, g, c, start, count, options.raw, &mut self.reader)
+        self.index.read_at(g, c, window, options.raw, &mut self.reader)
     }
 
     /// Read several channels at once — see [`MdfIndex::read_many`].
@@ -203,14 +223,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
         let (g, c) = self.index.locate_checked(name, options.group_ref())?;
-        if window == Window::All {
-            return self
-                .index
-                .read_channel_values_as_f64(g, c, options.raw, &mut self.reader);
-        }
-        let (start, count) = self.index.resolve_window(g, c, window, &mut self.reader)?;
-        self.index
-            .values_f64_window(g, c, start, count, options.raw, &mut self.reader)
+        self.index.values_at(g, c, window, options.raw, &mut self.reader)
     }
 
     /// Rust-only: all samples of a channel as decoded values (no time axis),
@@ -221,7 +234,7 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         group: impl Into<GroupRef>,
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
         let (g, c) = self.index.locate_checked(name, &group.into())?;
-        self.index.read_channel_values(g, c, false, &mut self.reader)
+        self.index.read_samples(g, c, false, &mut self.reader)
     }
 
     /// First and last master (time) value of the group holding `name` — see
@@ -230,66 +243,15 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let (g, c) = self.index.locate_checked(name, &group.into())?;
         self.index.time_range_at(g, c, &mut self.reader)
     }
-
-    fn read_signal(&mut self, g: usize, c: usize, raw: bool) -> Result<Signal, MdfError> {
-        let channel = &self.index.channel_groups[g].channels[c];
-        let (name, unit) = (channel.name.clone().unwrap_or_default(), channel.unit.clone());
-
-        let values = self.index.read_channel_values(g, c, raw, &mut self.reader)?;
-        let timestamps = match self.index.master_location(g, c) {
-            Some((mg, m)) => {
-                let axis = self.index.read_channel_values_as_f64(mg, m, false, &mut self.reader)?;
-                self.index
-                    .complete_axis(axis, (mg, m), g, values.len(), &mut self.reader)?
-            }
-            None => Vec::new(),
-        };
-        Ok(Signal {
-            name,
-            unit,
-            timestamps,
-            values,
-        })
-    }
-}
-
-/// Window read shared by [`MdfReader`] and the wasm fragment driver: records
-/// `[start, start + count)` of `(g, c)` paired with the same window of its
-/// time axis.
-pub(crate) fn read_signal_window<R: ByteRangeReader<Error = MdfError>>(
-    index: &MdfIndex,
-    g: usize,
-    c: usize,
-    start: u64,
-    count: u64,
-    raw: bool,
-    reader: &mut R,
-) -> Result<Signal, MdfError> {
-    let channel = &index.channel_groups[g].channels[c];
-    let (name, unit) = (channel.name.clone().unwrap_or_default(), channel.unit.clone());
-    let values = index.read_channel_values_window(g, c, start, count, raw, reader);
-    // Read the master even when the values failed, so a probing reader
-    // records both gaps in one pass. Like a full read, the master itself
-    // carries no separate timestamps.
-    let timestamps = match index.filled_master(g, c)? {
-        Some((mg, m)) => index.values_f64_window(mg, m, start, count, false, reader)?,
-        None => Vec::new(),
-    };
-    Ok(Signal {
-        name,
-        unit,
-        timestamps,
-        values: values?,
-    })
 }
 
 impl MdfIndex {
     /// Records a window of the channel at `(g, c)` can select: those its group
     /// and its time axis both have (an empty time axis counts as none).
     fn window_records(&self, g: usize, c: usize) -> Result<u64, MdfError> {
-        let own = self.records(&self.channel_groups[g])?.0;
+        let own = self.records(&self.channel_groups[g])?;
         Ok(match self.master_location(g, c) {
-            Some((mg, _)) if mg != g => match self.records(&self.channel_groups[mg])?.0 {
+            Some((mg, _)) if mg != g => match self.records(&self.channel_groups[mg])? {
                 0 => own,
                 axis => own.min(axis),
             },
@@ -300,14 +262,21 @@ impl MdfIndex {
     /// The location of the time axis if it has any records.
     fn filled_master(&self, g: usize, c: usize) -> Result<Option<(usize, usize)>, MdfError> {
         match self.master_location(g, c) {
-            Some((mg, m)) if self.records(&self.channel_groups[mg])?.0 > 0 => Ok(Some((mg, m))),
+            Some((mg, m)) if self.records(&self.channel_groups[mg])? > 0 => Ok(Some((mg, m))),
             _ => Ok(None),
         }
     }
 
     pub(super) fn check_window(&self, group: &IndexedChannelGroup, start: u64, count: u64) -> Result<(), MdfError> {
-        let records = self.records(group)?.0;
-        match start.checked_add(count) {
+        let end = start.checked_add(count);
+        if let Some(end) = end
+            && Self::stores_records(group)
+            && Self::holds_records(group, end)?
+        {
+            return Ok(());
+        }
+        let records = self.records(group)?;
+        match end {
             Some(end) if end <= records => Ok(()),
             _ => Err(MdfError::BlockSerializationError(format!(
                 "record window starting at {start} for {count} records exceeds the group's {records} records"
@@ -356,7 +325,7 @@ impl MdfIndex {
         let Some((mg, m)) = axis else {
             // Same rule as the in-memory reader (`Mdf::record_window`): an
             // empty group selects nothing, otherwise a master is required.
-            if self.records(group)?.0 == 0 {
+            if self.records(group)? == 0 {
                 return Ok((0, 0));
             }
             return Err(MdfError::InvalidArgument(format!(
@@ -364,12 +333,8 @@ impl MdfIndex {
                 channel.name.as_deref().unwrap_or_default()
             )));
         };
-        let (mgroup, mchannel) = self.group_and_channel(mg, m)?;
         let n = self.window_records(g, c)?;
-        let conversion = self.resolve_conversion(mchannel, reader)?;
-        search_time_window(n, t_start, t_end, |i| {
-            Ok(self.window_values_f64(mgroup, mchannel, conversion.as_deref(), i, 1, reader)?[0])
-        })
+        search_time_window(n, t_start, t_end, self.time_of(mg, m, reader)?)
     }
 
     /// Bind this index to a byte-range source for reading sample data.
@@ -417,12 +382,13 @@ impl MdfIndex {
                 .pop()
                 .ok_or_else(|| MdfError::BlockSerializationError("no signal read".to_string()));
         }
-        if window == Window::All {
-            return self.read_signal(g, c, options.raw);
-        }
-        let mut reader = self.source_reader(g, c, options.raw, true)?;
-        let (start, count) = self.resolve_window_via(g, c, window, &mut reader)?;
-        read_signal_window(self, g, c, start, count, options.raw, &mut reader)
+        self.read_at(
+            g,
+            c,
+            window,
+            options.raw,
+            &mut self.source_reader(g, c, options.raw, true)?,
+        )
     }
 
     /// Read several channels at once, with the same `options` for all of
@@ -453,10 +419,20 @@ impl MdfIndex {
             #[cfg(not(target_arch = "wasm32"))]
             Source::File(path) => {
                 let mmap = self.map_source_file(path)?;
-                if window == Window::All {
-                    return self.read_many_from_slice(&targets, options.raw, &mmap);
-                }
-                self.read_many_at(&targets, window, options.raw, &mut MmapRangeReader { mmap })
+                let samples = match window {
+                    Window::All => Some(
+                        targets
+                            .iter()
+                            .fold(0u64, |n, &(g, _)| n.saturating_add(self.channel_groups[g].record_count)),
+                    ),
+                    Window::Records(_, Some(count)) => Some(count.saturating_mul(targets.len() as u64)),
+                    _ => None,
+                };
+                let batch = Batch::new();
+                crate::parallel::signals(targets.len(), samples, |i| {
+                    let mut reader = MmapRangeReader { mmap: mmap.clone() };
+                    self.read_one_at(targets[i], window, options.raw, &mut reader, Some(&batch))
+                })
             }
             #[cfg(target_arch = "wasm32")]
             Source::File(_) => Err(MdfError::BlockSerializationError(
@@ -475,8 +451,9 @@ impl MdfIndex {
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
         let (g, c) = self.locate_checked(name, options.group_ref())?;
+        let reader = || self.source_reader(g, c, options.raw, false);
         if window == Window::All {
-            return self.read_values_f64_via_source(g, c, options.raw);
+            return self.read_samples(g, c, options.raw, &mut reader()?);
         }
         // Over a URL the window is located and fetched in batched rounds of
         // concurrent requests, as `read` does — not one block at a time.
@@ -484,9 +461,7 @@ impl MdfIndex {
         if let Source::Url(url) = self.require_source()? {
             return self.values_window_url(url, g, c, window, options.raw, BATCH_MEMORY_LIMIT);
         }
-        let mut reader = self.source_reader(g, c, options.raw, false)?;
-        let (start, count) = self.resolve_window_via(g, c, window, &mut reader)?;
-        self.values_f64_window(g, c, start, count, options.raw, &mut reader)
+        self.values_at(g, c, window, options.raw, &mut reader()?)
     }
 
     /// Windowed [`values`](Self::values) over a URL: deferred conversions
@@ -525,10 +500,10 @@ impl MdfIndex {
         let vlsd: u64 = group.channels[c].vlsd_data_blocks.iter().map(|b| b.size).sum();
         if count.saturating_mul(record).saturating_add(vlsd) > batch_limit {
             let mut reader = ChunkedUrlReader { http, store };
-            return self.values_f64_window(g, c, start, count, raw, &mut reader);
+            return self.read_window(g, c, (start, count), raw, &mut reader);
         }
         self.batched_reads_seeded(&mut http, &mut store, |r| {
-            self.values_f64_window(g, c, start, count, raw, r)
+            self.read_window(g, c, (start, count), raw, r)
         })
     }
 
@@ -547,26 +522,6 @@ impl MdfIndex {
         // Only a file source is left here; `raw` would only matter for a URL.
         let mut reader = self.source_reader(g, c, false, true)?;
         self.time_range_at(g, c, &mut reader)
-    }
-
-    /// [`resolve_window`](Self::resolve_window) over a [`SourceReader`]: a
-    /// time window over a URL is searched in batched rounds (see
-    /// [`batched_reads`](Self::batched_reads)) instead of one blocking
-    /// request per probe.
-    fn resolve_window_via(
-        &self,
-        g: usize,
-        c: usize,
-        window: Window,
-        reader: &mut SourceReader,
-    ) -> Result<(u64, u64), MdfError> {
-        match (window, reader) {
-            #[cfg(feature = "http")]
-            (Window::Time(..), SourceReader::Url(cached)) => {
-                self.batched_reads(cached.inner_mut(), |r| self.resolve_window(g, c, window, r))
-            }
-            (_, reader) => self.resolve_window(g, c, window, reader),
-        }
     }
 
     /// Run `op` against the bytes fetched so far, recording every range it
@@ -663,33 +618,32 @@ impl MdfIndex {
         }
     }
 
-    /// `read_many` of whole channels from an in-memory file (a mapped file
-    /// source): the same decoding as [`read`](Self::read), each time axis once.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read_many_from_slice(
+    /// [`read`](Self::read) of the channel at `(g, c)` over any reader.
+    pub(crate) fn read_at<R: ByteRangeReader<Error = MdfError>>(
         &self,
-        targets: &[(usize, usize)],
+        g: usize,
+        c: usize,
+        window: Window,
         raw: bool,
-        data: &[u8],
-    ) -> Result<Vec<Signal>, MdfError> {
-        let mut axes: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
-        let mut out = Vec::with_capacity(targets.len());
-        for &(g, c) in targets {
-            let values = self.read_channel_values_from_slice(g, c, raw, data)?;
-            let timestamps = match self.master_location(g, c) {
-                Some(m) => match axes.get(&m) {
-                    Some(axis) => axis.clone(),
-                    None => {
-                        let axis = self.read_channel_values_from_slice_as_f64(m.0, m.1, false, data)?;
-                        axes.insert(m, axis.clone());
-                        axis
-                    }
-                },
-                None => Vec::new(),
-            };
-            out.push(self.make_signal(g, c, timestamps, values));
+        reader: &mut R,
+    ) -> Result<Signal, MdfError> {
+        self.read_one_at((g, c), window, raw, reader, None)
+    }
+
+    /// [`values`](Self::values) of the channel at `(g, c)` over any reader.
+    pub(crate) fn values_at<R: ByteRangeReader<Error = MdfError>>(
+        &self,
+        g: usize,
+        c: usize,
+        window: Window,
+        raw: bool,
+        reader: &mut R,
+    ) -> Result<Vec<f64>, MdfError> {
+        if window == Window::All {
+            return self.read_samples(g, c, raw, reader);
         }
-        Ok(out)
+        let records = self.resolve_window(g, c, window, reader)?;
+        self.read_window(g, c, records, raw, reader)
     }
 
     /// `read_many` over any byte-range reader — the shared core of the URL,
@@ -708,12 +662,11 @@ impl MdfIndex {
         raw: bool,
         reader: &mut R,
     ) -> Result<Vec<Signal>, MdfError> {
-        let mut windows = WindowCache::new();
-        let mut axes = AxisCache::new();
+        let batch = Batch::new();
         let mut out = Vec::with_capacity(targets.len());
         let mut first_error = None;
-        for &(g, c) in targets {
-            match self.read_one_at(g, c, window, raw, reader, &mut windows, &mut axes) {
+        for &target in targets {
+            match self.read_one_at(target, window, raw, reader, Some(&batch)) {
                 Ok(signal) => out.push(signal),
                 // Only a probing reader gains from going on (it records the
                 // remaining channels' gaps); any other reader stops here, as a
@@ -730,29 +683,22 @@ impl MdfIndex {
         }
     }
 
-    /// One channel of [`read_many_at`](Self::read_many_at): the same reads
-    /// as [`read`](Self::read) (`read_signal` / [`read_signal_window`]), with
-    /// resolved windows and time axes shared through the two caches.
-    #[allow(clippy::too_many_arguments)]
+    /// The channel at `(g, c)`, one of a `batch` read together if given.
     fn read_one_at<R: ByteRangeReader<Error = MdfError>>(
         &self,
-        g: usize,
-        c: usize,
+        (g, c): (usize, usize),
         window: Window,
         raw: bool,
         reader: &mut R,
-        windows: &mut WindowCache,
-        axes: &mut AxisCache,
+        batch: Option<&Batch>,
     ) -> Result<Signal, MdfError> {
         let master = self.master_location(g, c);
         if window == Window::All {
-            let values = self.read_channel_values(g, c, raw, reader);
+            let values = self.read_samples(g, c, raw, reader);
             // Read the time axis even when the values failed, so a probing
             // reader records both gaps in one pass.
             let timestamps = match master {
-                Some((mg, m)) => Self::cached_axis(axes, (mg, m, 0, u64::MAX), || {
-                    self.read_channel_values_as_f64(mg, m, false, reader)
-                }),
+                Some((mg, m)) => Self::axis(batch, (mg, m, 0, u64::MAX), || self.read_samples(mg, m, false, reader)),
                 None => Ok(Vec::new()),
             };
             // The channel's own error first, as `read` reports it.
@@ -763,11 +709,11 @@ impl MdfIndex {
             };
             return Ok(self.make_signal(g, c, timestamps, values));
         }
-        let (start, count) = self.cached_window(g, c, window, reader, windows)?;
-        let values = self.read_channel_values_window(g, c, start, count, raw, reader);
+        let (start, count) = self.window_of((g, c), window, reader, batch)?;
+        let values = self.read_window(g, c, (start, count), raw, reader);
         let timestamps = match self.filled_master(g, c)? {
-            Some((mg, m)) => Self::cached_axis(axes, (mg, m, start, count), || {
-                self.values_f64_window(mg, m, start, count, false, reader)
+            Some((mg, m)) => Self::axis(batch, (mg, m, start, count), || {
+                self.read_window(mg, m, (start, count), false, reader)
             }),
             None => Ok(Vec::new()),
         };
@@ -775,28 +721,26 @@ impl MdfIndex {
         Ok(self.make_signal(g, c, timestamps?, values))
     }
 
-    /// [`resolve_window`](Self::resolve_window) through `cache`: a time window
-    /// depends on the time axis searched, a record window only on the
+    /// [`resolve_window`](Self::resolve_window), once per `batch`: a time
+    /// window depends on the time axis searched, a record window only on the
     /// group's record count.
-    fn cached_window<R: ByteRangeReader<Error = MdfError>>(
+    fn window_of<R: ByteRangeReader<Error = MdfError>>(
         &self,
-        g: usize,
-        c: usize,
+        (g, c): (usize, usize),
         window: Window,
         reader: &mut R,
-        cache: &mut WindowCache,
+        batch: Option<&Batch>,
     ) -> Result<(u64, u64), MdfError> {
+        let Some(batch) = batch else {
+            return self.resolve_window(g, c, window, reader);
+        };
         let axis = match window {
             Window::Time(..) => self.time_axis_location(g, c),
             _ => None,
         };
         let key = (axis, self.window_records(g, c)?);
-        if let Some(&resolved) = cache.get(&key) {
-            return Ok(resolved);
-        }
-        let resolved = self.resolve_window(g, c, window, reader)?;
-        cache.insert(key, resolved);
-        Ok(resolved)
+        let resolved = batch.windows.get(key, || self.resolve_window(g, c, window, reader))?;
+        Ok(*resolved)
     }
 
     /// Bring the full time axis `axis` of `(mg, m)` to `records` samples. A
@@ -813,24 +757,21 @@ impl MdfIndex {
     ) -> Result<Vec<f64>, MdfError> {
         let (group, channel) = self.group_and_channel(mg, m)?;
         if channel.is_virtual() && axis.len() < records && (mg == g || group.record_count >= records as u64) {
-            let conversion = self.read_conversion(channel, reader, false)?;
-            let missing = Self::apply_to_indices(axis.len() as u64..records as u64, conversion.as_deref())?;
-            axis.extend(Self::vlsd_values_to_f64(missing));
+            self.extend_virtual_axis((mg, m), &mut axis, records as u64, reader)?;
         }
         Ok(axis)
     }
 
-    fn cached_axis(
-        axes: &mut AxisCache,
+    /// The time axis `key`, decoded once per `batch`.
+    fn axis(
+        batch: Option<&Batch>,
         key: (usize, usize, u64, u64),
         decode: impl FnOnce() -> Result<Vec<f64>, MdfError>,
     ) -> Result<Vec<f64>, MdfError> {
-        if let Some(axis) = axes.get(&key) {
-            return Ok(axis.clone());
+        match batch {
+            Some(batch) => Ok(batch.axes.get(key, decode)?.to_vec()),
+            None => decode(),
         }
-        let axis = decode()?;
-        axes.insert(key, axis.clone());
-        Ok(axis)
     }
 
     /// `read_many` over a URL: deferred conversions are fetched first through
@@ -908,11 +849,11 @@ impl MdfIndex {
         window: Window,
         reader: &mut R,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let mut cache = WindowCache::new();
+        let batch = Batch::new();
         let mut out = Vec::with_capacity(targets.len());
         let mut first_error = None;
         for &(g, c) in targets {
-            match self.cached_window(g, c, window, reader, &mut cache) {
+            match self.window_of((g, c), window, reader, Some(&batch)) {
                 Ok(resolved) => out.push(resolved),
                 Err(e) => {
                     first_error.get_or_insert(e);
@@ -1015,28 +956,10 @@ impl MdfIndex {
     ) -> Result<(u64, u64), MdfError> {
         let total = self.window_records(g, c)?;
         match window {
-            Window::All => Ok((0, self.records(&self.channel_groups[g])?.0)),
+            Window::All => Ok((0, self.records(&self.channel_groups[g])?)),
             Window::Records(start, count) => resolve_records(start, count, total),
             Window::Time(t_start, t_end) => self.record_window_for_time(g, c, t_start, t_end, reader),
         }
-    }
-
-    /// `f64` values of records `[start, start + count)` of `(g, c)`.
-    pub(crate) fn values_f64_window<R: ByteRangeReader<Error = MdfError>>(
-        &self,
-        g: usize,
-        c: usize,
-        start: u64,
-        count: u64,
-        raw: bool,
-        reader: &mut R,
-    ) -> Result<Vec<f64>, MdfError> {
-        // Straight to f64: the same values as `read_channel_values_window`
-        // mapped through `decoded_opt_to_f64`, without the `DecodedValue`s.
-        let (group, channel) = self.group_and_channel(g, c)?;
-        self.check_window(group, start, count)?;
-        let conversion = self.read_conversion(channel, reader, raw)?;
-        self.window_values_f64(group, channel, conversion.as_deref(), start, count, reader)
     }
 
     /// First and last value of the time axis of `(g, c)` (two single-record reads).
@@ -1047,7 +970,7 @@ impl MdfIndex {
         reader: &mut R,
     ) -> Result<Option<TimeRange>, MdfError> {
         let Some((mg, m)) = self.time_axis_location(g, c) else {
-            if self.records(&self.channel_groups[g])?.0 == 0 {
+            if self.records(&self.channel_groups[g])? == 0 {
                 return Ok(None);
             }
             let name = self.channel_groups[g].channels[c].name.clone().unwrap_or_default();
@@ -1055,14 +978,14 @@ impl MdfIndex {
                 "channel '{name}' has no master (time) channel"
             )));
         };
-        let n = self.records(&self.channel_groups[mg])?.0;
+        let n = self.records(&self.channel_groups[mg])?;
         if n == 0 {
             return Ok(None);
         }
-        let first = self.values_f64_window(mg, m, 0, 1, false, reader);
+        let first = self.read_window::<f64, _>(mg, m, (0, 1), false, reader);
         // Attempt the second read even when the first failed, so a probing
         // reader records both gaps in one pass.
-        let last = self.values_f64_window(mg, m, n - 1, 1, false, reader)?;
+        let last = self.read_window::<f64, _>(mg, m, (n - 1, 1), false, reader)?;
         Ok(Some(TimeRange {
             start: first?[0],
             end: last[0],
@@ -1072,7 +995,7 @@ impl MdfIndex {
     /// Memory-map a file source, naming it in the error when it cannot be
     /// opened and refusing it when its size differs from the indexed file.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn map_source_file(&self, path: &str) -> Result<memmap2::Mmap, MdfError> {
+    pub(super) fn map_source_file(&self, path: &str) -> Result<Arc<memmap2::Mmap>, MdfError> {
         if is_http_url(path) {
             #[cfg(not(feature = "http"))]
             return Err(MdfError::InvalidArgument(format!(
@@ -1090,13 +1013,12 @@ impl MdfIndex {
                  local file path or an http(s):// URL (e.g. a presigned S3 / GCS / Azure URL)"
             )));
         }
-        let file = std::fs::File::open(path).map_err(|e| {
+        let mmap = self.mapping.open(path.as_ref()).map_err(|e| {
             MdfError::IOError(std::io::Error::new(
                 e.kind(),
                 format!("cannot open source '{path}': {e}"),
             ))
         })?;
-        let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         check_resource_size(path, self.file_size, mmap.len() as u64)?;
         Ok(mmap)
     }
@@ -1140,43 +1062,6 @@ impl MdfIndex {
                 )?))
             }
         }
-    }
-
-    /// Decode a channel + its group master from the attached source.
-    fn read_signal(&self, g: usize, c: usize, raw: bool) -> Result<Signal, MdfError> {
-        let channel = &self.channel_groups[g].channels[c];
-        let (name, unit) = (channel.name.clone().unwrap_or_default(), channel.unit.clone());
-
-        // A file source is mapped once for the values and the time axis.
-        #[cfg(not(target_arch = "wasm32"))]
-        #[allow(irrefutable_let_patterns)] // `File` is the only source without `http`
-        if let Source::File(path) = self.require_source()? {
-            let mmap = self.map_source_file(path)?;
-            let values = self.read_channel_values_from_slice(g, c, raw, &mmap)?;
-            let timestamps = match self.master_location(g, c) {
-                Some((mg, m)) => self.read_channel_values_from_slice_as_f64(mg, m, false, &mmap)?,
-                None => Vec::new(),
-            };
-            return Ok(Signal {
-                name,
-                unit,
-                timestamps,
-                values,
-            });
-        }
-
-        let values = self.read_values_via_source(g, c, raw)?;
-        let timestamps = match self.master_location(g, c) {
-            Some((mg, m)) => self.read_values_f64_via_source(mg, m, false)?,
-            None => Vec::new(),
-        };
-
-        Ok(Signal {
-            name,
-            unit,
-            timestamps,
-            values,
-        })
     }
 
     /// Wrap `http` for a value read of `(g, c)`: a deferred conversion is
@@ -1226,57 +1111,6 @@ impl MdfIndex {
             }
         }
         Ok(source)
-    }
-
-    /// Read one channel's decoded values lazily through the attached source.
-    pub(crate) fn read_values_via_source(
-        &self,
-        g: usize,
-        c: usize,
-        raw: bool,
-    ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
-        #[cfg(target_arch = "wasm32")]
-        let _ = (g, c, raw);
-        match self.require_source()? {
-            #[cfg(not(target_arch = "wasm32"))]
-            Source::File(path) => {
-                let mmap = self.map_source_file(path)?;
-                self.read_channel_values_from_slice(g, c, raw, &mmap)
-            }
-            #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
-                "file sources are not available on wasm32".to_string(),
-            )),
-            #[cfg(feature = "http")]
-            Source::Url(url) => {
-                let http = self.http_source(url)?;
-                let mut cached = self.url_reader_with_conversion(http, g, c, raw, false)?;
-                self.read_channel_values(g, c, raw, &mut cached)
-            }
-        }
-    }
-
-    /// Read one channel's values as `f64` lazily through the attached source.
-    pub(crate) fn read_values_f64_via_source(&self, g: usize, c: usize, raw: bool) -> Result<Vec<f64>, MdfError> {
-        #[cfg(target_arch = "wasm32")]
-        let _ = (g, c, raw);
-        match self.require_source()? {
-            #[cfg(not(target_arch = "wasm32"))]
-            Source::File(path) => {
-                let mmap = self.map_source_file(path)?;
-                self.read_channel_values_from_slice_as_f64(g, c, raw, &mmap)
-            }
-            #[cfg(target_arch = "wasm32")]
-            Source::File(_) => Err(MdfError::BlockSerializationError(
-                "file sources are not available on wasm32".to_string(),
-            )),
-            #[cfg(feature = "http")]
-            Source::Url(url) => {
-                let http = self.http_source(url)?;
-                let mut cached = self.url_reader_with_conversion(http, g, c, raw, false)?;
-                self.read_channel_values_as_f64(g, c, raw, &mut cached)
-            }
-        }
     }
 }
 

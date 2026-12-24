@@ -121,19 +121,20 @@ impl<'a> ChannelGroup<'a> {
     /// No channel data is decoded; the returned channels simply reference the
     /// raw blocks.
     pub fn channels(&self) -> Vec<Channel<'a>> {
-        let mut channels = Vec::new();
-        for raw_channel in &self.raw_channel_group.raw_channels {
-            let channel = Channel::in_file(
-                &raw_channel.block,
-                self.raw_data_group,
-                self.raw_channel_group,
-                self.mmap,
-                self.file_groups,
-            );
-            channels.push(channel);
-        }
+        (0..self.raw_channel_group.raw_channels.len())
+            .map(|ci| self.channel_at(ci))
+            .collect()
+    }
 
-        channels
+    /// The channel at position `ci`.
+    pub(crate) fn channel_at(&self, ci: usize) -> Channel<'a> {
+        Channel::in_file(
+            &self.raw_channel_group.raw_channels[ci].block,
+            self.raw_data_group,
+            self.raw_channel_group,
+            self.mmap,
+            self.file_groups,
+        )
     }
 
     /// Find a channel in this group by name (first match).
@@ -176,8 +177,7 @@ impl<'a> ChannelGroup<'a> {
     /// [`read_at`](Self::read_at), with the channel's stored values (no
     /// conversion) when `raw`. The time axis is always physical.
     pub(crate) fn read_at_as(&self, ci: usize, raw: bool) -> Result<Signal, MdfError> {
-        let channels = self.channels();
-        let channel = &channels[ci];
+        let channel = self.channel_at(ci);
         let values = channel.decoded_values_as(raw)?;
         // First master wins (matches MdfIndex's master selection)
         let timestamps = match self.master_channel() {

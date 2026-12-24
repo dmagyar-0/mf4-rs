@@ -268,6 +268,10 @@ impl MdfIndex {
     /// Detach the data source.
     pub fn clear_source(&mut self) {
         self.source = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.mapping = Default::default();
+        }
     }
 
     /// The conversion `read` / `values` apply to channel `name`, fully

@@ -3,7 +3,7 @@
 
 use super::{DataBlockInfo, IndexedChannelGroup, MdfIndex};
 use crate::blocks::common::{BlockHeader, BlockParse};
-use crate::blocks::dz_block::DzBlock;
+use crate::blocks::dz_block::{DzBlock, InflatedAhead};
 use crate::error::MdfError;
 use crate::io::ByteRangeReader;
 use crate::parsing::record_stream::{RecordCarry, confirms_records};
@@ -32,9 +32,14 @@ impl BlockCheck {
         exact: true,
     };
 
+    pub(super) const SD: Self = BlockCheck {
+        id: Some("##SD"),
+        exact: true,
+    };
+
     /// The check for a group's `data_blocks` read on their own: an `##LD`
     /// list holds only `##DV` blocks.
-    pub(super) fn data(group: &IndexedChannelGroup) -> Self {
+    fn data(group: &IndexedChannelGroup) -> Self {
         if group.list_data {
             BlockCheck {
                 id: Some("##DV"),
@@ -93,26 +98,47 @@ impl MdfIndex {
                 end = b_end;
                 j += 1;
             }
-            let buf = match reader.read_range(start, end - start) {
+            let buf = match reader.read_range_cow(start, end - start) {
                 Ok(buf) if first_err.is_none() => buf,
                 Ok(_) => {
                     i = j;
                     continue;
                 }
-                Err(e) if reader.is_probing() => {
+                Err(e) => {
+                    if !reader.is_probing() {
+                        return Err(e);
+                    }
                     first_err.get_or_insert(e);
                     i = j;
                     continue;
                 }
-                Err(e) => return Err(e),
             };
-            for b in &blocks[i..j] {
+            // A block longer than the index says, to be read on its own.
+            let mut longer = None;
+            let mut inflated = InflatedAhead::new();
+            for (k, b) in blocks[i..j].iter().enumerate() {
                 let header_start = (b.file_offset - start) as usize;
                 let data_start = header_start + 24;
                 let header = buf.get(header_start..data_start);
                 if Self::is_dz_header(header) {
-                    let data = Self::read_inflated(reader, b, header.unwrap_or(&[]), buf.get(header_start..), check)?;
-                    f(&data)?;
+                    let len = BlockHeader::from_bytes(header.unwrap_or(&[]))?.block_len;
+                    let Some(raw) = usize::try_from(len)
+                        .ok()
+                        .and_then(|l| buf.get(header_start..)?.get(..l))
+                    else {
+                        longer = Some((i + k, true, b.file_offset, len));
+                        break;
+                    };
+                    let data = Self::parse_compressed(raw, check).and_then(|dz| {
+                        inflated.next(&dz, || {
+                            blocks[i + k + 1..j].iter().map_while(|b| {
+                                let raw = buf.get((b.file_offset - start) as usize..)?;
+                                Self::is_dz_header(raw.get(..24)).then_some(raw)?;
+                                Self::parse_compressed(raw, check).ok()
+                            })
+                        })
+                    });
+                    f(&Self::check_inflated(data, b, check)?)?;
                     continue;
                 }
                 let len = Self::verified_data_len(header, b, check.id)?;
@@ -125,13 +151,24 @@ impl MdfIndex {
                         Self::data_section_size(b)?
                     )));
                 }
-                match usize::try_from(len)
+                let data = usize::try_from(len)
                     .ok()
-                    .and_then(|l| buf.get(data_start..data_start.checked_add(l)?))
-                {
-                    Some(data) => f(data)?,
-                    None => f(&reader.read_range(b.file_offset + 24, len)?)?,
+                    .and_then(|l| buf.get(data_start..data_start.checked_add(l)?));
+                let Some(data) = data else {
+                    longer = Some((i + k, false, b.file_offset + 24, len));
+                    break;
+                };
+                f(data)?;
+            }
+            if let Some((k, compressed, from, len)) = longer {
+                drop(buf);
+                let bytes = reader.read_range_cow(from, len)?;
+                match compressed {
+                    true => f(&Self::inflate_block(&bytes, &blocks[k], check)?)?,
+                    false => f(&bytes)?,
                 }
+                i = k + 1;
+                continue;
             }
             i = j;
         }
@@ -208,22 +245,39 @@ impl MdfIndex {
     }
 
     /// The data section of the compressed block `block`, inflated from its
-    /// bytes `raw` (at least its whole block). `ids` are the block types it
-    /// may replace; with `exact` it must inflate to exactly the size the
-    /// index records (otherwise the block's own size wins, as for a header
-    /// whose length differs from an equal-length list's).
+    /// bytes `raw` (at least its whole block).
     pub(super) fn inflate_block(
         raw: &[u8],
         block: &DataBlockInfo,
-        ids: &[&str],
-        exact: bool,
+        check: BlockCheck,
     ) -> Result<std::sync::Arc<[u8]>, MdfError> {
+        let data = Self::parse_compressed(raw, check).and_then(|dz| dz.decompress_shared());
+        Self::check_inflated(data, block, check)
+    }
+
+    /// The `##DZ` block at the start of `raw`, if it replaces one of the
+    /// block types `check` accepts.
+    fn parse_compressed(raw: &[u8], check: BlockCheck) -> Result<DzBlock<'_>, MdfError> {
         let dz = DzBlock::from_bytes(raw)?;
-        dz.info().expect_org(ids)?;
-        let data = dz.decompress_shared().map_err(|e| {
+        dz.info().expect_org(Self::check_ids(check))?;
+        Ok(dz)
+    }
+
+    /// `data`, inflated from `block`. A block indexed as compressed must
+    /// inflate to the size it declared at build time. One indexed as
+    /// uncompressed (a fragment of an equal-length list, sized without
+    /// reading its header) is held to the derived size only where
+    /// uncompressed blocks are (`exact`); otherwise its own size wins, as for
+    /// a header whose length differs from the list's.
+    fn check_inflated(
+        data: Result<std::sync::Arc<[u8]>, MdfError>,
+        block: &DataBlockInfo,
+        check: BlockCheck,
+    ) -> Result<std::sync::Arc<[u8]>, MdfError> {
+        let data = data.map_err(|e| {
             MdfError::BlockSerializationError(format!("compressed data block at offset {}: {e}", block.file_offset))
         })?;
-        if exact && data.len() as u64 != Self::data_section_size(block)? {
+        if (check.exact || block.is_compressed) && data.len() as u64 != Self::data_section_size(block)? {
             return Err(MdfError::BlockSerializationError(format!(
                 "compressed data block at offset {} inflates to {} bytes but the index expects {} \
                  (inconsistent file; rebuild the index)",
@@ -240,6 +294,7 @@ impl MdfIndex {
         match check.id {
             Some("##DV") => &["##DV"],
             Some("##DI") => &["##DI"],
+            Some("##SD") => &["##SD"],
             _ => &["##DT", "##DV"],
         }
     }
@@ -247,28 +302,6 @@ impl MdfIndex {
     /// `true` when `header` (a block's first 24 bytes) is a `##DZ` header.
     fn is_dz_header(header: Option<&[u8]>) -> bool {
         header.is_some_and(|h| h.starts_with(b"##DZ"))
-    }
-
-    /// Read and inflate the `##DZ` block at `block.file_offset` whose header
-    /// is `header` (`raw_from` holds the block's bytes when already read).
-    fn read_inflated<R: ByteRangeReader<Error = MdfError>>(
-        reader: &mut R,
-        block: &DataBlockInfo,
-        header: &[u8],
-        raw_from: Option<&[u8]>,
-        check: BlockCheck,
-    ) -> Result<std::sync::Arc<[u8]>, MdfError> {
-        let len = BlockHeader::from_bytes(header)?.block_len;
-        let ids = Self::check_ids(check);
-        // A block indexed as compressed must inflate to the size it declared
-        // at build time. One indexed as uncompressed (a fragment of an
-        // equal-length list, sized without reading its header) is held to
-        // the derived size only where uncompressed blocks are (`exact`).
-        let exact = check.exact || block.is_compressed;
-        match usize::try_from(len).ok().and_then(|l| raw_from?.get(..l)) {
-            Some(raw) => Self::inflate_block(raw, block, ids, exact),
-            None => Self::inflate_block(&reader.read_range(block.file_offset, len)?, block, ids, exact),
-        }
     }
 
     /// Call `f` with the records `[start, start + count)` of the stream formed
@@ -338,17 +371,19 @@ impl MdfIndex {
             if first.is_compressed {
                 // A compressed block is read and inflated whole; the window
                 // takes its part of the original data.
-                match reader.read_range(first.file_offset, first.size) {
+                match reader.read_range_cow(first.file_offset, first.size) {
                     Ok(raw) if first_err.is_none() => {
-                        let data = Self::inflate_block(&raw, first, Self::check_ids(check), true)?;
+                        let data = Self::inflate_block(&raw, first, check)?;
                         let (from, to) = (first_rel as usize, (first_rel + first_len) as usize);
                         records.feed(&data[from..to], &mut f)?;
                     }
                     Ok(_) => {}
-                    Err(e) if reader.is_probing() => {
+                    Err(e) => {
+                        if !reader.is_probing() {
+                            return Err(e);
+                        }
                         first_err.get_or_insert(e);
                     }
-                    Err(e) => return Err(e),
                 }
                 i += 1;
                 continue;
@@ -384,13 +419,17 @@ impl MdfIndex {
             };
             // Both reads are attempted even when the first fails, so a probing
             // reader records both gaps in one pass.
-            let data = reader.read_range(base, end - base);
             let header = if first_rel == 0 {
                 Ok(None)
             } else {
                 reader.read_range(first.file_offset, 24).map(Some)
             };
-            let read = data.and_then(|buf| header.map(|h| (buf, h)));
+            let probing = reader.is_probing();
+            let data = reader.read_range_cow(base, end - base);
+            // A block indexed as uncompressed (a derived fragment) but stored
+            // compressed, to be read and inflated whole.
+            let mut compressed = None;
+            let read = header.and_then(|h| Ok((data?, h)));
             match read {
                 Ok((buf, first_header)) if first_err.is_none() => {
                     if buf.len() as u64 != end - base {
@@ -409,23 +448,8 @@ impl MdfIndex {
                             }
                         };
                         if Self::is_dz_header(header) {
-                            // Indexed as uncompressed (a derived fragment) but
-                            // stored compressed: inflate it whole.
-                            let data = Self::read_inflated(reader, block, header.unwrap_or(&[]), None, check)?;
-                            let slice = usize::try_from(rel + len)
-                                .ok()
-                                .and_then(|end| data.get(rel as usize..end));
-                            let Some(slice) = slice else {
-                                return Err(MdfError::BlockSerializationError(format!(
-                                    "compressed data block at offset {} holds {} data bytes but the index \
-                                     expects {} (inconsistent file; rebuild the index)",
-                                    block.file_offset,
-                                    data.len(),
-                                    rel + len
-                                )));
-                            };
-                            records.feed(slice, &mut f)?;
-                            continue;
+                            compressed = Some((i + k, BlockHeader::from_bytes(header.unwrap_or(&[]))?.block_len));
+                            break;
                         }
                         let real_len = Self::verified_data_len(header, block, check.id)?;
                         if rel + len > real_len || (check.exact && real_len != Self::data_section_size(block)?) {
@@ -446,10 +470,29 @@ impl MdfIndex {
                     }
                 }
                 Ok(_) => {}
-                Err(e) if reader.is_probing() => {
+                Err(e) if probing => {
                     first_err.get_or_insert(e);
                 }
                 Err(e) => return Err(e),
+            }
+            if let Some((k, stored)) = compressed {
+                let (block, rel, len) = pieces[k];
+                let data = Self::inflate_block(&reader.read_range_cow(block.file_offset, stored)?, block, check)?;
+                let slice = usize::try_from(rel + len)
+                    .ok()
+                    .and_then(|end| data.get(rel as usize..end));
+                let Some(slice) = slice else {
+                    return Err(MdfError::BlockSerializationError(format!(
+                        "compressed data block at offset {} holds {} data bytes but the index \
+                         expects {} (inconsistent file; rebuild the index)",
+                        block.file_offset,
+                        data.len(),
+                        rel + len
+                    )));
+                };
+                records.feed(slice, &mut f)?;
+                i = k + 1;
+                continue;
             }
             i = j;
         }
@@ -474,7 +517,26 @@ impl MdfIndex {
     /// Whether `group` has no records, whatever else it may lack (a recording
     /// that was never started has no data link and no signal data).
     pub(super) fn holds_no_records(group: &IndexedChannelGroup) -> bool {
-        Self::checked_record_size(group).is_err() || matches!(Self::stored_records(group), Ok(0))
+        Self::checked_record_size(group).is_err() || Self::holds_records(group, 1).is_ok_and(|any| !any)
+    }
+
+    /// Whether the data blocks of `group` hold at least `count` records.
+    /// Looks only at as many blocks as that takes.
+    pub(super) fn holds_records(group: &IndexedChannelGroup, count: u64) -> Result<bool, MdfError> {
+        Self::checked_record_size(group)?;
+        let holds = |blocks: &[DataBlockInfo], size: u64| -> Result<bool, MdfError> {
+            let wanted = count.saturating_mul(size);
+            let mut bytes = 0u64;
+            for block in blocks {
+                if bytes >= wanted {
+                    break;
+                }
+                bytes = bytes.saturating_add(Self::data_section_size(block)?);
+            }
+            Ok(bytes >= wanted)
+        };
+        Ok(holds(&group.data_blocks, group.data_stream_record_size())?
+            && (!group.separate_invalidation() || holds(&group.invalidation_blocks, group.invalidation_bytes as u64)?))
     }
 
     /// Records held by a group's data blocks: the blocks form one byte
@@ -638,7 +700,7 @@ impl MdfIndex {
         Ok(())
     }
 
-    /// Number of records of `group`, and whether stored data confirms it.
+    /// Number of records of `group`.
     ///
     /// The same rule as the in-memory reader (`RawDataGroup::records`): the
     /// whole records in the data blocks, whatever the group's cycle count
@@ -646,73 +708,45 @@ impl MdfIndex {
     /// bytes per record (a virtual time channel) has only its cycle count; it
     /// is limited to the records of the first group that uses it as its
     /// master and does store data.
-    pub(super) fn records(&self, group: &IndexedChannelGroup) -> Result<(u64, bool), MdfError> {
-        if group.data_stream_record_size() + group.stored_invalidation_bytes() as u64 > 0 {
-            let records = Self::stored_records(group)?;
-            return Ok((records, Self::confirmed(group, records)));
+    pub(super) fn records(&self, group: &IndexedChannelGroup) -> Result<u64, MdfError> {
+        if Self::stores_records(group) {
+            return Self::stored_records(group);
         }
-        let user = self
-            .channel_groups
-            .iter()
-            .position(|g| std::ptr::eq(g, group))
-            .and_then(|me| {
-                self.channel_groups
-                    .iter()
-                    .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
-                    .find_map(|g| Self::stored_records(g).ok().map(|n| (g, n)))
-            });
-        Ok(match user {
-            Some((user, records)) => {
-                let records = group.record_count.min(records);
-                (records, Self::confirmed(user, records))
-            }
-            None => (group.record_count, false),
+        Ok(match self.user_of(group) {
+            Some((_, records)) => group.record_count.min(records),
+            None => group.record_count,
         })
+    }
+
+    /// Whether stored data confirms that `group` has the
+    /// [`records`](Self::records) it claims.
+    pub(super) fn records_confirmed(&self, group: &IndexedChannelGroup) -> Result<bool, MdfError> {
+        let records = self.records(group)?;
+        if Self::stores_records(group) {
+            return Ok(Self::confirmed(group, records));
+        }
+        Ok(self
+            .user_of(group)
+            .is_some_and(|(user, _)| Self::confirmed(user, records)))
+    }
+
+    pub(super) fn stores_records(group: &IndexedChannelGroup) -> bool {
+        group.data_stream_record_size() + group.stored_invalidation_bytes() as u64 > 0
+    }
+
+    /// The first group with data whose time axis is in `group`, and its
+    /// number of records.
+    fn user_of(&self, group: &IndexedChannelGroup) -> Option<(&IndexedChannelGroup, u64)> {
+        let me = self.channel_groups.iter().position(|g| std::ptr::eq(g, group))?;
+        self.channel_groups
+            .iter()
+            .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
+            .find_map(|g| Self::stored_records(g).ok().map(|n| (g, n)))
     }
 
     fn confirmed(group: &IndexedChannelGroup, records: u64) -> bool {
         let stored = group.data_blocks.iter().fold(0u64, |n, b| n.saturating_add(b.size));
         confirms_records(records, stored, group.data_blocks.iter().any(|b| b.is_compressed))
-    }
-
-    /// `true` when a data block of `group` is compressed — indexed as such,
-    /// or a derived fragment whose header in `file_data` turns out to be
-    /// `##DZ`: such groups are read (and inflated) by the reader path.
-    pub(super) fn has_compressed_blocks(group: &IndexedChannelGroup, file_data: &[u8]) -> bool {
-        group.data_blocks.iter().any(|b| {
-            b.is_compressed
-                || usize::try_from(b.file_offset)
-                    .ok()
-                    .is_some_and(|o| Self::is_dz_header(file_data.get(o..o.saturating_add(24))))
-        })
-    }
-
-    /// Slice a data block from file_data, skipping the 24-byte block header.
-    /// Uses checked arithmetic so a forged offset/size errors instead of
-    /// wrapping or panicking.
-    pub(super) fn slice_data_block<'a>(
-        file_data: &'a [u8],
-        data_block: &DataBlockInfo,
-        check: BlockCheck,
-    ) -> Result<&'a [u8], MdfError> {
-        Self::data_section_size(data_block)?;
-        let too_short = |expected: usize| MdfError::TooShortBuffer {
-            actual: file_data.len(),
-            expected,
-            file: file!(),
-            line: line!(),
-        };
-        let data_start = usize::try_from(data_block.file_offset)
-            .ok()
-            .and_then(|o| o.checked_add(24))
-            .ok_or_else(|| too_short(usize::MAX))?;
-        // The block header's own length wins over the indexed size.
-        let data_len = Self::verified_data_len(file_data.get(data_start - 24..data_start), data_block, check.id)?;
-        let data_end = usize::try_from(data_len)
-            .ok()
-            .and_then(|l| data_start.checked_add(l))
-            .ok_or_else(|| too_short(usize::MAX))?;
-        file_data.get(data_start..data_end).ok_or_else(|| too_short(data_end))
     }
 }
 

@@ -179,6 +179,8 @@ impl IndexParts {
             attachment_error: attachment_error.map(|e| e.to_string()),
             sources: self.sources.sources,
             source: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            mapping: Default::default(),
         })
     }
 }

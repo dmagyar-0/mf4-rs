@@ -33,6 +33,7 @@ pub mod types;
 mod value;
 pub mod writer;
 
+mod parallel;
 pub mod parsing {
     pub mod decoder;
     pub mod mdf_file;
@@ -40,6 +41,7 @@ pub mod parsing {
     pub mod raw_channel_group;
     pub mod raw_data_group;
     pub(crate) mod reader_walk;
+    pub(crate) mod record_decoder;
     pub(crate) mod record_stream;
     pub mod source_info;
 }

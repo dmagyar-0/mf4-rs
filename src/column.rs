@@ -87,7 +87,7 @@ use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::metadata_block::MetadataBlock;
 use crate::error::MdfError;
-use crate::io::ByteRangeReader;
+use crate::io::{BorrowedSliceReader, ByteRangeReader};
 
 /// Default payload size of one data block (4 MiB).
 pub const DEFAULT_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
@@ -290,7 +290,7 @@ pub fn to_column_oriented(
 
 /// Convert an in-memory MDF file into an in-memory column-oriented file.
 pub fn to_column_oriented_bytes(input: &[u8], options: &ColumnOptions) -> Result<(Vec<u8>, ColumnReport), MdfError> {
-    let mut reader = SliceReader { data: input };
+    let mut reader = BorrowedSliceReader { data: input };
     let mut out = Vec::new();
     let report = to_column_oriented_with(&mut reader, &mut out, options)?;
     Ok((out, report))
@@ -372,28 +372,6 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 
 fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
-/// Borrowing in-memory reader.
-struct SliceReader<'a> {
-    data: &'a [u8],
-}
-
-impl ByteRangeReader for SliceReader<'_> {
-    type Error = MdfError;
-
-    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
-        let end = offset
-            .checked_add(length)
-            .filter(|&e| e <= self.data.len() as u64)
-            .ok_or(MdfError::TooShortBuffer {
-                actual: self.data.len(),
-                expected: offset.saturating_add(length).min(usize::MAX as u64) as usize,
-                file: file!(),
-                line: line!(),
-            })?;
-        Ok(self.data[offset as usize..end as usize].to_vec())
-    }
 }
 
 /// A raw block split into its parts.

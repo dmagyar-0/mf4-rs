@@ -28,7 +28,7 @@ use crate::fragments::{FragmentRangeReader, FragmentStore, RecordingRangeReader,
 use crate::index::{ByteRangeReader, MdfIndex};
 use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
-use crate::types::{ConversionInfo, GroupRef, ReadOptions};
+use crate::types::{ConversionInfo, GroupRef, ReadOptions, Window};
 use crate::writer::MdfWriter;
 
 /// Largest integer exactly representable as a JS `number` (2^53 - 1).
@@ -719,7 +719,8 @@ impl WasmMdfIndex {
         };
         let result = (|| {
             let (start, count) = self.index.resolve_window(g, c, window, &mut reader)?;
-            let signal = crate::index::read_signal_window(&self.index, g, c, start, count, options.raw, &mut reader)?;
+            let window = Window::Records(start, Some(count));
+            let signal = self.index.read_at(g, c, window, options.raw, &mut reader)?;
             Ok::<_, MdfError>((start, count, signal))
         })();
 
@@ -765,11 +766,7 @@ impl WasmMdfIndex {
             misses: Vec::new(),
             whole_request: true,
         };
-        let result = (|| {
-            let (start, count) = self.index.resolve_window(g, c, window, &mut reader)?;
-            self.index
-                .values_f64_window(g, c, start, count, options.raw, &mut reader)
-        })();
+        let result = self.index.values_at(g, c, window, options.raw, &mut reader);
         gap_step(reader.misses, result, "values", |values| {
             Ok(Float64Array::from(values.as_slice()).into())
         })

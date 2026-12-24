@@ -80,7 +80,7 @@ impl MdfIndex {
                 start_record, record_count
             ))
         })?;
-        let total = self.records(group)?.0;
+        let total = self.records(group)?;
         if end_record > total {
             return Err(MdfError::BlockSerializationError(format!(
                 "Record range starting at {start_record} for {record_count} records exceeds total records {total}"
@@ -99,7 +99,7 @@ impl MdfIndex {
         group: &IndexedChannelGroup,
         channel: &IndexedChannel,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        self.calculate_channel_byte_ranges_for_records(group, channel, 0, self.records(group)?.0)
+        self.calculate_channel_byte_ranges_for_records(group, channel, 0, self.records(group)?)
     }
 
     /// Calculate byte ranges for a regular channel for a specific record range

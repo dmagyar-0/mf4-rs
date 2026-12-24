@@ -19,8 +19,6 @@ pub use crate::io::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::io::{FileRangeReader, MmapRangeReader};
 pub use read::MdfReader;
-#[cfg(feature = "wasm")]
-pub(crate) use read::read_signal_window;
 
 use crate::blocks::common::{BlockHeader, DataType};
 use crate::blocks::conversion::ConversionBlock;
@@ -457,4 +455,8 @@ pub struct MdfIndex {
     /// serialized — an index file is portable; the source is environment-local.
     #[serde(skip)]
     pub source: Option<Source>,
+    /// The mapping of a file [`source`](Self::source).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub(crate) mapping: crate::mapping::KeptMapping,
 }

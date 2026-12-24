@@ -8,6 +8,8 @@ mod http;
 #[cfg(feature = "http")]
 pub use http::HttpRangeReader;
 
+use std::borrow::Cow;
+
 use crate::error::MdfError;
 
 /// Trait for reading byte ranges from different sources (files, HTTP, etc.)
@@ -17,6 +19,12 @@ pub trait ByteRangeReader {
     /// Read bytes from the specified range
     /// Returns the requested bytes or an error
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error>;
+
+    /// [`read_range`](Self::read_range) for bytes that are only looked at: a
+    /// reader that holds the file in memory lends them instead of copying.
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, Self::Error> {
+        self.read_range(offset, length).map(Cow::Owned)
+    }
 
     /// Read an *optional* metadata range that the walk can proceed without.
     ///
@@ -52,6 +60,14 @@ pub trait ByteRangeReader {
 pub(crate) fn is_gap<R: ByteRangeReader<Error = MdfError>>(reader: &R, error: &MdfError) -> bool {
     // Past the end of the file (`BoundedReader`): no pass will have them.
     reader.is_probing() && !matches!(error, MdfError::TooShortBuffer { .. })
+}
+
+/// `length` bytes of `data` at `offset`. A forged range is an error.
+fn slice_range(data: &[u8], offset: u64, length: u64) -> Result<&[u8], MdfError> {
+    offset
+        .checked_add(length)
+        .and_then(|end| data.get(usize::try_from(offset).ok()?..usize::try_from(end).ok()?))
+        .ok_or_else(|| MdfError::too_short(data.len(), offset.saturating_add(length)))
 }
 
 /// Local file reader implementation.
@@ -110,7 +126,7 @@ impl ByteRangeReader for FileRangeReader {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct MmapRangeReader {
-    pub(crate) mmap: memmap2::Mmap,
+    pub(crate) mmap: std::sync::Arc<memmap2::Mmap>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -124,7 +140,7 @@ impl MmapRangeReader {
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
         let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
         let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
-        Ok(Self { mmap })
+        Ok(Self { mmap: mmap.into() })
     }
 }
 
@@ -133,19 +149,11 @@ impl ByteRangeReader for MmapRangeReader {
     type Error = MdfError;
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
-        // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
-            Some(end) if end <= self.mmap.len() => end,
-            _ => {
-                return Err(MdfError::TooShortBuffer {
-                    actual: self.mmap.len(),
-                    expected: offset.saturating_add(length).min(usize::MAX as u64) as usize,
-                    file: file!(),
-                    line: line!(),
-                });
-            }
-        };
-        Ok(self.mmap[offset as usize..end].to_vec())
+        slice_range(&self.mmap, offset, length).map(<[u8]>::to_vec)
+    }
+
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, Self::Error> {
+        slice_range(&self.mmap, offset, length).map(Cow::Borrowed)
     }
 }
 
@@ -174,19 +182,11 @@ impl ByteRangeReader for SliceRangeReader {
     type Error = MdfError;
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
-        // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
-            Some(end) if end <= self.data.len() => end,
-            _ => {
-                return Err(MdfError::TooShortBuffer {
-                    actual: self.data.len(),
-                    expected: offset.saturating_add(length).min(usize::MAX as u64) as usize,
-                    file: file!(),
-                    line: line!(),
-                });
-            }
-        };
-        Ok(self.data[offset as usize..end].to_vec())
+        slice_range(&self.data, offset, length).map(<[u8]>::to_vec)
+    }
+
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, Self::Error> {
+        slice_range(&self.data, offset, length).map(Cow::Borrowed)
     }
 }
 
@@ -201,19 +201,11 @@ impl<'a> ByteRangeReader for BorrowedSliceReader<'a> {
     type Error = MdfError;
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
-        // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
-            Some(end) if end <= self.data.len() => end,
-            _ => {
-                return Err(MdfError::TooShortBuffer {
-                    actual: self.data.len(),
-                    expected: offset.saturating_add(length).min(usize::MAX as u64) as usize,
-                    file: file!(),
-                    line: line!(),
-                });
-            }
-        };
-        Ok(self.data[offset as usize..end].to_vec())
+        slice_range(self.data, offset, length).map(<[u8]>::to_vec)
+    }
+
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, Self::Error> {
+        slice_range(self.data, offset, length).map(Cow::Borrowed)
     }
 }
 
@@ -270,6 +262,11 @@ impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for BoundedReader<'_,
         self.inner.read_range(offset, length)
     }
 
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, MdfError> {
+        self.check(offset, length)?;
+        self.inner.read_range_cow(offset, length)
+    }
+
     fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
         self.check(offset, length)?;
         self.inner.read_range_optional(offset, length)
@@ -291,12 +288,6 @@ impl<R: ByteRangeReader<Error = MdfError>> std::fmt::Debug for CachingRangeReade
 }
 
 impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
-    /// The wrapped reader.
-    #[cfg(feature = "http")]
-    pub(crate) fn inner_mut(&mut self) -> &mut R {
-        &mut self.inner
-    }
-
     /// The wrapped reader and every cached chunk as `(offset, bytes)`.
     #[cfg(feature = "http")]
     pub(crate) fn into_parts(self) -> (R, Vec<(u64, Vec<u8>)>) {

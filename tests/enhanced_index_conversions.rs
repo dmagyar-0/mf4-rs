@@ -299,15 +299,13 @@ fn test_index_serialization_with_resolved_data() -> Result<(), MdfError> {
         invalidation_blocks: Vec::new(),
     };
 
-    let index = MdfIndex {
-        file_size: 1024,
-        start_time_ns: None,
-        channel_groups: vec![indexed_group],
-        attachments: Vec::new(),
-        attachment_error: None,
-        sources: Vec::new(),
-        source: None,
-    };
+    // Any index will do; its group is replaced.
+    let path = temp_index_path.with_extension("mf4");
+    let mut writer = MdfWriter::new(path.to_str().unwrap())?;
+    writer.init_mdf_file()?;
+    writer.finalize()?;
+    let mut index = MdfIndex::from_file(path.to_str().unwrap())?;
+    index.channel_groups = vec![indexed_group];
 
     // Test serialization
     index.save(temp_index_path.to_str().unwrap())?;

@@ -18,6 +18,8 @@
 
 use std::fs::File;
 use std::io::Result;
+use std::path::Path;
+use std::sync::Arc;
 
 use memmap2::{Mmap, MmapMut};
 
@@ -34,4 +36,64 @@ pub(crate) fn map_mut(file: &File) -> Result<MmapMut> {
     // SAFETY: as in `map`. The only user (`MmapWriter`) owns both the file
     // handle and the mapping, and sets the length before mapping.
     unsafe { MmapMut::map_mut(file) }
+}
+
+/// The mapping of the file opened last, for a source that is read many times.
+///
+/// Every use asks the system whether the path still names the same, unchanged
+/// file, and maps it again when it does not. Only Unix keeps the mapping: on
+/// Windows a mapped file cannot be replaced or deleted.
+#[derive(Default)]
+pub(crate) struct KeptMapping {
+    #[cfg(unix)]
+    kept: std::sync::Mutex<Option<(FileState, Arc<Mmap>)>>,
+}
+
+/// Device, inode, size, and the times of the last change of a file's content
+/// and of its inode (seconds, nanoseconds). A mapped file keeps its inode, so
+/// another file cannot have the same one.
+#[cfg(unix)]
+type FileState = (u64, u64, u64, [i64; 4]);
+
+impl KeptMapping {
+    /// The file at `path`, mapped for reading.
+    #[cfg(unix)]
+    pub(crate) fn open(&self, path: &Path) -> Result<Arc<Mmap>> {
+        use std::os::unix::fs::MetadataExt;
+        let state = |m: std::fs::Metadata| {
+            let times = [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()];
+            (m.dev(), m.ino(), m.size(), times)
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((mapped, mmap)) = &*kept
+            && std::fs::metadata(path).is_ok_and(|m| state(m) == *mapped)
+        {
+            return Ok(mmap.clone());
+        }
+        *kept = None;
+        let file = File::open(path)?;
+        let opened = state(file.metadata()?);
+        let mmap = Arc::new(map(&file)?);
+        *kept = Some((opened, mmap.clone()));
+        Ok(mmap)
+    }
+
+    /// The file at `path`, mapped for reading.
+    #[cfg(not(unix))]
+    pub(crate) fn open(&self, path: &Path) -> Result<Arc<Mmap>> {
+        map(&File::open(path)?).map(Arc::new)
+    }
+}
+
+impl Clone for KeptMapping {
+    /// A clone maps the file itself.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for KeptMapping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptMapping")
+    }
 }

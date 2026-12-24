@@ -2,18 +2,16 @@ use std::borrow::Cow;
 
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::common::read_string_block;
-use crate::blocks::conversion::{ConversionBlock, ConversionType};
+use crate::blocks::conversion::ConversionBlock;
 use crate::error::MdfError;
-use crate::parsing::decoder::{
-    DecodedValue, check_value_validity, decode_channel_value, decode_f64_from_record, vlsd_offset,
-};
+use crate::parsing::decoder::DecodedValue;
 use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::record_decoder::{RecordDecoder, RecordParts, Sample};
 use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::parsing::source_info::SourceInfo;
-use crate::signal::decoded_opt_to_f64;
 
 /// High level handle for a single channel within a group.
 ///
@@ -154,7 +152,7 @@ impl<'a> Channel<'a> {
     /// the conversion when `raw`.
     pub(crate) fn decoded_values_as(&self, raw: bool) -> Result<Vec<Option<DecodedValue>>, MdfError> {
         let prepared = self.prepare(raw)?;
-        prepared.decoded(0, prepared.record_count())
+        prepared.samples(0, prepared.record_count())
     }
 
     /// Decode all samples as **physical** f64 values.
@@ -173,7 +171,7 @@ impl<'a> Channel<'a> {
     /// when `raw`.
     pub(crate) fn values_as(&self, raw: bool) -> Result<Vec<f64>, MdfError> {
         let prepared = self.prepare(raw)?;
-        prepared.values(0, prepared.record_count())
+        prepared.samples(0, prepared.record_count())
     }
 
     /// Locate this channel's records (and, for a VLSD channel, its signal
@@ -202,25 +200,33 @@ impl<'a> Channel<'a> {
                 None => None,
             },
         };
-        let linear = conversion.as_deref().and_then(|c| {
-            (c.cc_type == ConversionType::Linear && c.cc_val.len() >= 2).then(|| (c.cc_val[0], c.cc_val[1]))
-        });
-        let has_conversion = conversion
-            .as_deref()
-            .is_some_and(|c| c.cc_type != ConversionType::Identity);
+        let (id, data) = (
+            self.raw_data_group.block.record_id_len as usize,
+            self.raw_channel_group.block.samples_byte_nr,
+        );
+        let parts = RecordParts {
+            id,
+            data,
+            invalidation: match &records {
+                Records::Virtual { .. } => 0,
+                Records::Fixed(sections) | Records::Vlsd(sections, _) => sections
+                    .record_length()
+                    .saturating_sub(id.saturating_add(data as usize)),
+            },
+        };
         Ok(PreparedChannel {
-            block,
-            record_id_len: self.raw_data_group.block.record_id_len as usize,
-            cg_data_bytes: self.raw_channel_group.block.samples_byte_nr,
-            has_invalidation: self
-                .raw_data_group
-                .stored_invalidation_bytes(self.raw_channel_group, self.mmap)?
-                > 0,
-            all_invalid: block.flags & 0x01 != 0,
             records,
-            conversion,
-            linear,
-            has_conversion,
+            decoder: RecordDecoder::new(Cow::Borrowed(block), parts, conversion),
+        })
+    }
+
+    /// [`prepare`](Self::prepare) a master channel to look up the times of
+    /// records: whether a time is flagged as invalid does not matter.
+    pub(crate) fn prepare_times(&self) -> Result<PreparedChannel<'a>, MdfError> {
+        let PreparedChannel { records, decoder } = self.prepare(false)?;
+        Ok(PreparedChannel {
+            records,
+            decoder: decoder.ignoring_validity(),
         })
     }
 
@@ -264,15 +270,8 @@ enum Records<'a> {
 /// [`Channel::prepare`]). Used for whole reads, windows and the single-record
 /// probes of a time-window search alike, so they all decode identically.
 pub(crate) struct PreparedChannel<'a> {
-    block: &'a ChannelBlock,
-    record_id_len: usize,
-    cg_data_bytes: u32,
-    has_invalidation: bool,
-    all_invalid: bool,
     records: Records<'a>,
-    conversion: Option<Cow<'a, ConversionBlock>>,
-    linear: Option<(f64, f64)>,
-    has_conversion: bool,
+    decoder: RecordDecoder<'a>,
 }
 
 impl PreparedChannel<'_> {
@@ -284,25 +283,8 @@ impl PreparedChannel<'_> {
         }
     }
 
-    /// The conversion applied to `value` (none for a raw read).
-    fn physical(&self, value: DecodedValue) -> Result<DecodedValue, MdfError> {
-        match &self.conversion {
-            Some(conversion) => conversion.apply_decoded(value, &[]),
-            None => Ok(value),
-        }
-    }
-
-    /// `false` when `record`'s sample is flagged invalid.
-    #[inline(always)]
-    fn is_valid(&self, record: &[u8]) -> bool {
-        !self.all_invalid
-            && (!self.has_invalidation
-                || check_value_validity(record, self.record_id_len, self.cg_data_bytes, self.block))
-    }
-
-    /// Decoded (and converted) values of records `[start, end)`; `None` marks
-    /// an invalid or undecodable sample.
-    pub(crate) fn decoded(&self, start: u64, end: u64) -> Result<Vec<Option<DecodedValue>>, MdfError> {
+    /// The (converted) samples of records `[start, end)`.
+    pub(crate) fn samples<T: Sample>(&self, start: u64, end: u64) -> Result<Vec<T>, MdfError> {
         let end = end.min(self.record_count());
         let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
         match &self.records {
@@ -310,78 +292,15 @@ impl PreparedChannel<'_> {
                 if !backed && end.saturating_sub(start) > MAX_UNBACKED_RECORDS {
                     return Err(unbacked_records_error(end - start));
                 }
-                for i in start..end {
-                    out.push(Some(self.physical(DecodedValue::UnsignedInteger(i))?));
-                }
+                self.decoder.decode_positions(start..end, &mut out)?;
             }
-            Records::Fixed(sections) => sections.for_each(start, end, |record| {
-                out.push(match self.is_valid(record) {
-                    true => match decode_channel_value(record, self.record_id_len, self.block) {
-                        Some(value) => Some(self.physical(value)?),
-                        None => None,
-                    },
-                    false => None,
-                });
-                Ok(())
-            })?,
+            Records::Fixed(sections) => {
+                sections.for_each_run(start, end, |run| self.decoder.decode_run(run, &mut out))?;
+            }
             Records::Vlsd(sections, stream) => sections.for_each(start, end, |record| {
-                out.push(self.vlsd_value(record, stream)?);
-                Ok(())
-            })?,
-        }
-        Ok(out)
-    }
-
-    /// The value a VLSD record's offset points at, `None` when invalid.
-    fn vlsd_value(&self, record: &[u8], stream: &VlsdStream<'_>) -> Result<Option<DecodedValue>, MdfError> {
-        if !self.is_valid(record) {
-            return Ok(None);
-        }
-        let payload = stream.entry(vlsd_offset(self.block, record, self.record_id_len)?)?;
-        match decode_channel_value(&payload, 0, self.block) {
-            Some(value) => Ok(Some(self.physical(value)?)),
-            None => Ok(None),
-        }
-    }
-
-    /// Physical `f64` values of records `[start, end)`; invalid and
-    /// non-numeric samples are `NaN`.
-    pub(crate) fn values(&self, start: u64, end: u64) -> Result<Vec<f64>, MdfError> {
-        let Records::Fixed(sections) = &self.records else {
-            // Virtual and VLSD values go through the decoded path.
-            return Ok(self.decoded(start, end)?.iter().map(decoded_opt_to_f64).collect());
-        };
-        let end = end.min(self.record_count());
-        let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
-        let (record_id_len, block) = (self.record_id_len, self.block);
-        match (self.linear, self.has_conversion) {
-            (Some((a, b)), _) => sections.for_each(start, end, |record| {
-                out.push(match self.is_valid(record) {
-                    true => a + b * decode_f64_from_record(record, record_id_len, block),
-                    false => f64::NAN,
-                });
-                Ok(())
-            })?,
-            (None, true) => sections.for_each(start, end, |record| {
-                let value = match self.is_valid(record) {
-                    true => decode_channel_value(record, record_id_len, block),
-                    false => None,
-                };
-                out.push(match value {
-                    Some(value) => match self.physical(value)? {
-                        DecodedValue::Float(v) => v,
-                        DecodedValue::UnsignedInteger(v) => v as f64,
-                        DecodedValue::SignedInteger(v) => v as f64,
-                        _ => f64::NAN,
-                    },
-                    None => f64::NAN,
-                });
-                Ok(())
-            })?,
-            (None, false) => sections.for_each(start, end, |record| {
-                out.push(match self.is_valid(record) {
-                    true => decode_f64_from_record(record, record_id_len, block),
-                    false => f64::NAN,
+                out.push(match self.decoder.entry_offset(record)? {
+                    Some(offset) => self.decoder.decode_entry(&stream.entry(offset)?)?,
+                    None => T::from_value(None),
                 });
                 Ok(())
             })?,
@@ -389,21 +308,23 @@ impl PreparedChannel<'_> {
         Ok(out)
     }
 
-    /// Physical value of `record`, the `index`-th of its group, of a master
-    /// channel: `NaN` when it is no number. The invalidation bit is not looked at.
-    pub(crate) fn time_in(&self, record: &[u8], index: u64) -> Result<f64, MdfError> {
-        let raw = match (&self.records, self.linear, self.has_conversion) {
-            (Records::Virtual { .. }, ..) => Some(DecodedValue::UnsignedInteger(index)),
-            (_, Some((a, b)), _) => return Ok(a + b * decode_f64_from_record(record, self.record_id_len, self.block)),
-            (_, None, false) => return Ok(decode_f64_from_record(record, self.record_id_len, self.block)),
-            (_, None, true) => decode_channel_value(record, self.record_id_len, self.block),
-        };
-        let physical = raw.map(|value| self.physical(value)).transpose()?;
-        Ok(decoded_opt_to_f64(&physical))
+    /// Append the samples of the `count` records from position `first` on,
+    /// whose bytes are `run`, to `out`.
+    pub(crate) fn samples_in<T: Sample>(
+        &self,
+        run: &[u8],
+        first: u64,
+        count: u64,
+        out: &mut Vec<T>,
+    ) -> Result<(), MdfError> {
+        match &self.records {
+            Records::Virtual { .. } => self.decoder.decode_positions(first..first + count, out),
+            _ => self.decoder.decode_run(run, out),
+        }
     }
 
     /// Physical `f64` value of record `i` (`NaN` past the end).
     pub(crate) fn value_at(&self, i: u64) -> Result<f64, MdfError> {
-        Ok(self.values(i, i + 1)?.first().copied().unwrap_or(f64::NAN))
+        Ok(self.samples(i, i + 1)?.first().copied().unwrap_or(f64::NAN))
     }
 }

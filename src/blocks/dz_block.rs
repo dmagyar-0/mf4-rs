@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::error::MdfError;
+use crate::parallel;
 
 /// `dz_zip_type`: plain deflate.
 pub const ZIP_TYPE_DEFLATE: u8 = 0;
@@ -246,18 +247,26 @@ thread_local! {
 /// channels read from one group, inflate each block once instead of once per
 /// probe or channel.
 pub(crate) fn decompress_shared(info: &DzInfo, data: &[u8]) -> Result<Arc<[u8]>, MdfError> {
-    let hit = RECENT.with(|recent| {
+    if let Some(out) = recall(info, data) {
+        return Ok(out);
+    }
+    let out: Arc<[u8]> = decompress(info, data)?.into();
+    remember(info, data, &out);
+    Ok(out)
+}
+
+fn recall(info: &DzInfo, data: &[u8]) -> Option<Arc<[u8]>> {
+    RECENT.with(|recent| {
         let mut recent = recent.borrow_mut();
         let i = recent.iter().position(|(i, raw, _)| i == info && **raw == *data)?;
         let entry = recent.remove(i)?;
         let out = entry.2.clone();
         recent.push_front(entry);
         Some(out)
-    });
-    if let Some(out) = hit {
-        return Ok(out);
-    }
-    let out: Arc<[u8]> = decompress(info, data)?.into();
+    })
+}
+
+fn remember(info: &DzInfo, data: &[u8], out: &Arc<[u8]>) {
     if out.len() <= RECENT_BYTES / 4 {
         RECENT.with(|recent| {
             let mut recent = recent.borrow_mut();
@@ -269,8 +278,68 @@ pub(crate) fn decompress_shared(info: &DzInfo, data: &[u8]) -> Result<Arc<[u8]>,
             }
         });
     }
-    Ok(out)
 }
+
+/// Inflated bytes that may wait in [`InflatedAhead`].
+const AHEAD_BYTES: u64 = 64 << 20;
+
+/// Consecutive `##DZ` blocks of a sequential pass, inflated a few at a time
+/// on several cores. Each result carries the address of its compressed bytes,
+/// so all blocks of a pass must lie in one buffer that outlives this.
+pub(crate) struct InflatedAhead(VecDeque<(usize, Result<Arc<[u8]>, MdfError>)>);
+
+impl InflatedAhead {
+    pub(crate) fn new() -> Self {
+        InflatedAhead(VecDeque::new())
+    }
+
+    /// The original data of `block`, the next of the pass. `following` gives
+    /// the blocks after it that the pass will also ask for, in order. If it
+    /// does not after all, only time is lost.
+    pub(crate) fn next<'a, I: Iterator<Item = DzBlock<'a>>>(
+        &mut self,
+        block: &DzBlock<'a>,
+        following: impl FnOnce() -> I,
+    ) -> Result<Arc<[u8]>, MdfError> {
+        let address = |data: &[u8]| data.as_ptr() as usize;
+        while let Some((at, data)) = self.0.pop_front() {
+            if at == address(block.data) {
+                return data;
+            }
+        }
+        if let Some(data) = recall(&block.info(), block.data) {
+            return Ok(data);
+        }
+        // Inflating costs more than decoding, about a sample's worth per byte.
+        let threads = parallel::threads(AHEAD_BYTES);
+        let mut size = block.org_data_length;
+        let mut blocks = vec![block.info()];
+        let mut stored = vec![block.data];
+        if threads > 1 {
+            for next in following().take(threads - 1) {
+                size = size.saturating_add(next.org_data_length);
+                if size > AHEAD_BYTES {
+                    break;
+                }
+                blocks.push(next.info());
+                stored.push(next.data);
+            }
+        }
+        let inflated = parallel::map(blocks.len(), size, |i| {
+            decompress(&blocks[i], stored[i]).map(Arc::<[u8]>::from)
+        });
+        for ((info, data), out) in blocks.iter().zip(&stored).zip(&inflated) {
+            if let Ok(out) = out {
+                remember(info, data, out);
+            }
+        }
+        self.0.extend(stored.iter().map(|data| address(data)).zip(inflated));
+        self.0.pop_front().expect("one result per block").1
+    }
+}
+
+/// Records whose bytes [`untranspose`] puts back at once.
+const TILE_ROWS: usize = 512;
 
 /// Undo the `##DZ` transposition: the first `rows · cols` bytes hold a
 /// `rows × cols` matrix stored column by column (byte `c` of every record,
@@ -282,9 +351,14 @@ fn untranspose(data: &[u8], cols: usize) -> Vec<u8> {
     let rows = data.len() / cols;
     let body = rows * cols;
     let mut out = vec![0u8; data.len()];
-    for (c, column) in data[..body].chunks_exact(rows).enumerate() {
-        for (r, &byte) in column.iter().enumerate() {
-            out[r * cols + c] = byte;
+    // A few hundred records at a time, so that their bytes stay in the cache
+    // while every column adds one byte to each.
+    for (tile, records) in out[..body].chunks_mut(TILE_ROWS * cols).enumerate() {
+        for (c, column) in data[..body].chunks_exact(rows).enumerate() {
+            let column = &column[tile * TILE_ROWS..];
+            for (record, &byte) in records.chunks_exact_mut(cols).zip(column) {
+                record[c] = byte;
+            }
         }
     }
     out[body..].copy_from_slice(&data[body..]);
@@ -420,6 +494,16 @@ mod tests {
         // Two 3-byte records: stored column by column, tail untouched.
         assert_eq!(transpose(&[1, 2, 3, 4, 5, 6, 7], 3), vec![1, 4, 2, 5, 3, 6, 7]);
         assert_eq!(untranspose(&[1, 4, 2, 5, 3, 6, 7], 3), vec![1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn untranspose_inverts_transpose_around_the_tile_size() {
+        for rows in [1, TILE_ROWS - 1, TILE_ROWS, TILE_ROWS + 1, 3 * TILE_ROWS + 7] {
+            for cols in [2, 5, 24] {
+                let data: Vec<u8> = (0..rows * cols + cols - 1).map(|i| (i * 31 % 251) as u8).collect();
+                assert_eq!(untranspose(&transpose(&data, cols), cols), data, "{rows} x {cols}");
+            }
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, check_stored_lengths, data_body};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::dz_block::{DzBlock, HeaderListBlock, MAX_DEFLATE_RATIO};
+use crate::blocks::dz_block::{DzBlock, HeaderListBlock, InflatedAhead, MAX_DEFLATE_RATIO};
 use crate::error::MdfError;
 
 /// Most records read at once from a group whose count no stored data
@@ -158,6 +158,14 @@ impl<'a> Section<'a> {
         }
     }
 
+    /// The `##DZ` block of a section that does not keep its inflated data.
+    fn uninflated(&self) -> Option<&Zipped<'a>> {
+        match self {
+            Section::Zipped(z) if z.inflated.get().is_none() => Some(z),
+            _ => None,
+        }
+    }
+
     /// The block as a slice of the file, or `None` for a `##DZ` block.
     pub(crate) fn as_block(&self) -> Option<&DataBlock<'a>> {
         match self {
@@ -166,6 +174,9 @@ impl<'a> Section<'a> {
         }
     }
 }
+
+/// Bytes of records with separate invalidation bytes that are joined at once.
+const JOINED_AT_ONCE: usize = 1 << 18;
 
 /// What copying `sections` takes from the budget for a file: their size in the
 /// file, which all blocks together cannot exceed, or their inflated size when
@@ -311,12 +322,14 @@ impl<'a> RecordSections<'a> {
         if let Some(inval) = &self.invalidation {
             let mut data = RecordCursor::at(self.plain(), start);
             let mut bits = RecordCursor::at(inval.plain(), start);
-            let mut record = Vec::with_capacity(self.record_size + inval.record_size);
-            for _ in start..end {
-                record.clear();
-                data.plain_next(|d| record.extend_from_slice(d)).transpose()?;
-                bits.plain_next(|b| record.extend_from_slice(b)).transpose()?;
-                f(&record)?;
+            let mut joined = Vec::new();
+            for i in start..end {
+                data.plain_next(|d| joined.extend_from_slice(d)).transpose()?;
+                bits.plain_next(|b| joined.extend_from_slice(b)).transpose()?;
+                if joined.len() >= JOINED_AT_ONCE || i + 1 == end {
+                    f(&joined)?;
+                    joined.clear();
+                }
             }
             return Ok(());
         }
@@ -330,10 +343,24 @@ impl<'a> RecordSections<'a> {
         // inflated (a pass over a large group holds one block at a time);
         // one read in part (a window edge, a single-record probe) is.
         let mut current: Option<(usize, SectionData<'a>)> = None;
+        let mut inflated = InflatedAhead::new();
         while pos < end_pos {
             if current.as_ref().is_none_or(|(at, _)| *at != i) {
                 let whole = pos == self.starts[i] && end_pos - pos >= self.sections[i].len();
-                current = Some((i, self.sections[i].data(!whole)?));
+                let data = match (whole, self.sections[i].uninflated()) {
+                    (true, Some(z)) => {
+                        let following = || {
+                            let covered = |&k: &usize| end_pos - self.starts[k] >= self.sections[k].len();
+                            (i + 1..self.starts.partition_point(|&s| s < end_pos))
+                                .take_while(covered)
+                                .map_while(|k| Some(self.sections[k].uninflated()?.block.clone()))
+                        };
+                        let data = inflated.next(&z.block, following);
+                        SectionData::Inflated(data.map_err(|e| z.error(&e.to_string()))?)
+                    }
+                    _ => self.sections[i].data(!whole)?,
+                };
+                current = Some((i, data));
             }
             let section: &[u8] = &current.as_ref().expect("set above").1;
             let offset = (pos - self.starts[i]) as usize;

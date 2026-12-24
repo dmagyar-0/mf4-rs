@@ -5,8 +5,8 @@ use byteorder::{BigEndian, ByteOrder, LittleEndian};
 pub use crate::value::DecodedValue;
 
 // Flag bit positions for cn_flags
-const CN_FLAG_ALL_INVALID: u32 = 0x01; // Bit 0: All values are invalid
-const CN_FLAG_INVAL_BIT_VALID: u32 = 0x02; // Bit 1: Invalidation bit is valid
+pub(crate) const CN_FLAG_ALL_INVALID: u32 = 0x01; // Bit 0: All values are invalid
+pub(crate) const CN_FLAG_INVAL_BIT_VALID: u32 = 0x02; // Bit 1: Invalidation bit is valid
 
 /// Integer data types are at most 64 bits wide (MDF 4.1 §6.6.3); a wider
 /// field cannot be decoded into a `u64` / `i64`.

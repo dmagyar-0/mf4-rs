@@ -494,3 +494,28 @@ fn index_json_records_inflated_sizes() {
         .to_string();
     assert!(err.contains("rebuild the index"), "{err}");
 }
+
+/// Blocks large enough to be inflated several at a time on several cores.
+#[test]
+fn large_blocks_inflated_together_read_like_the_original() {
+    let small = Layout::HeaderList { chunk: 999 };
+    let fx = fixture("together", &[Layout::HeaderList { chunk: 130_003 }, small]);
+    check_all_readers(&fx);
+
+    // A damaged block among them is an error for every whole read, and does
+    // not affect a window that ends before it.
+    let mut bytes = std::fs::read(&fx.zipped).unwrap();
+    let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    let block = &index.channel_groups[0].data_blocks[3];
+    let from = (block.file_offset + 48 + 100) as usize;
+    bytes[from..from + 200].fill(0xFF);
+    let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+    let mut reader = index.open(SliceRangeReader::new(bytes));
+    let error = mdf.read("Speed", None).unwrap_err().to_string();
+    assert!(error.contains("compressed data block"), "{error}");
+    let error = reader.read("Speed", None).unwrap_err().to_string();
+    assert!(error.contains("compressed data block"), "{error}");
+    let before = ReadOptions::new().records(0, 12_000);
+    assert_eq!(mdf.read("Speed", &before).unwrap().values.len(), 12_000);
+    assert_eq!(reader.read("Speed", &before).unwrap().values.len(), 12_000);
+}
