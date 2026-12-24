@@ -34,7 +34,7 @@ fn build_vlsd_with_uneven_fragments(path: &str) -> Result<Vec<Vec<u8>>, MdfError
     // the writer flushes the small leading entry as fragment 0, and emits
     // the big entry alone in fragment 1. Result: |F1| > |F0|.
     let payloads: Vec<Vec<u8>> = vec![
-        vec![0xAA; 1 * 1024 * 1024], // 1 MB
+        vec![0xAA; 1024 * 1024], // 1 MB
         vec![0xBB; 5 * 1024 * 1024], // 5 MB (alone in its fragment)
         vec![0xCC; 256 * 1024],      // 256 KB (joins fragment 1 or starts F2)
     ];

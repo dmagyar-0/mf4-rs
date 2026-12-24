@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 
 use serde::{Deserialize, Serialize};
@@ -646,9 +647,9 @@ impl<'a> Walker<'a> {
         let size = cn.header.block_len;
 
         // Shown in the description; left out once the channels share too much.
-        let name = Some(cn.name_addr)
-            .filter(|_| !self.names.is_spent())
-            .and_then(|addr| read_text_at(self.data, addr))
+        let name = (!self.names.is_spent())
+            .then(|| read_text_at(self.data, cn.name_addr))
+            .flatten()
             .filter(|name| self.names.take(name.len() as u64))
             .unwrap_or_default();
 
@@ -944,8 +945,8 @@ impl<'a> Walker<'a> {
             "" => {}
             other => {
                 // Unrecognised data block id - record it flat.
-                if self.visited.insert(offset) {
-                                if let Ok(block) = self.bytes_at(offset, 24) {
+                if self.visited.insert(offset)
+                                && let Ok(block) = self.bytes_at(offset, 24) {
                         let header = BlockHeader::from_bytes(block)?;
                         self.blocks.push(BlockInfo {
                             offset,
@@ -957,7 +958,6 @@ impl<'a> Walker<'a> {
                             extra: None,
                         });
                     }
-                }
             }
         }
         Ok(0)

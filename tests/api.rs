@@ -100,10 +100,8 @@ fn writer_write_records() -> Result<(), MdfError> {
     writer.add_channel_with(&cg_id, None, |ch| { ch.data_type = DataType::UnsignedIntegerLE; })?;
 
     writer.start_data_block_for_cg(&cg_id, 0)?;
-    let recs = vec![
-        vec![DecodedValue::UnsignedInteger(1)],
-        vec![DecodedValue::UnsignedInteger(2)],
-    ];
+    let recs = [vec![DecodedValue::UnsignedInteger(1)],
+        vec![DecodedValue::UnsignedInteger(2)]];
     let slices: Vec<&[DecodedValue]> = recs.iter().map(|r| r.as_slice()).collect();
     writer.write_records(&cg_id, slices)?;
     writer.finish_data_block(&cg_id)?;

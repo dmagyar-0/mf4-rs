@@ -62,7 +62,7 @@ fn write_vlsd_file(path: &str, payloads: &[&[u8]]) -> Result<(), MdfError> {
 /// fragments (forcing a ##DL). Mirrors tests/vlsd_multi_fragment_offset_read.rs.
 fn write_vlsd_uneven(path: &str) -> Result<Vec<Vec<u8>>, MdfError> {
     let payloads: Vec<Vec<u8>> = vec![
-        vec![0xAA; 1 * 1024 * 1024], // 1 MB
+        vec![0xAA; 1024 * 1024], // 1 MB
         vec![0xBB; 5 * 1024 * 1024], // 5 MB (alone in its fragment)
         vec![0xCC; 256 * 1024],      // 256 KB
     ];
@@ -331,7 +331,7 @@ fn vlsd_window_short_reader_errors_instead_of_panicking() -> Result<(), MdfError
             // Truncate only the ##SD slice reads: block headers (24 bytes)
             // and the window's 16-byte records are served whole, so the read
             // reaches the signal-data fetch.
-            if length != 24 && length % 16 != 0 {
+            if length != 24 && !length.is_multiple_of(16) {
                 bytes.truncate(bytes.len() / 2);
             }
             Ok(bytes)

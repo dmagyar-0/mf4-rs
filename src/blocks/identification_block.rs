@@ -63,9 +63,7 @@ impl IdentificationBlock {
         // Apply padding if needed
         if copy_len < target.len() {
             let padding_byte = if use_space_padding { b' ' } else { 0u8 };
-            for i in copy_len..target.len() {
-                target[i] = padding_byte;
-            }
+            target[copy_len..].fill(padding_byte);
         }
     }
     

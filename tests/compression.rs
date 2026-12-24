@@ -103,7 +103,7 @@ enum Layout {
 }
 
 fn append(out: &mut Vec<u8>, block: &[u8]) -> u64 {
-    while out.len() % 8 != 0 {
+    while !out.len().is_multiple_of(8) {
         out.push(0);
     }
     let at = out.len() as u64;

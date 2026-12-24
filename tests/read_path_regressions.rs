@@ -39,7 +39,7 @@ fn put_u64(b: &mut [u8], o: usize, v: u64) {
 }
 
 fn pad8(b: &mut Vec<u8>) {
-    while b.len() % 8 != 0 {
+    while !b.len().is_multiple_of(8) {
         b.push(0);
     }
 }
@@ -751,7 +751,7 @@ fn algebraic_conversions_keep_their_results() {
 /// The table lookup as it was implemented before (linear scan), as reference.
 fn reference_lookup(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
     let len = cc_val.len();
-    if len < 2 || len % 2 != 0 {
+    if len < 2 || !len.is_multiple_of(2) {
         return None;
     }
     let n = len / 2;

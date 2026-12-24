@@ -717,7 +717,7 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
     f[8..16].copy_from_slice(b"4.10    ");
     f[16..24].copy_from_slice(b"handmade");
     f[28..30].copy_from_slice(&410u16.to_le_bytes());
-    let mut push = |f: &mut Vec<u8>, b: Vec<u8>| -> u64 {
+    let push = |f: &mut Vec<u8>, b: Vec<u8>| -> u64 {
         let at = f.len() as u64;
         f.extend_from_slice(&b);
         at
@@ -1133,11 +1133,10 @@ mod http {
                                 break;
                             }
                             saw_request = true;
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.trim().eq_ignore_ascii_case("range") {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("range") {
                                     range = Some(v.trim().to_string());
                                 }
-                            }
                         }
                         if !saw_request {
                             continue;

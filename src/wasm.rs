@@ -616,11 +616,10 @@ impl WasmMdfIndex {
         // A raw read applies no conversion to the channel itself (the
         // master's is still needed for its timestamps).
         let mut targets = if raw.unwrap_or(false) { Vec::new() } else { vec![(g, c)] };
-        if with_master {
-            if let Some(m) = self.index.master_location(g, c) {
+        if with_master
+            && let Some(m) = self.index.master_location(g, c) {
                 targets.push(m);
             }
-        }
 
         for (tg, idx) in targets {
             let before = reader.misses.len();
@@ -682,11 +681,10 @@ impl WasmMdfIndex {
         let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
         for (tg, tc) in wanted {
             let before = reader.misses.len();
-            if let Err(e) = self.index.resolve_channel_conversion(tg, tc, &mut reader) {
-                if reader.misses.len() == before {
+            if let Err(e) = self.index.resolve_channel_conversion(tg, tc, &mut reader)
+                && reader.misses.len() == before {
                     return Err(err_to_js(e));
                 }
-            }
         }
         let step = if reader.misses.is_empty() {
             BuildStepJs { done: true, json: None, needed: None }

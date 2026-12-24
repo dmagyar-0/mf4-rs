@@ -92,7 +92,7 @@ fn build_fixture(path: &Path) -> Result<(), MdfError> {
                     // Value-to-text candidate: alternate 0/1/2 so we exercise the default.
                     record.push(DecodedValue::UnsignedInteger((r % 3) as u64));
                 } else {
-                    record.push(DecodedValue::UnsignedInteger((r * (j as usize)) as u64));
+                    record.push(DecodedValue::UnsignedInteger((r * j) as u64));
                 }
             }
             writer.write_record(cg_id, &record)?;
@@ -149,8 +149,8 @@ fn spawn_range_server(file_path: PathBuf) -> Result<(String, ServerHandle), MdfE
                         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("range"))
                         .map(|h| h.value.as_str().to_string());
 
-                    if let Some(range) = range_header.as_deref() {
-                        if let Some((start, end)) = parse_byte_range(range, total) {
+                    if let Some(range) = range_header.as_deref()
+                        && let Some((start, end)) = parse_byte_range(range, total) {
                             let body = &bytes[start as usize..=end as usize];
                             let content_range = format!("bytes {}-{}/{}", start, end, total);
                             let mut resp = tiny_http::Response::from_data(body.to_vec())
@@ -172,7 +172,6 @@ fn spawn_range_server(file_path: PathBuf) -> Result<(String, ServerHandle), MdfE
                             let _ = req.respond(resp);
                             continue;
                         }
-                    }
 
                     // No (or invalid) Range → return whole file.
                     let mut resp = tiny_http::Response::from_data(bytes.clone());

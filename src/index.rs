@@ -1520,8 +1520,8 @@ fn http_get_range_once(
     // A 206 must carry exactly the requested range: a proxy or a shared
     // connection that answers with other bytes of the right length would
     // otherwise be decoded silently.
-    if resp.status() == 206 {
-        if let Some((start, end)) = content_range_span(resp.header("Content-Range")) {
+    if resp.status() == 206
+        && let Some((start, end)) = content_range_span(resp.header("Content-Range")) {
             let want_end = offset + length - 1;
             // (A shorter range at end-of-file is caught by the short-body check below.)
             if start != offset || end > want_end {
@@ -1530,7 +1530,6 @@ fn http_get_range_once(
                 ))));
             }
         }
-    }
 
     // 206 Partial Content is the accepted path. A 200 means the server
     // ignored the Range header and sent the whole resource: that is only
@@ -4327,11 +4326,9 @@ impl MdfIndex {
                 BorrowedSliceReader { data: &mmap }.read_range(offset, length)?
             }
             #[cfg(target_arch = "wasm32")]
-            Source::File(_) => {
-                return Err(MdfError::BlockSerializationError(
-                    "file sources are not available on wasm32".to_string(),
-                ));
-            }
+            Source::File(_) => Err(MdfError::BlockSerializationError(
+                "file sources are not available on wasm32".to_string(),
+            ))?,
             #[cfg(feature = "http")]
             Source::Url(url) => {
                 if length == 0 {

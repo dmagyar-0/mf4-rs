@@ -54,7 +54,7 @@ fn test_all_values_invalid_flag() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, false, "When cn_flags bit 0 is set, all values should be invalid");
+    assert!(!is_valid, "When cn_flags bit 0 is set, all values should be invalid");
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn test_all_values_valid_flag() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, true, "When cn_flags bits 0 and 1 are clear, all values should be valid");
+    assert!(is_valid, "When cn_flags bits 0 and 1 are clear, all values should be valid");
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn test_invalidation_bit_position_0_set() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, false, "When invalidation bit is set, value should be invalid");
+    assert!(!is_valid, "When invalidation bit is set, value should be invalid");
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn test_invalidation_bit_position_0_clear() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, true, "When invalidation bit is clear, value should be valid");
+    assert!(is_valid, "When invalidation bit is clear, value should be valid");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn test_invalidation_bit_position_5() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, false, "When invalidation bit 5 is set, value should be invalid");
+    assert!(!is_valid, "When invalidation bit 5 is set, value should be invalid");
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn test_invalidation_bit_position_in_second_byte() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, false, "When invalidation bit in second byte is set, value should be invalid");
+    assert!(!is_valid, "When invalidation bit in second byte is set, value should be invalid");
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn test_decode_with_validity_valid_sample() {
     
     assert!(result.is_some());
     let decoded = result.unwrap();
-    assert_eq!(decoded.is_valid, true);
+    assert!(decoded.is_valid);
     assert_eq!(decoded.value, DecodedValue::UnsignedInteger(0x3412));
 }
 
@@ -188,7 +188,7 @@ fn test_decode_with_validity_invalid_sample() {
     
     assert!(result.is_some());
     let decoded = result.unwrap();
-    assert_eq!(decoded.is_valid, false, "Sample should be marked as invalid");
+    assert!(!decoded.is_valid, "Sample should be marked as invalid");
     // Value should still be decoded correctly, just marked as invalid
     assert_eq!(decoded.value, DecodedValue::UnsignedInteger(0x3412));
 }
@@ -206,7 +206,7 @@ fn test_no_invalidation_bytes_available() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, true, "When invalidation bytes are not available, should assume valid");
+    assert!(is_valid, "When invalidation bytes are not available, should assume valid");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn test_sorted_data_no_record_id() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, true, "Should work correctly with sorted data (no record ID)");
+    assert!(is_valid, "Should work correctly with sorted data (no record ID)");
 }
 
 #[test]
@@ -238,8 +238,8 @@ fn test_multiple_invalidation_bits() {
     let is_valid1 = check_value_validity(&record, record_id_size, cg_data_bytes, &channel1);
     let is_valid2 = check_value_validity(&record, record_id_size, cg_data_bytes, &channel2);
     
-    assert_eq!(is_valid1, false, "Channel 1 (bit 0) should be invalid");
-    assert_eq!(is_valid2, true, "Channel 2 (bit 1) should be valid");
+    assert!(!is_valid1, "Channel 1 (bit 0) should be invalid");
+    assert!(is_valid2, "Channel 2 (bit 1) should be valid");
 }
 
 #[test]
@@ -254,5 +254,5 @@ fn test_flag_priority_over_bits() {
     
     let is_valid = check_value_validity(&record, record_id_size, cg_data_bytes, &channel);
     
-    assert_eq!(is_valid, false, "Flag should take priority: all values invalid");
+    assert!(!is_valid, "Flag should take priority: all values invalid");
 }

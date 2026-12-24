@@ -61,7 +61,7 @@ fn addrs(b: &[u8]) -> Addrs {
 fn with_cyclic_data_list(mut b: Vec<u8>) -> Vec<u8> {
     let a = addrs(&b);
     let dt = u64_at(&b, a.dg + 40);
-    while b.len() % 8 != 0 {
+    while !b.len().is_multiple_of(8) {
         b.push(0);
     }
     let dl = b.len() as u64;

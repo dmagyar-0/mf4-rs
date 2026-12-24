@@ -174,9 +174,9 @@ impl Formula {
                     '^' => Binary::Power,
                     ')' => {
                         complete(&mut pending, &mut code, 0);
-                        match pending.pop()? {
-                            Pending::Call(function, commas) => code.push(function.with_arguments(commas + 1)?),
-                            _ => {} // the parenthesis
+                        // Anything else is the matching parenthesis.
+                        if let Pending::Call(function, commas) = pending.pop()? {
+                            code.push(function.with_arguments(commas + 1)?);
                         }
                         rest = rest[1..].trim_start();
                         continue;

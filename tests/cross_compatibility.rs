@@ -82,7 +82,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[DecodedValue::Float(3.14)])?;
+    w.write_record(&cg, &[DecodedValue::Float(3.25)])?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -91,7 +91,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
     assert_eq!(vals.len(), 1);
     // 32-bit float has ~7 digits of precision
     match &vals[0] {
-        Some(DecodedValue::Float(v)) => assert!((v - 3.14).abs() < 1e-5),
+        Some(DecodedValue::Float(v)) => assert!((v - 3.25).abs() < 1e-5),
         other => panic!("expected Float, got {:?}", other),
     }
 

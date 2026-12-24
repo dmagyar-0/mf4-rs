@@ -4,6 +4,10 @@
 //! recordings as well as a [`writer::MdfWriter`] to generate new files.  Only a
 //! fraction of the MDF 4 specification is implemented.
 
+// Without files (cut, merge, `from_file`) some of their helpers are unused; the
+// native build reports code that is unused everywhere.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 pub mod blocks;
 pub mod error;
 pub mod writer;

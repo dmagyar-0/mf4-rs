@@ -55,12 +55,11 @@ fn public_methods(files: &[&str], type_name: &str) -> BTreeSet<String> {
             if line == "}" {
                 inside = false;
             }
-            if inside {
-                if let Some(rest) = line.strip_prefix("    pub fn ") {
+            if inside
+                && let Some(rest) = line.strip_prefix("    pub fn ") {
                     let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                     out.insert(name);
                 }
-            }
         }
     }
     out
@@ -79,11 +78,10 @@ fn public_fields(file: &str, type_name: &str) -> BTreeSet<String> {
         if line == "}" {
             inside = false;
         }
-        if inside {
-            if let Some(rest) = line.strip_prefix("    pub ") {
+        if inside
+            && let Some(rest) = line.strip_prefix("    pub ") {
                 out.insert(rest.split(':').next().unwrap().to_string());
             }
-        }
     }
     out
 }

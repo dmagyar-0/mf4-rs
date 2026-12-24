@@ -35,7 +35,7 @@ fn put_u64(b: &mut [u8], o: usize, v: u64) {
 }
 
 fn pad8(b: &mut Vec<u8>) {
-    while b.len() % 8 != 0 {
+    while !b.len().is_multiple_of(8) {
         b.push(0);
     }
 }

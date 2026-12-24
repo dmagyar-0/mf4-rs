@@ -21,7 +21,7 @@ struct MmapWriter {
 impl MmapWriter {
     fn new(path: &str, size: usize) -> Result<Self, MdfError> {
         use std::fs::OpenOptions;
-        let file = OpenOptions::new().read(true).write(true).create(true).open(path)?;
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
         file.set_len(size as u64)?;
         let mmap = crate::mapping::map_mut(&file)?;
         Ok(MmapWriter { mmap, pos: 0 })

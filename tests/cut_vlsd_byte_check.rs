@@ -173,7 +173,7 @@ fn cut_vlsd_byte_level_diff_across_multi_dg() -> Result<(), MdfError> {
             if a != b {
                 diff_positions.push(j);
                 total_byte_diffs += 1;
-                let in_slot = j >= VLSD_SLOT_OFF && j < VLSD_SLOT_OFF + VLSD_SLOT_LEN;
+                let in_slot = (VLSD_SLOT_OFF..VLSD_SLOT_OFF + VLSD_SLOT_LEN).contains(&j);
                 if !in_slot {
                     byte_diffs_outside_slot += 1;
                 }

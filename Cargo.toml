@@ -79,3 +79,9 @@ abi3 = ["pyo3", "pyo3/abi3-py38"]
 # For `cargo run --features stubs --bin stub_gen`.
 stubs = ["pyo3", "dep:pyo3-stub-gen"]
 wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:serde-wasm-bindgen"]
+
+[lints.clippy]
+# Matters of taste that would only move code around.
+too_many_arguments = "allow"
+type_complexity = "allow"
+field_reassign_with_default = "allow"

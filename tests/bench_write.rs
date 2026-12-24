@@ -627,9 +627,9 @@ fn verify_write_records_f64_correctness() -> Result<(), MdfError> {
 
     let vals = channels[0].values()?;
     assert_eq!(vals.len(), n);
-    for i in 0..n {
+    for (i, value) in vals.iter().enumerate() {
         let expected = i as f64 * 0.001;
-        assert!((vals[i] - expected).abs() < 1e-10, "mismatch at row {}", i);
+        assert!((value - expected).abs() < 1e-10, "mismatch at row {}", i);
     }
 
     cleanup(&path);
