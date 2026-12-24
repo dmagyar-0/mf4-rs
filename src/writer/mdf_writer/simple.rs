@@ -234,11 +234,7 @@ impl MdfWriter {
     /// open (its records are streamed to the file, so no other block may be
     /// written in between).
     pub(crate) fn check_attachment_allowed(&self) -> Result<(), MdfError> {
-        if self.get_block_position("hd_block").is_none() {
-            return Err(MdfError::InvalidArgument(
-                "add_attachment: call init_mdf_file first".to_string(),
-            ));
-        }
+        self.check_initialized("add_attachment")?;
         if !self.open_dts.is_empty() {
             return Err(MdfError::InvalidArgument(
                 "add_attachment: a data block is open; call finish_data_block first".to_string(),

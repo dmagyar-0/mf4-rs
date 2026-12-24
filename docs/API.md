@@ -324,15 +324,15 @@ and `finalize()` closes it. TypeScript runs in wasm without a filesystem:
 | | `add_int_channel` / `add_sint_channel` | 64-bit **unsigned** / **signed** integer. |
 | | `add_string_channel` | Variable-length UTF-8 text. |
 | | `add_channel(group, name, data_type)` | A channel by data-type name: `FloatLE`, `UnsignedIntegerLE`, `SignedIntegerLE` (each **32 bits** wide), a text type or `ByteArray` (variable-length channels; text in the type's own encoding). Other types, including the big-endian ones, can be read but not written and are refused. |
-| | `set_time_channel(channel)` | Mark an existing channel as the master. |
+| | `set_time_channel(channel)` | Mark an existing channel as the master. A group has one time channel: the previous one becomes an ordinary channel. A text or byte channel is refused. |
 | | `add_linear_conversion(channel, offset, factor)` | `physical = offset + factor * raw`. |
 | | `add_value_to_text_conversion(channel, mapping, default_text)` | `mapping` is a list of `(raw integer, text)` pairs. |
 | | `add_attachment(file_name, data, mime_type?, comment?, compress?)` → index | Embed a file (with its MD5 checksum; zlib-compressed when `compress`, default `false`). Any time after `init_mdf_file` while no data block is open. Returns its index in `attachments`. Rust takes every argument explicitly (`mime_type` / `comment` as `Option<&str>`, `compress` as `bool`); TypeScript takes `{ mimeType, comment, compress }` as a third argument. |
-| 4 | `start_data_block(group)` | After all channels and conversions of the group. Several groups may be open and written in turn; write batches then, because each switch starts a new block in the file. |
+| 4 | `start_data_block(group)` | After all channels and conversions of the group. Several groups may be open and written in turn; write batches then, because each switch starts a new block in the file. A group that already has records cannot be started again. |
 | | `write_record(group, values)` | One value per channel, in the order the channels were added. |
 | | `write_columns(group, columns)` | Many records at once: one typed array per channel. The fast path. |
 | | `finish_data_block(group)` | |
-| 5 | `finalize()` | |
+| 5 | `finalize()` | Also finishes the groups that are still open. |
 
 Record values are plain values in Python and TypeScript (`float` / `int` /
 `str` / `bytes`; `number` / `bigint` / `string` / `Uint8Array`) and
