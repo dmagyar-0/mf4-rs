@@ -16,7 +16,7 @@ use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
-use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
+use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::writer::MdfWriter;
 
@@ -281,9 +281,13 @@ pub(crate) fn copy_group(
         if records.sections.record_length() == 0 && layout.stores_index && !records.backed {
             // Every one is written, so a small file could fill the disk.
             let unbacked = &mut files[group.file].unbacked;
-            *unbacked = unbacked
-                .checked_sub(records.count)
-                .ok_or_else(|| unbacked_records_error(records.count))?;
+            *unbacked = unbacked.checked_sub(records.count).ok_or_else(|| {
+                MdfError::InvalidArgument(format!(
+                    "refusing to copy {} records of virtual channels: the file stores no data \
+                         that confirms this count, and at most {MAX_UNBACKED_RECORDS} are copied without",
+                    records.count
+                ))
+            })?;
         }
         copy_records(writer, &cg_id, &layout, &mut signals, group, records, &mut pending)?;
     }

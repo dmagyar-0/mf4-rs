@@ -20,6 +20,7 @@ paths:
 - `set_record_template()` has no effect (deprecated)
 - `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
 - `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs
+- Several groups may have an open data block. Records always go to the end of the file, so a group whose current `##DT` is no longer last (`room_at`) continues in a new one, listed by offset when the blocks differ in length. Alternating per record costs a block per record; write in batches
 - `finalize()` only flushes the underlying writer - ensure all data blocks are finished first via `finish_data_block()`
 - `OpenDataBlock` tracks all state for an in-progress data block including DT fragment positions for later DL creation
 

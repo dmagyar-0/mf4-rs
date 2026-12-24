@@ -63,6 +63,9 @@ impl MdfIndex {
         if channel.is_virtual() {
             return self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref());
         }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
+        }
         if channel.channel_type == 1 {
             return self.read_vlsd_channel_values(group, channel, conversion.as_deref(), reader);
         }
@@ -138,6 +141,9 @@ impl MdfIndex {
         if channel.is_virtual() {
             return self.virtual_values(group, start, count, conversion);
         }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
+        }
         if channel.channel_type == 1 {
             return self.read_vlsd_window_values(group, channel, conversion, start, count, reader);
         }
@@ -164,6 +170,9 @@ impl MdfIndex {
         if channel.is_virtual() || channel.channel_type == 1 {
             let vals = self.window_values(group, channel, conversion, start, count, reader)?;
             return Ok(Self::vlsd_values_to_f64(vals));
+        }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
         }
         let record_size = Self::checked_record_size(group)?;
         let temp_cb = channel.to_decode_only_channel_block();
@@ -825,6 +834,9 @@ impl MdfIndex {
             let vals = self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref())?;
             return Ok(Self::vlsd_values_to_f64(vals));
         }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
+        }
         if channel.channel_type == 1 {
             let vals = self.read_vlsd_channel_values(group, channel, conversion.as_deref(), reader)?;
             return Ok(Self::vlsd_values_to_f64(vals));
@@ -889,6 +901,9 @@ impl MdfIndex {
         if channel.is_virtual() {
             return self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref());
         }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
+        }
         if channel.channel_type == 1 {
             return self.read_vlsd_channel_values(group, channel, conversion.as_deref(), &mut slice_reader);
         }
@@ -943,6 +958,9 @@ impl MdfIndex {
         if channel.is_virtual() {
             let vals = self.virtual_values(group, 0, self.records(group)?.0, conversion.as_deref())?;
             return Ok(Self::vlsd_values_to_f64(vals));
+        }
+        if Self::holds_no_records(group) {
+            return Ok(Vec::new());
         }
         if channel.channel_type == 1 {
             let vals = self.read_vlsd_channel_values(group, channel, conversion.as_deref(), &mut slice_reader)?;

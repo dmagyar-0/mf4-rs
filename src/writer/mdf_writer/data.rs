@@ -250,6 +250,15 @@ impl OpenDataBlock {
         capacity.saturating_sub(self.record_count as usize)
     }
 
+    /// Records the current `##DT` block can still take when the next byte goes
+    /// to `offset`: none if another group's records or another block follow it.
+    fn room_at(&self, offset: u64) -> usize {
+        if self.record_size != 0 && self.start_pos + self.block_len() != offset {
+            return 0;
+        }
+        self.room()
+    }
+
     /// Bytes of the current `##DT` block.
     fn block_len(&self) -> u64 {
         HEADER_LEN as u64 + self.record_size as u64 * self.record_count
@@ -652,7 +661,7 @@ impl MdfWriter {
         check(dt)?;
         // Encode first: a refused record must not start a new block.
         encode(dt, values)?;
-        if dt.room() == 0 {
+        if dt.room_at(self.offset) == 0 {
             self.with_dt(cg_id, Self::split_dt_block)?;
             dt = self.open_dts.get_mut(cg_id).expect("found above");
         }
@@ -686,12 +695,13 @@ impl MdfWriter {
     /// does one at a time.
     pub(crate) fn write_raw_records(&mut self, cg_id: &str, mut records: &[u8]) -> Result<(), MdfError> {
         while !records.is_empty() {
+            let offset = self.offset;
             let dt = self.open_dt(cg_id)?;
             let size = dt.record_size;
             if size == 0 || !records.len().is_multiple_of(size) {
                 return Err(MdfError::BlockSerializationError("raw record size mismatch".into()));
             }
-            let count = dt.room().min(records.len() / size);
+            let count = dt.room_at(offset).min(records.len() / size);
             if count == 0 {
                 self.with_dt(cg_id, Self::split_dt_block)?;
                 continue;
@@ -770,16 +780,19 @@ impl MdfWriter {
         self.with_dt(cg_id, |writer, dt| {
             check(dt)?;
             let mut buffer = Vec::new();
+            let mut room = dt.room_at(writer.offset);
             let result = records.into_iter().try_for_each(|record| {
                 dt.check_count(record.len())?;
                 encode(dt, record)?;
-                if dt.room() == 0 {
+                if room == 0 {
                     writer.write_bytes(&buffer)?;
                     buffer.clear();
                     writer.split_dt_block(dt)?;
+                    room = dt.room();
                 }
                 buffer.extend_from_slice(&dt.record_buf);
                 dt.record_count += 1;
+                room -= 1;
                 Ok(())
             });
             // The records before a refused one are counted, so write them.
@@ -788,8 +801,19 @@ impl MdfWriter {
         })
     }
 
-    /// Close the current `##DT` block of a group and start the next one.
+    /// Close the current `##DT` block of a group and start the next one. An
+    /// empty block is replaced instead, and its header stays unused in the file.
     fn split_dt_block(&mut self, dt: &mut OpenDataBlock) -> Result<(), MdfError> {
+        if dt.record_count == 0 {
+            let (id, position) = self.write_dt_header()?;
+            dt.start_pos = position;
+            dt.dt_positions.pop();
+            dt.dt_positions.push(position);
+            if dt.dt_positions.len() == 1 {
+                self.update_block_link(&dt.dg_id, 40, &id)?;
+            }
+            return Ok(());
+        }
         let size = dt.block_len();
         self.update_link(dt.start_pos + 8, size)?;
         dt.total_record_count += dt.record_count;
@@ -822,7 +846,7 @@ impl MdfWriter {
             let mut buffer = Vec::new();
             let mut row = 0;
             while row < rows {
-                let count = dt.room().min(rows - row);
+                let count = dt.room_at(writer.offset).min(rows - row);
                 if count == 0 {
                     writer.split_dt_block(dt)?;
                     continue;
@@ -871,10 +895,22 @@ impl MdfWriter {
 
         if dt.dt_positions.len() > 1 {
             let dl_id = self.next_id("dl");
-            // Per MDF 4.1, dl_equal_length is the length of each fragment's
-            // DATA SECTION, i.e. the block length minus the 24-byte header.
-            let common_len = dt.dt_sizes.first().copied().unwrap_or(size).saturating_sub(24);
-            let dl_block = DataListBlock::new_equal(dt.dt_positions.clone(), common_len);
+            // Lengths in a list are those of the DATA SECTIONS: the block
+            // length minus the 24-byte header. Only the last block may differ
+            // in an equal-length list; blocks cut short because another group
+            // wrote records need the offset of each one.
+            let lengths: Vec<u64> = dt.dt_sizes.iter().map(|size| size - HEADER_LEN as u64).collect();
+            let (last, others) = lengths.split_last().expect("several blocks");
+            let equal = others.iter().all(|len| len == &lengths[0]) && *last <= lengths[0];
+            let dl_block = if equal {
+                DataListBlock::new_equal(dt.dt_positions.clone(), lengths[0])
+            } else {
+                let mut offsets = vec![0];
+                others
+                    .iter()
+                    .for_each(|len| offsets.push(offsets[offsets.len() - 1] + len));
+                DataListBlock::new_variable(dt.dt_positions.clone(), offsets)
+            };
             let dl_bytes = dl_block.to_bytes()?;
             let _pos = self.write_block_with_id(&dl_bytes, &dl_id)?;
             let dg_data_link_offset = 40;

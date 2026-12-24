@@ -325,7 +325,7 @@ and `finalize()` closes it. TypeScript runs in wasm without a filesystem:
 | | `add_linear_conversion(channel, offset, factor)` | `physical = offset + factor * raw`. |
 | | `add_value_to_text_conversion(channel, mapping, default_text)` | `mapping` is a list of `(raw integer, text)` pairs. |
 | | `add_attachment(file_name, data, mime_type?, comment?, compress?)` → index | Embed a file (with its MD5 checksum; zlib-compressed when `compress`, default `false`). Any time after `init_mdf_file` while no data block is open. Returns its index in `attachments`. Rust takes every argument explicitly (`mime_type` / `comment` as `Option<&str>`, `compress` as `bool`); TypeScript takes `{ mimeType, comment, compress }` as a third argument. |
-| 4 | `start_data_block(group)` | After all channels and conversions of the group. |
+| 4 | `start_data_block(group)` | After all channels and conversions of the group. Several groups may be open and written in turn; write batches then, because each switch starts a new block in the file. |
 | | `write_record(group, values)` | One value per channel, in the order the channels were added. |
 | | `write_columns(group, columns)` | Many records at once: one typed array per channel. The fast path. |
 | | `finish_data_block(group)` | |

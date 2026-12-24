@@ -471,6 +471,12 @@ impl MdfIndex {
         Ok(Self::stored_records(group)? as usize)
     }
 
+    /// Whether `group` has no records, whatever else it may lack (a recording
+    /// that was never started has no data link and no signal data).
+    pub(super) fn holds_no_records(group: &IndexedChannelGroup) -> bool {
+        Self::checked_record_size(group).is_err() || matches!(Self::stored_records(group), Ok(0))
+    }
+
     /// Records held by a group's data blocks: the blocks form one byte
     /// stream (a record may straddle two of them); a trailing partial record
     /// does not count.

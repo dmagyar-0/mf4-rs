@@ -4,6 +4,7 @@
 mod common;
 
 use common::tmp_path;
+use mf4_rs::ReadOptions;
 use mf4_rs::api::mdf::Mdf;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
@@ -347,5 +348,92 @@ fn index_read_paths_consistency() -> Result<(), MdfError> {
         }
     }
 
+    Ok(())
+}
+
+/// Records of several groups may be written in any order, in every way there
+/// is: a group continues in a new block after another one wrote.
+#[test]
+fn groups_can_be_written_alternately() -> Result<(), MdfError> {
+    use mf4_rs::parsing::decoder::DecodedValue;
+    use mf4_rs::writer::ColumnData;
+    let path = tmp_path("open_blocks.mf4");
+    let mut w = MdfWriter::new(path.to_str().unwrap())?;
+    w.init_mdf_file()?;
+    let mut groups = Vec::new();
+    for name in ["A", "B", "C"] {
+        let g = w.add_channel_group(Some(name))?;
+        w.add_time_channel(&g, "t")?;
+        w.add_float_channel(&g, "v")?;
+        groups.push(g);
+    }
+    groups.iter().try_for_each(|g| w.start_data_block(g))?;
+    let mut expected = vec![Vec::new(); groups.len()];
+    let mut x = 0.0;
+    for round in 0..60usize {
+        let i = [0, 1, 0, 0, 2, 1][round % 6];
+        let (g, count) = (&groups[i], round % 4);
+        let rows: Vec<f64> = (0..count).map(|k| x + k as f64).collect();
+        x += count as f64;
+        let records: Vec<Vec<f64>> = rows.iter().map(|t| vec![*t, 2.0 * t]).collect();
+        let v: Vec<f64> = rows.iter().map(|t| 2.0 * t).collect();
+        match round % 5 {
+            0 => w.write_records_f64(g, records.iter().map(Vec::as_slice))?,
+            1 => w.write_columns(g, &[ColumnData::F64(&rows), ColumnData::F64(&v)])?,
+            2 => {
+                for r in &records {
+                    w.write_raw_record(g, &[r[0].to_le_bytes(), r[1].to_le_bytes()].concat())?;
+                }
+            }
+            _ => {
+                for r in &records {
+                    w.write_record(g, &[DecodedValue::Float(r[0]), DecodedValue::Float(r[1])])?;
+                }
+            }
+        }
+        expected[i].extend(rows);
+    }
+    groups.iter().try_for_each(|g| w.finish_data_block(g))?;
+    w.finalize()?;
+    let mdf = Mdf::from_file(path.to_str().unwrap())?;
+    let index = MdfIndex::from_file(path.to_str().unwrap())?;
+    for (name, t) in ["A", "B", "C"].into_iter().zip(&expected) {
+        let v: Vec<f64> = t.iter().map(|t| 2.0 * t).collect();
+        let options = ReadOptions::new().group(name);
+        assert_eq!(&mdf.values("t", &options)?, t);
+        assert_eq!(mdf.values("v", &options)?, v);
+        assert_eq!(index.values("v", &options)?, v);
+        let part = ReadOptions::new().group(name).records(3, 7);
+        assert_eq!(index.values("v", &part)?, v[3..10]);
+    }
+    Ok(())
+}
+
+/// A group whose recording was never started has no values, for `MdfIndex` too.
+#[test]
+fn a_group_without_records_reads_as_empty() -> Result<(), MdfError> {
+    use mf4_rs::index::SliceRangeReader;
+    let path = tmp_path("never_started.mf4");
+    let mut w = MdfWriter::new(path.to_str().unwrap())?;
+    w.init_mdf_file()?;
+    let g = w.add_channel_group(Some("G"))?;
+    w.add_time_channel(&g, "t")?;
+    w.add_string_channel(&g, "s")?;
+    w.add_float_channel(&g, "v")?;
+    w.finalize()?;
+    let bytes = std::fs::read(&path)?;
+    let mdf = Mdf::from_bytes(bytes.clone())?;
+    let ranged = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
+    let options = [ReadOptions::new(), ReadOptions::new().time(Some(0.0), None)];
+    for index in [MdfIndex::from_bytes(bytes.clone())?, ranged] {
+        let mut file = index.open(SliceRangeReader::new(bytes.clone()));
+        for name in ["t", "s", "v"] {
+            for options in &options {
+                assert!(mdf.read(name, options)?.values.is_empty());
+                assert!(file.read(name, options)?.values.is_empty());
+                assert!(file.values(name, options)?.is_empty());
+            }
+        }
+    }
     Ok(())
 }
