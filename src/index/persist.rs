@@ -64,7 +64,8 @@ impl MdfIndex {
                 }
             }
             if !group.data_blocks.is_empty() {
-                Self::checked_record_size(group)?;
+                Self::checked_record_size(group)
+                    .map_err(|_| MdfError::InvalidIndex("a channel group has data but record size 0".into()))?;
             }
             group.check_list_data()?;
             check_stored_lengths(

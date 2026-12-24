@@ -41,7 +41,7 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     let mut out = Vec::new();
-    walk_into(reader, first, file_size, &mut out)?;
+    walk_into(reader, first, file_size, &mut out).map_err(damaged)?;
     Ok(out)
 }
 
@@ -53,8 +53,18 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     let mut out = Vec::new();
-    let error = walk_into(reader, first, file_size, &mut out).err();
+    let error = walk_into(reader, first, file_size, &mut out).err().map(damaged);
     (out, error)
+}
+
+/// An index keeps only the text of the error (`MdfError::from_text`), so give
+/// kinds the text cannot restore one that it can: every reader then reports
+/// the same.
+fn damaged(error: MdfError) -> MdfError {
+    match error {
+        MdfError::BlockIDError { .. } | MdfError::TooShortBuffer { .. } => MdfError::InvalidFile(error.to_string()),
+        other => other,
+    }
 }
 
 fn walk_into<R>(reader: &mut R, first: u64, file_size: u64, out: &mut Vec<IndexedAttachment>) -> Result<(), MdfError>

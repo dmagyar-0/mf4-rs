@@ -42,6 +42,19 @@ fn a_damaged_file_and_a_damaged_index_are_different_errors() {
     let error = MdfIndex::from_json(&json.to_string()).unwrap_err();
     assert!(matches!(error, MdfError::InvalidIndex(_)), "{error:?}");
 
+    let mut json: serde_json::Value = serde_json::from_str(&index.to_json().unwrap()).unwrap();
+    json["channel_groups"][0]["record_size"] = 0.into();
+    let error = MdfIndex::from_json(&json.to_string()).unwrap_err();
+    assert!(matches!(error, MdfError::InvalidIndex(_)), "{error:?}");
+
+    // The attachment link leads to a block of another type.
+    let mut damaged = bytes.clone();
+    damaged[64 + 24 + 24..64 + 24 + 32].copy_from_slice(&64u64.to_le_bytes());
+    let from_file = Mdf::from_bytes(damaged.clone()).unwrap().attachments().unwrap_err();
+    let from_index = MdfIndex::from_bytes(damaged).unwrap().attachments().unwrap_err();
+    assert!(matches!(from_file, MdfError::InvalidFile(_)), "{from_file:?}");
+    assert_eq!(format!("{from_file:?}"), format!("{from_index:?}"));
+
     let error = MdfIndex::from_json("{").unwrap_err();
     assert!(matches!(error, MdfError::Json(_)), "{error:?}");
     assert!(error.source().unwrap().is::<serde_json::Error>());
