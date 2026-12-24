@@ -64,8 +64,8 @@ impl std::ops::Deref for SectionData<'_> {
 }
 
 impl Zipped<'_> {
-    fn error(&self, e: &str) -> MdfError {
-        MdfError::InvalidFile(format!("compressed data block at {:#x}: {e}", self.addr))
+    fn error(&self, e: &MdfError) -> MdfError {
+        e.within(format_args!("compressed data block at offset {:#x}", self.addr))
     }
 }
 
@@ -73,7 +73,7 @@ impl Zipped<'_> {
 pub(crate) struct Zipped<'a> {
     block: DzBlock<'a>,
     addr: u64,
-    inflated: OnceLock<Result<Arc<[u8]>, String>>,
+    inflated: OnceLock<Result<Arc<[u8]>, MdfError>>,
 }
 
 impl<'a> Section<'a> {
@@ -123,10 +123,7 @@ impl<'a> Section<'a> {
     pub(crate) fn bytes(&self) -> Result<&[u8], MdfError> {
         match self {
             Section::Plain(block) => Ok(block.data),
-            Section::Zipped(z) => match z
-                .inflated
-                .get_or_init(|| z.block.decompress_shared().map_err(|e| e.to_string()))
-            {
+            Section::Zipped(z) => match z.inflated.get_or_init(|| z.block.decompress_shared()) {
                 Ok(data) => Ok(data),
                 Err(e) => Err(z.error(e)),
             },
@@ -152,7 +149,7 @@ impl<'a> Section<'a> {
                         .block
                         .decompress_shared()
                         .map(SectionData::Inflated)
-                        .map_err(|e| z.error(&e.to_string())),
+                        .map_err(|e| z.error(&e)),
                 }
             }
         }
@@ -356,7 +353,7 @@ impl<'a> RecordSections<'a> {
                                 .map_while(|k| Some(self.sections[k].uninflated()?.block.clone()))
                         };
                         let data = inflated.next(&z.block, following);
-                        SectionData::Inflated(data.map_err(|e| z.error(&e.to_string()))?)
+                        SectionData::Inflated(data.map_err(|e| z.error(&e))?)
                     }
                     _ => self.sections[i].data(!whole)?,
                 };
@@ -621,7 +618,7 @@ impl<'a> VlsdStream<'a> {
     pub(crate) fn entry_in_file(&self, offset: u64) -> Result<&'a [u8], MdfError> {
         let (index, pos) = self.locate(offset)?;
         let Some(block) = self.fragments[index].as_block() else {
-            return Err(MdfError::InvalidFile(
+            return Err(MdfError::Unsupported(
                 "the signal data is compressed (##DZ); read it through Channel / Mdf".to_string(),
             ));
         };

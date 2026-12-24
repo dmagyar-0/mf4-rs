@@ -1,5 +1,6 @@
 //! Failures have a kind that callers can match, and keep their cause.
 
+use mf4_rs::index::SliceRangeReader;
 use mf4_rs::{DecodedValue, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions};
 use std::error::Error;
 
@@ -79,4 +80,37 @@ fn a_failed_request_tells_its_status_or_its_cause() {
     let error = MdfIndex::from_url(&format!("http://{port}/x.mf4")).unwrap_err();
     assert!(matches!(error, MdfError::Http { status: None, .. }), "{error:?}");
     assert!(error.source().is_some());
+}
+
+/// A VLSD channel without a link to its signal data is the field in the record.
+#[test]
+fn both_readers_treat_a_missing_signal_data_link_alike() {
+    let mut bytes = file();
+    let address = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    let address = address
+        .indexed_channel("Text", None)
+        .unwrap()
+        .vlsd_data_address
+        .unwrap();
+    let link = bytes.windows(8).position(|w| w == address.to_le_bytes()).unwrap();
+    bytes[link..link + 8].fill(0);
+    let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+    let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    let mut index = index.open(SliceRangeReader::new(bytes));
+    let whole = mdf.read("Text", None).unwrap();
+    assert_eq!(whole.values.len(), 10);
+    assert_eq!(whole.values, index.read("Text", None).unwrap().values);
+    let window = ReadOptions::new().records(2, 3);
+    let part = mdf.read("Text", &window).unwrap();
+    assert_eq!(part.values.len(), 3);
+    assert_eq!(part.values, index.read("Text", &window).unwrap().values);
+}
+
+#[test]
+fn writing_to_an_unknown_block_is_a_wrong_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = MdfWriter::new(dir.path().join("w.mf4").to_str().unwrap()).unwrap();
+    w.init_mdf_file().unwrap();
+    let error = w.set_time_channel("cn_9").unwrap_err();
+    assert!(matches!(error, MdfError::InvalidArgument(_)), "{error:?}");
 }

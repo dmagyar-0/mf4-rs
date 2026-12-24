@@ -464,6 +464,24 @@ fn corrupt_compressed_blocks_fail_cleanly() {
             .is_err()
     );
 
+    // A way of compressing this crate does not know: not a damaged file.
+    let mut bytes = std::fs::read(&fx.zipped).unwrap();
+    bytes[dz + 26] = 9;
+    let group = ReadOptions::new().group("Fast");
+    let from_file = Mdf::from_bytes(bytes.clone())
+        .unwrap()
+        .read("Speed", &group)
+        .unwrap_err();
+    let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    let from_index = index
+        .open(SliceRangeReader::new(bytes))
+        .read("Speed", &group)
+        .unwrap_err();
+    for error in [from_file, from_index] {
+        assert!(matches!(error, MdfError::Unsupported(_)), "{error:?}");
+        assert_eq!(error.to_string().matches("Not supported").count(), 1, "{error}");
+    }
+
     // A declared original size that does not match what the block inflates to.
     let mut bytes = std::fs::read(&fx.zipped).unwrap();
     let declared = u64_at(&bytes, dz as u64 + 32);

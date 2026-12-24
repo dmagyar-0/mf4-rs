@@ -40,6 +40,7 @@ impl<'a> ChannelGroup<'a> {
     ///
     /// # Returns
     /// A [`ChannelGroup`] handle with no decoded data.
+    #[doc(hidden)]
     pub fn new(raw_data_group: &'a RawDataGroup, raw_channel_group: &'a RawChannelGroup, mmap: &'a [u8]) -> Self {
         ChannelGroup {
             raw_data_group,
@@ -225,11 +226,13 @@ impl<'a> ChannelGroup<'a> {
     }
 
     /// Get the raw data group (for internal use)
+    #[doc(hidden)]
     pub fn raw_data_group(&self) -> &RawDataGroup {
         self.raw_data_group
     }
 
     /// Get the raw channel group (for internal use)
+    #[doc(hidden)]
     pub fn raw_channel_group(&self) -> &RawChannelGroup {
         self.raw_channel_group
     }

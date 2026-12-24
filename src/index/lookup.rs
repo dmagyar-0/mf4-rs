@@ -293,7 +293,7 @@ impl MdfIndex {
     /// attachment walk.
     pub(crate) fn attachment_entries(&self) -> Result<&[IndexedAttachment], MdfError> {
         match &self.attachment_error {
-            Some(error) => Err(MdfError::InvalidFile(error.clone())),
+            Some(error) => Err(MdfError::from_text(error)),
             None => Ok(&self.attachments),
         }
     }

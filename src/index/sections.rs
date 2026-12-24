@@ -215,8 +215,8 @@ impl MdfIndex {
         let size =
             group.record_id_len as usize + group.record_size as usize + group.stored_invalidation_bytes() as usize;
         if size == 0 {
-            return Err(MdfError::InvalidIndex(format!(
-                "channel group '{}' has record size 0",
+            return Err(MdfError::Unsupported(format!(
+                "the records of channel group '{}' have no stored bytes",
                 group.name.as_deref().unwrap_or("<unnamed>")
             )));
         }
@@ -274,9 +274,8 @@ impl MdfIndex {
         block: &DataBlockInfo,
         check: BlockCheck,
     ) -> Result<std::sync::Arc<[u8]>, MdfError> {
-        let data = data.map_err(|e| {
-            MdfError::InvalidFile(format!("compressed data block at offset {}: {e}", block.file_offset))
-        })?;
+        let data =
+            data.map_err(|e| e.within(format_args!("compressed data block at offset {:#x}", block.file_offset)))?;
         if (check.exact || block.is_compressed) && data.len() as u64 != Self::data_section_size(block)? {
             return Err(MdfError::InvalidIndex(format!(
                 "compressed data block at offset {} inflates to {} bytes but the index expects {} \

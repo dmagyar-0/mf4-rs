@@ -300,7 +300,7 @@ pub(crate) fn copy_group(
         for SignalUser { id: cn_id, .. } in &signal.users {
             let position = writer
                 .get_block_position(cn_id)
-                .ok_or_else(|| MdfError::BlockLinkError(format!("cn '{cn_id}' not found")))?;
+                .ok_or_else(|| MdfError::InvalidArgument(format!("cn '{cn_id}' not found")))?;
             writer.update_link(position + CN_DATA_LINK, address)?;
         }
     }

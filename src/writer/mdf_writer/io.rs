@@ -302,7 +302,7 @@ impl MdfWriter {
     fn patch_block(&mut self, block_id: &str, field_offset: u64, bytes: &[u8]) -> Result<(), MdfError> {
         let block_pos = self
             .get_block_position(block_id)
-            .ok_or_else(|| MdfError::BlockLinkError(format!("Block '{}' not found", block_id)))?;
+            .ok_or_else(|| MdfError::InvalidArgument(format!("Block '{}' not found", block_id)))?;
         self.patch(block_pos + field_offset, bytes)
     }
 
@@ -310,10 +310,10 @@ impl MdfWriter {
     pub fn update_block_link(&mut self, source_id: &str, link_offset: u64, target_id: &str) -> Result<(), MdfError> {
         let source_pos = self
             .get_block_position(source_id)
-            .ok_or_else(|| MdfError::BlockLinkError(format!("Source block '{}' not found", source_id)))?;
+            .ok_or_else(|| MdfError::InvalidArgument(format!("Source block '{}' not found", source_id)))?;
         let target_pos = self
             .get_block_position(target_id)
-            .ok_or_else(|| MdfError::BlockLinkError(format!("Target block '{}' not found", target_id)))?;
+            .ok_or_else(|| MdfError::InvalidArgument(format!("Target block '{}' not found", target_id)))?;
         let link_pos = source_pos + link_offset;
         self.update_link(link_pos, target_pos)
     }

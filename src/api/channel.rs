@@ -47,6 +47,7 @@ impl<'a> Channel<'a> {
     ///
     /// # Returns
     /// A [`Channel`] handle with no samples decoded yet.
+    #[doc(hidden)]
     pub fn new(
         block: &'a ChannelBlock,
         raw_data_group: &'a RawDataGroup,
@@ -231,6 +232,7 @@ impl<'a> Channel<'a> {
     }
 
     /// Get the channel block (for internal use)
+    #[doc(hidden)]
     pub fn block(&self) -> &ChannelBlock {
         self.block
     }

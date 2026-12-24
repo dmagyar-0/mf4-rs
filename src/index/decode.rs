@@ -19,7 +19,7 @@ impl MdfIndex {
     /// lives. Value reads (`read` / `values`) resolve the indirection and are
     /// fully supported; only byte-range calculation refuses VLSD channels.
     pub(super) fn ensure_not_vlsd(channel: &IndexedChannel) -> Result<(), MdfError> {
-        if channel.channel_type == 1 {
+        if channel.is_vlsd() {
             return Err(MdfError::Unsupported(format!(
                 "byte ranges cannot represent offset-indirected VLSD channel '{}'; \
                  use read()/values() instead",
@@ -36,7 +36,7 @@ impl MdfIndex {
         conversion: Option<Cow<'c, ConversionBlock>>,
     ) -> RecordDecoder<'c> {
         let mut block = channel.to_decode_only_channel_block();
-        if channel.channel_type == 1 {
+        if channel.is_vlsd() {
             block.data = 1; // Marks the values as entries of signal data.
         }
         let parts = RecordParts {
@@ -63,7 +63,7 @@ impl MdfIndex {
         if Self::holds_no_records(group) {
             return Ok(Vec::new());
         }
-        if channel.channel_type == 1 {
+        if channel.is_vlsd() {
             return Self::vlsd_samples(group, channel, &decoder, reader);
         }
         // Cap the pre-allocation: the number of records derives from sizes in
@@ -106,7 +106,7 @@ impl MdfIndex {
         if Self::holds_no_records(group) {
             return Ok(Vec::new());
         }
-        if channel.channel_type == 1 {
+        if channel.is_vlsd() {
             return Self::vlsd_window_samples(group, channel, decoder, start, count, reader);
         }
         let mut samples = Vec::with_capacity((count as usize).min(1 << 24));
@@ -370,16 +370,7 @@ impl MdfIndex {
     /// Refuse VLSD channels the index reader cannot decode (missing signal
     /// data). The offset field is checked per valid record, as `Mdf` does.
     fn check_vlsd_readable(channel: &IndexedChannel) -> Result<(), MdfError> {
-        // A VLSD channel without a data link has no signal data at all —
-        // rebuilding the index cannot help, so distinguish it from an index
-        // built before VLSD chains were captured.
         if channel.vlsd_data_blocks.is_empty() {
-            if channel.vlsd_data_address.is_none() {
-                return Err(MdfError::InvalidFile(format!(
-                    "VLSD channel '{}' has no signal data (its ##SD data link is 0)",
-                    channel.name.as_deref().unwrap_or("<unnamed>")
-                )));
-            }
             return Err(MdfError::InvalidIndex(format!(
                 "VLSD channel '{}' has no signal-data fragments recorded in the index; \
                  rebuild the index with this version to read it",

@@ -170,7 +170,9 @@ impl IndexedChannel {
         }
     }
 
-    /// `true` if this is a variable-length (VLSD) channel.
+    /// `true` if this is a variable-length (VLSD) channel. One without a link
+    /// to its signal data (a recording that was never started) is read as the
+    /// field in the record, as `Mdf` does.
     pub fn is_vlsd(&self) -> bool {
         self.channel_type == 1 && self.vlsd_data_address.is_some()
     }

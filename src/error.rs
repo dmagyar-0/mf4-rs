@@ -62,8 +62,8 @@ pub enum MdfError {
     #[error("Not supported: {0}")]
     Unsupported(String),
 
-    /// An index that is damaged, was made by an older version, or does not
-    /// fit the file it is used with.
+    /// An index that is damaged or was made by an older version. (A source
+    /// of the wrong size is an `InvalidArgument`.)
     #[error("Invalid index: {0}")]
     InvalidIndex(String),
 
@@ -123,13 +123,39 @@ fn channel_not_found_message(name: &str, group: &Option<String>) -> String {
 impl MdfError {
     /// The error for bytes `[.., expected)` of a buffer or file that holds only
     /// `actual`.
+    #[track_caller]
     pub(crate) fn too_short(actual: usize, expected: u64) -> Self {
+        let caller = std::panic::Location::caller();
         MdfError::TooShortBuffer {
             actual,
             expected: usize::try_from(expected).unwrap_or(usize::MAX),
-            file: file!(),
-            line: line!(),
+            file: caller.file(),
+            line: caller.line(),
         }
+    }
+
+    /// This error about a part of the file, saying where: a kind with a
+    /// message keeps its kind, any other becomes `InvalidFile`.
+    pub(crate) fn within(&self, place: impl std::fmt::Display) -> Self {
+        match self {
+            MdfError::Unsupported(message) => MdfError::Unsupported(format!("{place}: {message}")),
+            MdfError::InvalidFile(message) => MdfError::InvalidFile(format!("{place}: {message}")),
+            other => MdfError::InvalidFile(format!("{place}: {other}")),
+        }
+    }
+
+    /// The error whose text an index keeps: `error.to_string()` with its kind
+    /// back, as far as the text tells it.
+    pub(crate) fn from_text(text: &str) -> Self {
+        let kinds: [(&str, fn(String) -> MdfError); 3] = [
+            ("Invalid file: ", MdfError::InvalidFile),
+            ("Not supported: ", MdfError::Unsupported),
+            ("Block linking error: ", MdfError::BlockLinkError),
+        ];
+        kinds
+            .iter()
+            .find_map(|(prefix, kind)| text.strip_prefix(prefix).map(|message| kind(message.to_string())))
+            .unwrap_or_else(|| MdfError::InvalidFile(text.to_string()))
     }
 
     /// An [`MdfError::Http`] without a status or source.

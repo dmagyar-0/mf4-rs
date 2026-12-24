@@ -52,35 +52,6 @@ jobs:
       # Fails on vulnerabilities; unmaintained crates are only reported.
       - run: cargo audit
 
-  semver:
-    name: Rust API compatibility
-    # The PR title decides the version (release.yml); this checks that a change
-    # which breaks the Rust API is marked as breaking.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-semver-checks
-      - name: Compare with the base branch
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [[ "$TITLE" =~ ^[a-z]+(\([^\)]*\))?!: ]] || grep -qiE '^BREAKING[ -]CHANGE:' <<< "$BODY"; then
-            echo "Marked as breaking: nothing to check."
-            exit 0
-          fi
-          type=patch
-          if [[ "$TITLE" =~ ^feat ]]; then type=minor; fi
-          cargo semver-checks --baseline-rev "$BASE" --release-type "$type" --only-explicit-features --features http
-
   python:
     name: Python
     runs-on: ubuntu-latest

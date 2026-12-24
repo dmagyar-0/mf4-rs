@@ -94,7 +94,7 @@ What stays as it was, on purpose:
 | ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | done |
 | ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | done |
 | ARCH-3 | medium | M | read | Too many internals are public | done |
-| ARCH-4 | medium | M | measured | Long functions with literal link offsets | done |
+| ARCH-4 | medium | M | measured | Long functions with literal link offsets | done (cut, merge and the offsets; 16 other functions stay over 100 lines) |
 | ARCH-5 | medium | M | measured | One error variant covers too many failures | done |
 | ARCH-6 | low | S | read | Some logic sits in the bindings | done |
 | SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | done |

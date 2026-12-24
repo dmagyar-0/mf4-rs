@@ -55,7 +55,7 @@ impl MdfWriter {
             .ok_or_else(|| MdfError::InvalidArgument("no open signal data block for this channel".into()))?;
         let cn_pos = self
             .get_block_position(cn_id)
-            .ok_or_else(|| MdfError::BlockLinkError(format!("Channel block '{}' not found", cn_id)))?;
+            .ok_or_else(|| MdfError::InvalidArgument(format!("Channel block '{}' not found", cn_id)))?;
         let position = self.write_signal_stream(&buffer)?;
         self.update_link(cn_pos + CN_DATA_LINK, position)
     }

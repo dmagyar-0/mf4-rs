@@ -192,7 +192,8 @@ pub trait ColumnSink {
 
 impl ColumnSink for Vec<u8> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), MdfError> {
-        let start = usize::try_from(offset).map_err(|_| err("output offset exceeds the address space"))?;
+        let start = usize::try_from(offset)
+            .map_err(|_| MdfError::InvalidArgument("output offset exceeds the address space".into()))?;
         let end = start + bytes.len();
         if self.len() < end {
             self.resize(end, 0);
@@ -202,7 +203,8 @@ impl ColumnSink for Vec<u8> {
     }
 
     fn set_size(&mut self, size: u64) -> Result<(), MdfError> {
-        let size = usize::try_from(size).map_err(|_| err("output exceeds the address space"))?;
+        let size =
+            usize::try_from(size).map_err(|_| MdfError::InvalidArgument("output exceeds the address space".into()))?;
         self.clear();
         self.resize(size, 0);
         Ok(())
@@ -766,8 +768,8 @@ where
     };
     let end = blocks().map(|(at, len)| at.saturating_add(len)).max().unwrap_or(0);
     if !CopyBudget::new(end).take(blocks().fold(0, |n, (_, len)| n.saturating_add(len))) {
-        return Err(err(
-            "the channel groups share more data blocks than can be copied for each",
+        return Err(MdfError::Unsupported(
+            "the channel groups share more data blocks than can be copied for each".into(),
         ));
     }
     Ok(Source { hd, dgs, groups })
@@ -1039,8 +1041,8 @@ where
     let dv_size = first.samples as usize;
     if d.blocks.iter().any(|b| b.kind == BlockKind::Dv) {
         if !framing.sorted || first.inval_bytes != 0 {
-            return Err(err(
-                "##DV data blocks are only supported for sorted groups without invalidation bytes",
+            return Err(MdfError::Unsupported(
+                "##DV data blocks are only supported for sorted groups without invalidation bytes".into(),
             ));
         }
         if dv_size == 0 {
