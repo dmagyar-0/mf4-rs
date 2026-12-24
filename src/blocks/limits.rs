@@ -5,6 +5,10 @@ use super::channel_block::ChannelBlock;
 use crate::error::MdfError;
 use std::collections::HashMap;
 
+/// Deepest chain of conversions that is copied into another file; no reader
+/// resolves one this deep, and following it could overflow the stack.
+pub(crate) const MAX_COPY_DEPTH: usize = 64;
+
 /// Memory a file's shared metadata may take. Channels can refer to the same
 /// text or conversion block and each holds a copy of it, so a small file could
 /// otherwise fill the memory. Data stored once per use always fits.

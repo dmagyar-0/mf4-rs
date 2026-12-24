@@ -9,7 +9,7 @@ use crate::api::channel::{Channel, PreparedChannel};
 use crate::blocks::channel_block::{CN_DATA_LINK, CN_FLAG_RANGE_VALID, CN_FLAGS_INVALIDATION, ChannelBlock};
 use crate::blocks::common::{BlockParse, DataType, block_at};
 use crate::blocks::conversion::ConversionBlock;
-use crate::blocks::limits::CopyBudget;
+use crate::blocks::limits::{CopyBudget, MAX_COPY_DEPTH};
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::{check_value_validity, vlsd_offset};
@@ -20,18 +20,6 @@ use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::writer::MdfWriter;
-
-/// Give the output the start time of `mdf`.
-pub(crate) fn copy_start_time(writer: &mut MdfWriter, mdf: &MdfFile) -> Result<(), MdfError> {
-    let header = &mdf.header;
-    writer.set_start_time_with(
-        header.abs_time,
-        header.tz_offset,
-        header.daylight_save_time,
-        header.time_flags,
-        header.time_quality,
-    )
-}
 
 /// A file that is copied from, with what was copied already.
 pub(crate) struct SourceFile<'a> {
@@ -53,6 +41,21 @@ impl<'a> SourceFile<'a> {
             attachments: HashMap::new(),
             unbacked: MAX_UNBACKED_RECORDS,
         }
+    }
+
+    /// Give the output this file's start time, start angle and distance, and
+    /// comment.
+    pub(crate) fn copy_header(&mut self, writer: &mut MdfWriter) -> Result<(), MdfError> {
+        let header = &self.mdf.header;
+        writer.set_start_time_with(
+            header.abs_time,
+            header.tz_offset,
+            header.daylight_save_time,
+            header.time_flags,
+            header.time_quality,
+        )?;
+        let comment = self.copy_block(writer, header.comment_addr)?;
+        writer.set_header_details(comment, header.flags, header.start_angle, header.start_distance)
     }
 
     /// Copy the file history in front of the writer's own entry.
@@ -83,6 +86,23 @@ impl<'a> SourceFile<'a> {
         clone_block_to_writer(writer, &self.mdf.mmap, addr, &mut self.copies)
     }
 
+    /// Copy a channel's conversion. One that no reader can use is an error:
+    /// without the conversion the raw values would pass for physical ones.
+    fn copy_conversion(&mut self, writer: &mut MdfWriter, addr: u64) -> Result<u64, MdfError> {
+        let copy = self.copy_block(writer, addr)?;
+        if copy == 0 && addr != 0 {
+            let (header, _) = block_at(&self.mdf.mmap, addr)?;
+            return Err(match header.id.as_str() {
+                "##CC" => MdfError::ConversionChainCycle { address: addr },
+                _ => MdfError::BlockIDError {
+                    actual: header.id,
+                    expected: "##CC".to_string(),
+                },
+            });
+        }
+        Ok(copy)
+    }
+
     /// `channel` with links to copies of the blocks it refers to, and without
     /// a link to signal data.
     fn copy_channel_links(&mut self, writer: &mut MdfWriter, channel: &ChannelBlock) -> Result<ChannelBlock, MdfError> {
@@ -96,7 +116,7 @@ impl<'a> SourceFile<'a> {
             component_addr: 0,
             name_addr,
             source_addr: self.copy_block(writer, channel.source_addr)?,
-            conversion_addr: self.copy_block(writer, channel.conversion_addr)?,
+            conversion_addr: self.copy_conversion(writer, channel.conversion_addr)?,
             data: 0,
             unit_addr: self.copy_block(writer, channel.unit_addr)?,
             comment_addr: self.copy_block(writer, channel.comment_addr)?,
@@ -190,6 +210,15 @@ struct RecordLayout {
     invalidation_bytes: usize,
 }
 
+/// Which records to copy: those whose master value lies in `start..=end`.
+#[derive(Clone, Copy)]
+pub(crate) struct TimeWindow {
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    /// Seconds: does not apply to an angle, distance or index master.
+    pub(crate) only_time: bool,
+}
+
 /// Copy `groups` into one new channel group, their records one after the
 /// other. The groups must have the same channels; the metadata is the first
 /// one's. With a `window` only the records whose master value lies in it
@@ -198,7 +227,7 @@ pub(crate) fn copy_group(
     writer: &mut MdfWriter,
     files: &mut [SourceFile<'_>],
     groups: &[Group<'_>],
-    window: Option<(f64, f64)>,
+    window: Option<TimeWindow>,
 ) -> Result<(), MdfError> {
     let Some(first) = groups.first() else {
         return Ok(());
@@ -233,7 +262,10 @@ pub(crate) fn copy_group(
         c.flags = cg.flags & 0b110;
         c.path_separator = cg.path_separator;
     })?;
+    let dg_comment = file.copy_block(writer, first.data.block.comment_addr)?;
+    writer.set_data_group_comment(&cg_id, dg_comment)?;
     let mut signals: Vec<SignalCopy> = Vec::new();
+    let mut ids = Vec::with_capacity(channels.len());
     let mut previous: Option<String> = None;
     for (i, channel) in channels.iter().enumerate() {
         let source = &channel.block;
@@ -272,7 +304,13 @@ pub(crate) fn copy_group(
                 }),
             }
         }
+        ids.push(cn_id.clone());
         previous = Some(cn_id);
+    }
+    for (channel, id) in channels.iter().zip(&ids) {
+        if let Some(size) = size_channel(&channel.block, channels, &first.mdf.mmap) {
+            link_data(writer, id, position_of(writer, &ids[size])?)?;
+        }
     }
 
     let data_bytes = u32::try_from(layout.data_bytes + if layout.stores_index { 8 } else { 0 })
@@ -304,13 +342,33 @@ pub(crate) fn copy_group(
     for signal in signals {
         let address = writer.write_signal_stream(&signal.out)?;
         for SignalUser { id: cn_id, .. } in &signal.users {
-            let position = writer
-                .get_block_position(cn_id)
-                .ok_or_else(|| MdfError::InvalidArgument(format!("cn '{cn_id}' not found")))?;
-            writer.update_link(position + CN_DATA_LINK, address)?;
+            link_data(writer, cn_id, address)?;
         }
     }
     Ok(())
+}
+
+fn position_of(writer: &MdfWriter, id: &str) -> Result<u64, MdfError> {
+    let position = writer.get_block_position(id);
+    position.ok_or_else(|| MdfError::InvalidArgument(format!("block '{id}' not found")))
+}
+
+/// Set the `cn_data` link of the written channel `cn_id`.
+fn link_data(writer: &mut MdfWriter, cn_id: &str, address: u64) -> Result<(), MdfError> {
+    let position = position_of(writer, cn_id)?;
+    writer.update_link(position + CN_DATA_LINK, address)
+}
+
+/// Which of `channels` holds the number of valid bytes of `channel`, a
+/// maximum-length channel (`cn_type` 5).
+fn size_channel(channel: &ChannelBlock, channels: &[RawChannel], mmap: &[u8]) -> Option<usize> {
+    if channel.channel_type != 5 || channel.data == 0 {
+        return None;
+    }
+    let (_, bytes) = block_at(mmap, channel.data).ok()?;
+    let size = ChannelBlock::from_bytes(bytes).ok()?;
+    let field = |c: &ChannelBlock| (c.name_addr, c.byte_offset, c.bit_offset, c.bit_count);
+    channels.iter().position(|c| field(&c.block) == field(&size))
 }
 
 /// Widen the value range `block` states to that of `other`, or drop it when
@@ -338,14 +396,16 @@ struct SourceRecords<'a> {
 }
 
 impl<'a> SourceRecords<'a> {
-    fn new(group: &Group<'a>, window: Option<(f64, f64)>) -> Result<Self, MdfError> {
+    fn new(group: &Group<'a>, window: Option<TimeWindow>) -> Result<Self, MdfError> {
         let Group { mdf, data, raw, .. } = *group;
         let sections = data.record_sections(raw, &mdf.mmap)?;
         let (count, backed) = data.records(raw, &mdf.data_groups, &mdf.mmap)?;
         // The same master as the readers use.
         let master = raw.raw_channels.iter().find(|c| matches!(c.block.channel_type, 2 | 3));
+        // 0 (none) is what old files have instead of 1 (time).
+        let master = master.filter(|m| !window.is_some_and(|w| w.only_time) || m.block.sync_type <= 1);
         let master = match (window, master) {
-            (Some((start, end)), Some(master)) => {
+            (Some(TimeWindow { start, end, .. }), Some(master)) => {
                 let channel = Channel::in_file(&master.block, data, raw, &mdf.mmap, &mdf.data_groups);
                 // Keeps times accumulated like `i * 0.1` inside both bounds.
                 let tolerance = |t: f64| t.abs().max(1.0) * 1e-12;
@@ -670,10 +730,6 @@ fn clone_block_to_writer(
     clone_nested(writer, mmap, src_addr, cache, 0)
 }
 
-/// Deepest chain of conversions that can be copied; one this deep cannot be
-/// resolved by any reader, and following it further could overflow the stack.
-const MAX_CLONE_DEPTH: usize = 64;
-
 fn clone_nested(
     writer: &mut MdfWriter,
     mmap: &[u8],
@@ -681,9 +737,9 @@ fn clone_nested(
     cache: &mut HashMap<u64, u64>,
     depth: usize,
 ) -> Result<u64, MdfError> {
-    if depth > MAX_CLONE_DEPTH {
+    if depth > MAX_COPY_DEPTH {
         return Err(MdfError::ConversionChainTooDeep {
-            max_depth: MAX_CLONE_DEPTH,
+            max_depth: MAX_COPY_DEPTH,
         });
     }
     if src_addr == 0 {
@@ -709,10 +765,10 @@ fn clone_nested(
             let new_name = clone_nested(writer, mmap, src_block.name_addr, cache, depth + 1)?;
             let new_path = clone_nested(writer, mmap, src_block.path_addr, cache, depth + 1)?;
             let new_comment = clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
-            // SourceBlock has no `to_bytes`, so patch the original block's
-            // bytes in place. The link layout is fixed: name/path/comment at
-            // offsets 24/32/40 (only the slots actually referenced by
-            // `header.links_nr` are touched).
+            // Patch the original block's bytes: `SourceBlock::to_bytes` would
+            // drop extra links and data. The link layout is fixed:
+            // name/path/comment at offsets 24/32/40 (only the slots actually
+            // referenced by `header.links_nr` are touched).
             let mut bytes = block.to_vec();
             let link_count = header.links_nr as usize;
             if link_count >= 1 {
@@ -732,9 +788,12 @@ fn clone_nested(
             let new_tx_name = clone_nested(writer, mmap, src_block.cc_tx_name.unwrap_or(0), cache, depth + 1)?;
             let new_md_unit = clone_nested(writer, mmap, src_block.cc_md_unit.unwrap_or(0), cache, depth + 1)?;
             let new_md_comment = clone_nested(writer, mmap, src_block.cc_md_comment.unwrap_or(0), cache, depth + 1)?;
-            let new_cc_inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1)?;
             let mut new_refs = Vec::with_capacity(src_block.cc_ref.len());
             for &r in &src_block.cc_ref {
+                // 0: `r` is being copied, so it refers to itself.
+                if r != 0 && cache.get(&r) == Some(&0) {
+                    return Err(MdfError::ConversionChainCycle { address: r });
+                }
                 new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
             }
             let new_cc = ConversionBlock {
@@ -742,7 +801,7 @@ fn clone_nested(
                 cc_tx_name: (new_tx_name != 0).then_some(new_tx_name),
                 cc_md_unit: (new_md_unit != 0).then_some(new_md_unit),
                 cc_md_comment: (new_md_comment != 0).then_some(new_md_comment),
-                cc_cc_inverse: (new_cc_inverse != 0).then_some(new_cc_inverse),
+                cc_cc_inverse: None,
                 cc_ref: new_refs,
                 cc_type: src_block.cc_type,
                 cc_precision: src_block.cc_precision,
@@ -757,7 +816,17 @@ fn clone_nested(
                 resolved_conversions: None,
                 default_conversion: None,
             };
-            writer.write_block(&new_cc.to_bytes()?)?
+            let copy = writer.write_block(&new_cc.to_bytes()?)?;
+            cache.insert(src_addr, copy);
+            // Last, because the inverse may name this block as its own. No
+            // reader follows this link, so a broken one is dropped.
+            let inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1);
+            match inverse {
+                Ok(0) | Err(MdfError::ConversionChainCycle { .. } | MdfError::ConversionChainTooDeep { .. }) => {}
+                Ok(inverse) => writer.update_link(copy + 48, inverse)?,
+                Err(e) => return Err(e),
+            }
+            copy
         }
         _ => 0,
     };
@@ -840,7 +909,7 @@ fn copy_file_history_to_writer(
 /// file name, MIME type and comment blocks cloned, the payload copied
 /// verbatim (never recompressed). Returns a map from each source `##AT`
 /// address to its address in the output, for remapping the channels'
-/// attachment links, and the attachments written (for [`reuse`] by a later
+/// attachment links, and the attachments written (for the `reuse` of a later
 /// call).
 ///
 /// `reuse` lists attachments already in the output: an identical attachment

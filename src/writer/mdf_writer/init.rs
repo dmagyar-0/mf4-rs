@@ -157,6 +157,28 @@ impl MdfWriter {
         Ok(())
     }
 
+    /// Set the header's comment link, start angle and start distance (the bits
+    /// of the `f64`s) and `hd_flags`, which says whether these are valid.
+    pub(crate) fn set_header_details(
+        &mut self,
+        comment_addr: u64,
+        flags: u8,
+        start_angle: u64,
+        start_distance: u64,
+    ) -> Result<(), MdfError> {
+        self.check_initialized("set_header_details")?;
+        self.update_block_u64("hd_block", 64, comment_addr)?;
+        self.update_block_u8("hd_block", 86, flags)?;
+        self.update_block_u64("hd_block", 88, start_angle)?;
+        self.update_block_u64("hd_block", 96, start_distance)
+    }
+
+    /// Set the comment link of the data group that `cg_id` was created with.
+    pub(crate) fn set_data_group_comment(&mut self, cg_id: &str, comment_addr: u64) -> Result<(), MdfError> {
+        let dg_id = self.cg_to_dg.get(cg_id).cloned().ok_or_else(|| unknown_group(cg_id))?;
+        self.update_block_u64(&dg_id, 48, comment_addr)
+    }
+
     /// Adds a data group block to the file and links it from the header block.
     pub fn add_data_group(&mut self, prev_dg_id: Option<&str>) -> Result<String, MdfError> {
         if prev_dg_id.is_none() {

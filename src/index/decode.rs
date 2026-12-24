@@ -155,7 +155,7 @@ impl MdfIndex {
         reader: &'c mut R,
     ) -> Result<impl FnMut(u64) -> Result<f64, MdfError> + 'c, MdfError> {
         let (group, channel) = self.group_and_channel(g, c)?;
-        let decoder = Self::decoder(group, channel, self.resolve_conversion(channel, reader)?);
+        let decoder = Self::decoder(group, channel, self.resolve_conversion(channel, reader)?).ignoring_validity();
         Ok(move |record| {
             let time = self.window_samples(group, channel, &decoder, record, 1, reader)?;
             Ok(time.first().copied().unwrap_or(f64::NAN))

@@ -41,6 +41,7 @@ pub(crate) trait Sample: Sized + Clone {
 
 /// A little-endian number of 1, 2, 4 or 8 whole bytes that every record
 /// contains: the case worth a loop of its own.
+#[derive(Clone, Copy)]
 pub(crate) struct Field {
     number: Number,
     at: usize,
@@ -235,6 +236,16 @@ impl<'a> RecordDecoder<'a> {
             linear,
             field,
         }
+    }
+
+    /// [`ignoring_validity`](Self::ignoring_validity) of a decoder still needed.
+    pub(crate) fn for_times(&self) -> RecordDecoder<'_> {
+        RecordDecoder {
+            block: Cow::Borrowed(&self.block),
+            conversion: self.conversion.as_deref().map(Cow::Borrowed),
+            ..*self
+        }
+        .ignoring_validity()
     }
 
     /// The decoder for the times of records: whether a time is flagged as

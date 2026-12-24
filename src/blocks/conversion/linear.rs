@@ -39,6 +39,10 @@ pub fn apply_rational(block: &ConversionBlock, value: DecodedValue) -> Result<De
             let p5 = block.cc_val[4];
             let p6 = block.cc_val[5];
 
+            if p1 == 0.0 && p4 == 0.0 && p5 == 0.0 {
+                // Really linear: `0 * raw` would turn an infinite input into NaN.
+                return Ok(DecodedValue::Float((p2 * raw + p3) / p6));
+            }
             let num = p1 * raw * raw + p2 * raw + p3;
             let den = p4 * raw * raw + p5 * raw + p6;
             // Always divide: a true zero denominator yields IEEE 754 ±inf/NaN,

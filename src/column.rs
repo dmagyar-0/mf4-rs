@@ -75,7 +75,7 @@
 //! remote master has a different record count is written without a time
 //! axis (noted in [`ColumnReport::skipped_channels`]).
 
-use crate::blocks::limits::CopyBudget;
+use crate::blocks::limits::{CopyBudget, MAX_COPY_DEPTH};
 use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
@@ -1489,7 +1489,7 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     // Time-sharing candidates: groups whose masters could be identical.
-    type Key = (u64, u8, u8, u8, u32, u64, u32, u64, Option<String>, bool, Vec<u8>);
+    type Key = (u64, u8, u8, u8, u32, u64, u32, u64, [Option<String>; 2], bool, Vec<u8>);
     let mut candidates: Vec<Vec<usize>> = Vec::new();
     if share_time {
         let mut by_key: HashMap<Key, Vec<usize>> = HashMap::new();
@@ -1505,8 +1505,12 @@ where
                 ch.bit_count,
                 ch.byte_len(),
                 ch.flags,
-                ch.links[4],                                        // same conversion block
-                read_string_block_via_reader(reader, ch.links[6])?, // same unit
+                ch.links[4], // same conversion block
+                [
+                    // same name and unit
+                    read_string_block_via_reader(reader, ch.links[2])?,
+                    read_string_block_via_reader(reader, ch.links[6])?,
+                ],
                 has_inval(grp, ch),
                 ch.data[..2].to_vec(),
             );
@@ -1704,6 +1708,10 @@ struct Copier {
     visiting: HashSet<u64>,
 }
 
+/// Position of `cc_cc_inverse` among a `##CC` block's links; the ones after it
+/// are its `cc_ref`s.
+const CC_INVERSE: usize = 3;
+
 impl Copier {
     fn copy<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64) -> Result<u64, MdfError>
     where
@@ -1712,7 +1720,27 @@ impl Copier {
         self.copy_inner(reader, buf, addr, 0)
     }
 
-    fn copy_inner<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64, depth: u32) -> Result<u64, MdfError>
+    /// Copy a channel's conversion. One that no reader can use is an error:
+    /// without the conversion the raw values would pass for physical ones.
+    fn copy_conversion<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64) -> Result<u64, MdfError>
+    where
+        R: ByteRangeReader<Error = MdfError>,
+    {
+        let copy = self.copy(reader, buf, addr)?;
+        if copy == 0 && addr != 0 {
+            let actual = read_header(reader, addr)?.id;
+            return Err(match actual.as_str() {
+                "##CC" => MdfError::ConversionChainCycle { address: addr },
+                _ => MdfError::BlockIDError {
+                    actual,
+                    expected: "##CC".into(),
+                },
+            });
+        }
+        Ok(copy)
+    }
+
+    fn copy_inner<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64, depth: usize) -> Result<u64, MdfError>
     where
         R: ByteRangeReader<Error = MdfError>,
     {
@@ -1722,10 +1750,19 @@ impl Copier {
         if let Some(&out) = self.memo.get(&addr) {
             return Ok(out);
         }
-        if depth > 64 || self.visiting.contains(&addr) {
-            return Err(MdfError::ConversionChainCycle { address: addr });
+        if depth > MAX_COPY_DEPTH {
+            return Err(MdfError::ConversionChainTooDeep {
+                max_depth: MAX_COPY_DEPTH,
+            });
         }
-        let mut blk = read_block(reader, addr)?;
+        if self.visiting.contains(&addr) {
+            return Ok(0);
+        }
+        // As for cut and merge, a link outside the file is dropped.
+        let mut blk = match read_block(reader, addr) {
+            Err(MdfError::TooShortBuffer { .. }) => return Ok(0),
+            block => block?,
+        };
         match &blk.id {
             b"##TX" | b"##MD" | b"##CC" | b"##SI" => {}
             // Chains (`next` links) are walked iteratively by the caller.
@@ -1739,15 +1776,33 @@ impl Copier {
         }
         self.visiting.insert(addr);
         self.count(addr, HDR + blk.links.len() as u64 * 8 + blk.data.len() as u64)?;
-        for l in blk.links.iter_mut() {
+        let is_cc = &blk.id == b"##CC";
+        let mut inverse = 0;
+        for (i, l) in blk.links.iter_mut().enumerate() {
+            if is_cc && i == CC_INVERSE {
+                inverse = std::mem::take(l);
+                continue;
+            }
+            if is_cc && i > CC_INVERSE && self.visiting.contains(l) {
+                return Err(MdfError::ConversionChainCycle { address: *l });
+            }
             *l = self.copy_inner(reader, buf, *l, depth + 1)?;
         }
         self.visiting.remove(&addr);
-        if &blk.id == b"##CC" {
+        if is_cc {
             insert_missing_cc_range(&mut blk.data);
         }
         let out = buf.alloc(&assemble(&blk.id, &blk.links, &blk.data));
         self.memo.insert(addr, out);
+        if inverse != 0 {
+            // Last, because the inverse may name this block as its own. No
+            // reader follows this link, so a broken one is dropped.
+            match self.copy_inner(reader, buf, inverse, depth + 1) {
+                Ok(copy) => buf.put(out + HDR + CC_INVERSE as u64 * 8, &copy.to_le_bytes()),
+                Err(MdfError::ConversionChainCycle { .. } | MdfError::ConversionChainTooDeep { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(out)
     }
 
@@ -1928,13 +1983,13 @@ where
         for (slot, &l) in cg_links.iter_mut().zip(&[g.links[2], g.links[3], g.links[5]]) {
             *slot = copier.copy(reader, &mut meta, l)?;
         }
-        let mut cn_links = [0u64; 5];
-        for (slot, &l) in cn_links
-            .iter_mut()
-            .zip(&[ch.links[2], ch.links[3], ch.links[4], ch.links[6], ch.links[7]])
-        {
-            *slot = copier.copy(reader, &mut meta, l)?;
-        }
+        let cn_links = [
+            copier.copy(reader, &mut meta, ch.links[2])?,
+            copier.copy(reader, &mut meta, ch.links[3])?,
+            copier.copy_conversion(reader, &mut meta, ch.links[4])?,
+            copier.copy(reader, &mut meta, ch.links[6])?,
+            copier.copy(reader, &mut meta, ch.links[7])?,
+        ];
         metas.push(GroupMeta {
             dg_comment: copier.copy(reader, &mut meta, src.dgs[g.dg].comment)?,
             cg_links,

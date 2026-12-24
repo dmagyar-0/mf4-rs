@@ -430,14 +430,14 @@ impl Mdf {
             Window::All => Ok((0, n)),
             Window::Records(start, count) => resolve_records(start, count, total),
             Window::Time(t0, t1) => match master {
-                Some(m) => search_time_window(total, t0, t1, |i| m.value_at(i)),
+                Some(m) => search_time_window(total, t0, t1, |i| m.time_at(i)),
                 // The master's own values are its time axis — physical ones,
                 // also for a raw read.
                 None if channel.is_master() && raw => {
                     let physical = channel.prepare(false)?;
-                    search_time_window(n, t0, t1, |i| physical.value_at(i))
+                    search_time_window(n, t0, t1, |i| physical.time_at(i))
                 }
-                None if channel.is_master() => search_time_window(n, t0, t1, |i| prepared.value_at(i)),
+                None if channel.is_master() => search_time_window(n, t0, t1, |i| prepared.time_at(i)),
                 None if n == 0 => Ok((0, 0)),
                 None => Err(MdfError::InvalidArgument(format!(
                     "channel '{name}' has no master (time) channel; cannot select by time"

@@ -166,7 +166,7 @@ point into is fetched.
 A time window needs a non-decreasing master channel, as MDF requires. `Mdf`
 and `MdfIndex` locate it with the same search, so they select the same
 records, and both refuse a time axis they find going backwards (e.g. two
-recordings whose time restarts at 0) with an invalid-argument error rather
+recordings whose time restarts at 0) or holding `NaN` with an invalid-argument error rather
 than returning an arbitrary part of the data — use a record window there.
 
 How `options` is passed:
@@ -372,9 +372,9 @@ w.finalize()
 | Contract | Rust | Python | TypeScript | |
 |---|---|---|---|---|
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
-| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. |
-| `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). |
-| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. |
+| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. Bounds match with a relative tolerance of 1e-12, so a time accumulated to 0.30000000000000004 lies within a bound of 0.3. |
+| `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). A group whose master is an angle, a distance or an index is kept whole. |
+| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. **Times are not shifted:** the output has the first file's start time, so the second file's records keep their times relative to its own start. A joined group has the first file's name, also when the second file's group had another one. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
 `to_column_oriented` options are `block_size`, `memory_budget`,
@@ -385,6 +385,16 @@ axes); the report has
 takes and returns bytes (`toColumnOriented(bytes, options)` →
 `{ bytes, report }`), with `toColumnOrientedFile` (Node) and
 `toColumnOrientedStream` for files too large to hold in memory.
+
+All three keep the file's comment, start time and history (of the first file in
+a merge). They refuse a file with a channel whose conversion no reader can use,
+as the output would otherwise hold raw values that look like physical ones.
+Cut and merge refuse column-oriented files and unsorted ones. Merging a third
+file into the result of a merge keeps groups with virtual channels apart. Where
+a maximum-length channel's valid length is held by another channel, reads
+return the whole field; cut and merge keep the link to that channel, a column
+does not. Members of a structure channel (a `##CN` list as composition) are not
+read or copied, only the structure itself is.
 
 The path-based tools write a temporary file next to the output and rename it
 when it is complete, so the output may be one of the inputs, and a failed call

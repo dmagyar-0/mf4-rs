@@ -893,6 +893,9 @@ fn reference_lookup(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
         let (k1, v1) = table[i + 1];
         if raw >= k0 && raw <= k1 {
             if interp {
+                if raw == k1 {
+                    return Some(v1);
+                }
                 let t = (raw - k0) / (k1 - k0);
                 return Some(v0 + t * (v1 - v0));
             }
@@ -941,5 +944,76 @@ fn table_lookups_match_the_reference_scan() {
                 }
             }
         }
+    }
+}
+
+/// asammdf writes half-precision channels; both byte orders, `Mdf` and index.
+#[test]
+fn half_precision_floats_are_read() -> Result<(), MdfError> {
+    let path = tmp("half_floats.mf4");
+    let bits = [0x3C00u16, 0xC100, 0x7BFF, 0x0001, 0x8400, 0x7C00, 0xFC00, 0x7E00, 0];
+    let want = [
+        1.0,
+        -2.5,
+        65504.0,
+        2f64.powi(-24),
+        -(2f64.powi(-14)),
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        0.0,
+    ];
+    let mut w = MdfWriter::new(&path)?;
+    w.init_mdf_file()?;
+    let g = w.add_channel_group(Some("G"))?;
+    w.add_int_channel(&g, "Half")?;
+    w.start_data_block(&g)?;
+    for big_endian in [false, true] {
+        for b in bits {
+            let b = if big_endian { b.swap_bytes() } else { b };
+            w.write_record(&g, &[DecodedValue::UnsignedInteger(b.into())])?;
+        }
+    }
+    w.finish_data_block(&g)?;
+    w.finalize()?;
+    let mut file = std::fs::read(&path).unwrap();
+    let cg = u64_at(&file, first_dg(&file) + 32) as usize;
+    let cn = u64_at(&file, cg + 32) as usize;
+    for (data_type, range) in [(4, 0..9), (5, 9..18)] {
+        file[cn + 90] = data_type;
+        file[cn + 96] = 16; // bits
+        std::fs::write(&path, &file).unwrap();
+        for values in [
+            Mdf::from_file(&path)?.values("Half", None)?,
+            MdfIndex::from_file(&path)?.values("Half", None)?,
+        ] {
+            assert_eq!(format!("{:?}", &values[range.clone()]), format!("{want:?}"));
+        }
+        match Mdf::from_file(&path)?.read("Half", None)?.values[range.start] {
+            Some(DecodedValue::Float(v)) => assert_eq!(v, 1.0),
+            ref other => panic!("{other:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_linear_function_stored_as_rational_keeps_infinities() {
+    let cc = conversion(ConversionType::Rational, vec![0.0, 2.0, 0.0, 0.0, 0.0, 1.0], None);
+    for (raw, want) in [
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        (3.0, 6.0),
+    ] {
+        assert_eq!(apply(&cc, DecodedValue::Float(raw)), DecodedValue::Float(want));
+    }
+}
+
+#[test]
+fn an_interpolated_table_is_exact_at_its_keys() {
+    let table = [-1.0, 1e20, 1.0, 0.3, 2.0, 5.0];
+    let cc = conversion(ConversionType::TableLookupInterp, table.to_vec(), None);
+    for pair in table.chunks(2) {
+        assert_eq!(apply(&cc, DecodedValue::Float(pair[0])), DecodedValue::Float(pair[1]));
     }
 }

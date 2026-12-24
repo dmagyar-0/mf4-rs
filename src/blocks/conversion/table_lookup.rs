@@ -49,6 +49,9 @@ pub fn lookup_table(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
     };
     let (k0, v0, k1, v1) = (key(i), val(i), key(i + 1), val(i + 1));
     if interp {
+        if raw == k1 {
+            return Some(v1); // `v0 + (v1 - v0)` may differ in the last digit
+        }
         let t = (raw - k0) / (k1 - k0);
         Some(v0 + t * (v1 - v0))
     } else {

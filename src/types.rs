@@ -545,8 +545,9 @@ const TIME_SEARCH_FANOUT: u64 = 16;
 /// records per bound, so a window costs about `log16(n)` rounds. Every probed
 /// value is checked against the others; a pair out of order (a time axis that
 /// resets or jumps backwards) is refused with [`MdfError::InvalidArgument`]
-/// rather than silently selecting an arbitrary part of the data. `NaN` (an
-/// invalid time sample) is not checked.
+/// rather than silently selecting an arbitrary part of the data. So is a probed
+/// `NaN`, which says nothing about the records behind it. `probe` ignores
+/// invalidation bits, which do not change a record's place in time.
 ///
 /// Both bounds' probes of a round are attempted before the first error is
 /// returned, so a probing reader (the batched / wasm fragment drivers)
@@ -607,14 +608,18 @@ pub(crate) fn search_time_window(
     Ok((start, end - start))
 }
 
-/// Refuse a time axis whose probed values are out of order.
+/// Refuse a time axis whose probed values are out of order or `NaN`.
 fn check_non_decreasing(seen: &mut Vec<(u64, f64)>) -> Result<(), MdfError> {
     seen.sort_by_key(|&(i, _)| i);
     seen.dedup_by_key(|&mut (i, _)| i);
     let mut prev: Option<(u64, f64)> = None;
     for &(i, v) in seen.iter() {
         if v.is_nan() {
-            continue;
+            return Err(MdfError::InvalidArgument(format!(
+                "the time axis has no usable value at record {i} (it is NaN); \
+                 a time window needs a non-decreasing master channel — select a record \
+                 window (start_record / record_count) instead"
+            )));
         }
         if let Some((pi, pv)) = prev
             && v < pv

@@ -261,9 +261,9 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
 
     let mut writer = MdfWriter::from_file(output);
     writer.init_mdf_file_with_history("merged from two files")?;
-    // The output takes the first file's header, so also its history.
-    copy::copy_start_time(&mut writer, &mdf1)?;
     let mut files = [SourceFile::new(&mdf1), SourceFile::new(&mdf2)];
+    // The output takes the first file's header, so also its history.
+    files[0].copy_header(&mut writer)?;
     files[0].copy_history(&mut writer)?;
     // An attachment of the second file that the first has too is written once.
     let mut written = files[0].copy_attachments(&mut writer, &mut Vec::new())?;

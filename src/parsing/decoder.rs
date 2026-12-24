@@ -44,6 +44,28 @@ fn sign_extend(value: u64, bit_count: usize) -> i64 {
     ((value << shift) as i64) >> shift
 }
 
+/// An IEEE 754 number of 16, 32 or 64 bits; other widths have no value.
+fn float_from_bits(bits: u64, bit_count: usize) -> Option<f64> {
+    match bit_count {
+        16 => Some(half_to_f64(bits as u16)),
+        32 => Some(f32::from_bits(bits as u32) as f64),
+        64 => Some(f64::from_bits(bits)),
+        _ => None,
+    }
+}
+
+/// A half-precision number: 1 sign, 5 exponent and 10 fraction bits.
+fn half_to_f64(bits: u16) -> f64 {
+    let fraction = f64::from(bits & 0x3FF);
+    let magnitude = match (bits >> 10) & 0x1F {
+        0 => fraction * 2f64.powi(-24),
+        0x1F if fraction == 0.0 => f64::INFINITY,
+        0x1F => f64::NAN,
+        exponent => (1024.0 + fraction) * 2f64.powi(i32::from(exponent) - 25),
+    };
+    if bits & 0x8000 == 0 { magnitude } else { -magnitude }
+}
+
 /// The signal-data offset a VLSD channel's fixed-length field holds in
 /// `record` (an unsigned little-endian integer, 64 bits wide per the spec).
 pub(crate) fn vlsd_offset(
@@ -208,17 +230,7 @@ pub fn decode_f64_from_record(record: &[u8], record_id_size: usize, channel: &Ch
                     return LittleEndian::read_f32(slice) as f64;
                 }
             }
-            // Fold into u128 so a 64-bit field spanning 9 bytes (bit_offset
-            // != 0) survives the shift, then drop the leading bit_offset bits.
-            let raw = slice.iter().rev().fold(0u128, |acc, &b| (acc << 8) | b as u128);
-            let raw = (raw >> bit_offset) as u64;
-            if bit_count == 32 {
-                f32::from_bits(raw as u32) as f64
-            } else if bit_count == 64 {
-                f64::from_bits(raw)
-            } else {
-                f64::NAN
-            }
+            float_from_bits(bits_le(slice, bit_offset, bit_count), bit_count).unwrap_or(f64::NAN)
         }
         DataType::FloatBE => {
             if bit_offset == 0 {
@@ -228,15 +240,7 @@ pub fn decode_f64_from_record(record: &[u8], record_id_size: usize, channel: &Ch
                     return BigEndian::read_f32(slice) as f64;
                 }
             }
-            let raw = slice.iter().fold(0u128, |acc, &b| (acc << 8) | b as u128);
-            let raw = (raw >> bit_offset) as u64;
-            if bit_count == 32 {
-                f32::from_bits(raw as u32) as f64
-            } else if bit_count == 64 {
-                f64::from_bits(raw)
-            } else {
-                f64::NAN
-            }
+            float_from_bits(bits_be(slice, bit_offset, bit_count), bit_count).unwrap_or(f64::NAN)
         }
         DataType::UnsignedIntegerLE => {
             if bit_offset == 0 {
@@ -416,17 +420,7 @@ fn decode_value_internal(record: &[u8], record_id_size: usize, channel: &Channel
                     return Some(DecodedValue::Float(LittleEndian::read_f64(slice)));
                 }
             }
-            // Fold into u128 so a 64-bit field spanning 9 bytes (bit_offset
-            // != 0) survives the shift, then drop the leading bit_offset bits.
-            let raw = slice.iter().rev().fold(0u128, |acc, &b| (acc << 8) | b as u128);
-            let raw = (raw >> bit_offset) as u64;
-            if bit_count == 32 {
-                Some(DecodedValue::Float(f32::from_bits(raw as u32) as f64))
-            } else if bit_count == 64 {
-                Some(DecodedValue::Float(f64::from_bits(raw)))
-            } else {
-                None
-            }
+            float_from_bits(bits_le(slice, bit_offset, bit_count), bit_count).map(DecodedValue::Float)
         }
         DataType::FloatBE => {
             if bit_offset == 0 {
@@ -436,15 +430,7 @@ fn decode_value_internal(record: &[u8], record_id_size: usize, channel: &Channel
                     return Some(DecodedValue::Float(BigEndian::read_f64(slice)));
                 }
             }
-            let raw = slice.iter().fold(0u128, |acc, &b| (acc << 8) | b as u128);
-            let raw = (raw >> bit_offset) as u64;
-            if bit_count == 32 {
-                Some(DecodedValue::Float(f32::from_bits(raw as u32) as f64))
-            } else if bit_count == 64 {
-                Some(DecodedValue::Float(f64::from_bits(raw)))
-            } else {
-                None
-            }
+            float_from_bits(bits_be(slice, bit_offset, bit_count), bit_count).map(DecodedValue::Float)
         }
         DataType::StringLatin1 => {
             // Latin1: each byte maps directly to a character. The value is a
