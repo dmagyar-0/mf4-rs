@@ -13,6 +13,7 @@ use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::{check_value_validity, vlsd_offset};
 use crate::parsing::mdf_file::MdfFile;
+use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
@@ -39,6 +40,8 @@ pub(crate) struct SourceFile<'a> {
     copies: HashMap<u64, u64>,
     /// The same for `##AT` blocks.
     attachments: HashMap<u64, u64>,
+    /// Records whose number nothing confirms that may still be copied.
+    unbacked: u64,
 }
 
 impl<'a> SourceFile<'a> {
@@ -47,6 +50,7 @@ impl<'a> SourceFile<'a> {
             mdf,
             copies: HashMap::new(),
             attachments: HashMap::new(),
+            unbacked: MAX_UNBACKED_RECORDS,
         }
     }
 
@@ -123,6 +127,7 @@ pub(crate) struct Group<'a> {
 pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Result<Vec<Group<'a>>, MdfError> {
     let mut groups = Vec::new();
     let mut budget = CopyBudget::new(mdf.mmap.len() as u64);
+    let mut copied = HashSet::new();
     for data in &mdf.data_groups {
         if data.channel_groups.len() > 1 {
             return Err(MdfError::BlockSerializationError(format!(
@@ -130,7 +135,7 @@ pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Resu
             )));
         }
         for raw in &data.channel_groups {
-            let mut stored = data.record_sections(raw, &mdf.mmap)?.stored_len();
+            let mut stored = data.record_sections(raw, &mdf.mmap)?.copy_cost(&mut copied);
             let signals: HashSet<u64> = raw
                 .raw_channels
                 .iter()
@@ -139,7 +144,7 @@ pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Resu
                 .map(|c| c.data)
                 .collect();
             for signal in signals {
-                stored = stored.saturating_add(VlsdStream::new(&mdf.mmap, signal)?.stored_len());
+                stored = stored.saturating_add(VlsdStream::new(&mdf.mmap, signal)?.copy_cost(&mut copied));
             }
             if !budget.take(stored) {
                 return Err(MdfError::BlockSerializationError(format!(
@@ -150,6 +155,18 @@ pub(crate) fn groups<'a>(mdf: &'a MdfFile, file: usize, operation: &str) -> Resu
         }
     }
     Ok(groups)
+}
+
+impl Group<'_> {
+    /// Per VLSD channel with offsets of less than 64 bits: how much signal data
+    /// they can address, and how much there is.
+    pub(crate) fn narrow_signals(&self) -> Result<Vec<(u64, u64)>, MdfError> {
+        let channels = self.raw.raw_channels.iter().map(|c| &c.block);
+        channels
+            .filter(|c| is_vlsd(c) && c.bit_count < 64)
+            .map(|c| Ok((1 << c.bit_count, VlsdStream::new(&self.mdf.mmap, c.data)?.len())))
+            .collect()
+    }
 }
 
 pub(crate) fn is_vlsd(channel: &ChannelBlock) -> bool {
@@ -240,10 +257,10 @@ pub(crate) fn copy_group(
                     .all(|g| g.raw.raw_channels[s.channel].block.data == g.raw.raw_channels[i].block.data)
             });
             match shared {
-                Some(signal) => signal.users.push((i, cn_id.clone())),
+                Some(signal) => signal.users.push(SignalUser::new(i, cn_id.clone())),
                 None => signals.push(SignalCopy {
                     channel: i,
-                    users: vec![(i, cn_id.clone())],
+                    users: vec![SignalUser::new(i, cn_id.clone())],
                     out: Vec::new(),
                 }),
             }
@@ -259,13 +276,23 @@ pub(crate) fn copy_group(
         data_bytes,
         layout.invalidation_bytes as u32,
     )?;
+    let mut pending = Vec::new();
     for (group, records) in groups.iter().zip(&records) {
-        copy_records(writer, &cg_id, &layout, &mut signals, group, records)?;
+        if records.sections.record_length() == 0 && layout.stores_index && !records.backed {
+            // Every one is written, so a small file could fill the disk.
+            let unbacked = &mut files[group.file].unbacked;
+            *unbacked = unbacked
+                .checked_sub(records.count)
+                .ok_or_else(|| unbacked_records_error(records.count))?;
+        }
+        copy_records(writer, &cg_id, &layout, &mut signals, group, records, &mut pending)?;
     }
+    end_signals(&layout, &mut signals, channels, &mut pending)?;
+    writer.write_raw_records(&cg_id, &pending)?;
     writer.finish_data_block(&cg_id)?;
     for signal in signals {
         let address = writer.write_signal_stream(&signal.out)?;
-        for (_, cn_id) in &signal.users {
+        for SignalUser { id: cn_id, .. } in &signal.users {
             let position = writer
                 .get_block_position(cn_id)
                 .ok_or_else(|| MdfError::BlockLinkError(format!("cn '{cn_id}' not found")))?;
@@ -336,7 +363,8 @@ impl<'a> SourceRecords<'a> {
     }
 }
 
-/// Append the records of `group` to the open data block of `cg_id`.
+/// Append the records of `group` to the open data block of `cg_id`. The last
+/// ones stay in `pending`.
 fn copy_records(
     writer: &mut MdfWriter,
     cg_id: &str,
@@ -344,16 +372,18 @@ fn copy_records(
     signals: &mut [SignalCopy],
     group: &Group<'_>,
     records: &SourceRecords<'_>,
+    pending: &mut Vec<u8>,
 ) -> Result<(), MdfError> {
     let length = records.sections.record_length();
     let id_bytes = layout.id_bytes;
+    if signals.is_empty() {
+        writer.write_raw_records(cg_id, pending)?;
+        pending.clear();
+    }
     if length == 0 {
         // Only virtual channels: nothing is stored.
         if !layout.stores_index {
             return writer.add_empty_records(cg_id, records.count);
-        }
-        if !records.backed && records.count > MAX_UNBACKED_RECORDS {
-            return Err(unbacked_records_error(records.count));
         }
         for index in 0..records.count {
             if records.selects(&[], index)? {
@@ -392,12 +422,16 @@ fn copy_records(
     }
     // Data bytes both layouts have; what a shorter source record lacks is 0.
     let shared = data_bytes.min(layout.data_bytes);
-    let mut out = Vec::new();
+    let out = pending;
     records.sections.for_each(0, records.count, |record| {
         let position = index;
         index += 1;
         if !records.selects(record, position)? {
             return Ok(());
+        }
+        if out.len() >= 1 << 20 {
+            writer.write_raw_records(cg_id, out)?;
+            out.clear();
         }
         let start = out.len();
         out.extend_from_slice(&layout.id.to_le_bytes()[..id_bytes.min(8)]);
@@ -409,8 +443,8 @@ fn copy_records(
         }
         out.extend_from_slice(&record[id_bytes + data_bytes..]);
         for (signal, reader) in signals.iter_mut().zip(&mut readers) {
-            for (channel, _) in &signal.users {
-                let block = &group.raw.raw_channels[*channel].block;
+            for user in &mut signal.users {
+                let block = &group.raw.raw_channels[user.channel].block;
                 let valid = check_value_validity(record, id_bytes, data_bytes as u32, block);
                 let offset = match vlsd_offset(block, record, id_bytes) {
                     Ok(offset) => reader.copy(offset, valid, &mut signal.out)?,
@@ -419,15 +453,46 @@ fn copy_records(
                 };
                 let field = start + id_bytes + block.byte_offset as usize;
                 store_offset(&mut out[field..], block, offset)?;
+                user.last = offset;
+                user.highest = user.highest.max(offset);
             }
         }
-        if out.len() >= 1 << 20 {
-            writer.write_raw_records(cg_id, &out)?;
-            out.clear();
-        }
         Ok(())
-    })?;
-    writer.write_raw_records(cg_id, &out)
+    })
+}
+
+/// asammdf loads a channel's signal data up to the entry of the last record,
+/// so that one must not lie before others: repeat it at the end if it does.
+/// `pending` ends with the last record.
+fn end_signals(
+    layout: &RecordLayout,
+    signals: &mut [SignalCopy],
+    channels: &[RawChannel],
+    pending: &mut [u8],
+) -> Result<(), MdfError> {
+    let index_bytes = if layout.stores_index { 8 } else { 0 };
+    let length = layout.id_bytes + layout.data_bytes + index_bytes + layout.invalidation_bytes;
+    let Some(record) = pending.len().checked_sub(length) else {
+        return Ok(());
+    };
+    for signal in signals {
+        for user in &signal.users {
+            let block = &channels[user.channel].block;
+            let end = signal.out.len() as u64;
+            if user.last >= user.highest || (block.bit_count < 64 && end >> block.bit_count != 0) {
+                continue;
+            }
+            let from = user.last as usize;
+            let (payload, _) = signal.out[from..]
+                .split_first_chunk()
+                .expect("an entry was copied there");
+            let entry = from..from + 4 + u32::from_le_bytes(*payload) as usize;
+            signal.out.extend_from_within(entry);
+            let field = record + layout.id_bytes + block.byte_offset as usize;
+            store_offset(&mut pending[field..], block, end)?;
+        }
+    }
+    Ok(())
 }
 
 /// Overwrite the signal data offset of the VLSD channel `block`, whose field
@@ -457,10 +522,30 @@ fn store_offset(field: &mut [u8], block: &ChannelBlock, offset: u64) -> Result<(
 struct SignalCopy {
     /// Position of the first channel that uses it.
     channel: usize,
-    /// Every channel that does: its position and its id in the output.
-    users: Vec<(usize, String)>,
+    /// Every channel that does.
+    users: Vec<SignalUser>,
     /// `[u32 length][payload]` entries.
     out: Vec<u8>,
+}
+
+struct SignalUser {
+    /// Position in the group, and id in the output.
+    channel: usize,
+    id: String,
+    /// The offset stored last, and the highest one.
+    last: u64,
+    highest: u64,
+}
+
+impl SignalUser {
+    fn new(channel: usize, id: String) -> Self {
+        SignalUser {
+            channel,
+            id,
+            last: 0,
+            highest: 0,
+        }
+    }
 }
 
 impl SignalCopy {

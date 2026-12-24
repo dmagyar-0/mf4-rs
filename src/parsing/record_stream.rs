@@ -8,6 +8,7 @@
 //! use, so a window only inflates the blocks it touches.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, check_stored_lengths, data_body};
@@ -166,6 +167,22 @@ impl<'a> Section<'a> {
     }
 }
 
+/// What copying `sections` takes from the budget for a file: their size in the
+/// file, which all blocks together cannot exceed, or their inflated size when
+/// `copied` has the block already.
+fn copy_cost(sections: &[Section<'_>], copied: &mut HashSet<u64>) -> u64 {
+    sections.iter().fold(0u64, |cost, section| {
+        let address = match section {
+            Section::Plain(block) => block.data.as_ptr() as u64,
+            Section::Zipped(z) => z.block.data.as_ptr() as u64,
+        };
+        cost.saturating_add(match copied.insert(address) {
+            true => section.stored_len(),
+            false => section.len(),
+        })
+    })
+}
+
 /// The data sections of a channel group's data blocks, read as one
 /// continuous stream of fixed-size records.
 ///
@@ -273,10 +290,10 @@ impl<'a> RecordSections<'a> {
         self.record_size + self.invalidation.as_ref().map_or(0, |i| i.record_size)
     }
 
-    /// Bytes the data blocks take in the file.
-    pub(crate) fn stored_len(&self) -> u64 {
-        let own = self.sections.iter().fold(0u64, |n, s| n.saturating_add(s.stored_len()));
-        own.saturating_add(self.invalidation.as_ref().map_or(0, |i| i.stored_len()))
+    /// See [`copy_cost`].
+    pub(crate) fn copy_cost(&self, copied: &mut HashSet<u64>) -> u64 {
+        let own = copy_cost(&self.sections, copied);
+        own.saturating_add(self.invalidation.as_ref().map_or(0, |i| i.copy_cost(copied)))
     }
 
     /// [`for_each`](Self::for_each), but `f` gets as many whole records at
@@ -515,7 +532,7 @@ impl<'a> VlsdStream<'a> {
             starts: Vec::new(),
             len: 0,
         };
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = HashSet::new();
         let mut next = data_addr;
         while next != 0 {
             if !visited.insert(next) {
@@ -556,11 +573,9 @@ impl<'a> VlsdStream<'a> {
         self.len
     }
 
-    /// Bytes the signal data blocks take in the file.
-    pub(crate) fn stored_len(&self) -> u64 {
-        self.fragments
-            .iter()
-            .fold(0u64, |n, s| n.saturating_add(s.stored_len()))
+    /// See [`copy_cost`].
+    pub(crate) fn copy_cost(&self, copied: &mut HashSet<u64>) -> u64 {
+        copy_cost(&self.fragments, copied)
     }
 
     fn push(&mut self, data: Section<'a>) {

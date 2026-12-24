@@ -556,6 +556,26 @@ fn groups_sharing_data_blocks_are_not_copied_without_limit() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Groups that say they have many records of virtual channels, and store none,
+/// share one limit per file, as every record is written.
+#[test]
+fn virtual_groups_do_not_make_an_output_of_any_size() {
+    let mut file = File::new();
+    let mut dg = 0;
+    for _ in 0..3 {
+        let time = file.channel("t", (3, 1), 0, [0; 3]);
+        let cg = file.group(time, 0, 1 << 23, 0);
+        dg = file.block(b"##DG", &[dg, cg, 0, 0], &[0; 8]);
+    }
+    file.set(64 + 24, dg);
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::write(path("in"), &file.0).unwrap();
+    let error = cut_mdf_by_time(&path("in"), &path("cut"), -1.0, 0.0).unwrap_err();
+    assert!(error.to_string().contains("refusing"), "{error}");
+    assert!(!dir.path().join("cut").exists());
+}
+
 #[test]
 fn a_forged_length_does_not_size_the_column_output() {
     let mut file = File::new();

@@ -116,6 +116,26 @@ struct Candidate<'a> {
     group: Group<'a>,
     name: Fingerprint,
     layout: GroupLayout,
+    /// [`Group::narrow_signals`] of all groups joined.
+    narrow_signals: Vec<(u64, u64)>,
+}
+
+impl Candidate<'_> {
+    /// Whether the records of `other` can follow those of this group.
+    fn joins(&self, other: &Candidate<'_>) -> bool {
+        let mut signals = self.narrow_signals.iter().zip(&other.narrow_signals);
+        self.layout == other.layout && signals.all(|((limit, own), (_, other))| own + other <= *limit)
+    }
+}
+
+/// A group of the output and the source groups to join in it.
+type Joined<'a> = (Candidate<'a>, Vec<Group<'a>>);
+
+fn join<'a>(target: &mut Joined<'a>, candidate: Candidate<'a>) {
+    for (own, other) in target.0.narrow_signals.iter_mut().zip(&candidate.narrow_signals) {
+        own.1 += other.1;
+    }
+    target.1.push(candidate.group);
 }
 
 fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, MdfError> {
@@ -159,6 +179,7 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
                 invalidation_bytes: group.data.stored_invalidation_bytes(group.raw, mmap)?,
                 channels,
             },
+            narrow_signals: group.narrow_signals()?,
             group,
         });
     }
@@ -170,8 +191,10 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
 /// Channel groups that share the same layout — channel names, data types,
 /// offsets, bit counts, channel/sync types, invalidation bits, **units and
 /// conversions** — are concatenated; groups that do not match are appended as
-/// separate groups. When several groups of `first` match, one with the same
-/// name is preferred. Records are copied as they are stored, and so are the
+/// separate groups. Groups of the same name are joined before others. Channel
+/// groups whose signal data would be too long for the offsets of a
+/// variable-length channel stay separate, and so does a group whose virtual
+/// channels an earlier merge has stored. Records are copied as they are stored, and so are the
 /// channels' and groups' other properties; a merged group has those of `first`.
 ///
 /// Master/time channel values are concatenated verbatim (no re-basing of the
@@ -205,22 +228,30 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
     mdf1.reject_remote_masters("merge")?;
     mdf2.reject_remote_masters("merge")?;
 
-    // The groups of the output, each with the source groups to join in it.
-    let mut merged: Vec<(Candidate<'_>, Vec<Group<'_>>)> = Vec::new();
+    let mut merged: Vec<Joined<'_>> = Vec::new();
     for candidate in candidates(&mdf1, 0)? {
         let groups = vec![candidate.group];
         merged.push((candidate, groups));
     }
+    // First the groups with a namesake that is not joined yet, so that none of
+    // the others takes it.
+    let mut others = Vec::new();
     for candidate in candidates(&mdf2, 1)? {
-        let matching: Vec<usize> = (0..merged.len())
-            .filter(|&i| merged[i].0.layout == candidate.layout)
-            .collect();
-        // One that is not joined yet, with the same name if possible.
-        let best = matching
-            .iter()
-            .min_by_key(|&&i| (merged[i].1.len(), merged[i].0.name != candidate.name));
+        let namesake = merged
+            .iter_mut()
+            .find(|(own, groups)| groups.len() == 1 && own.name == candidate.name && own.joins(&candidate));
+        match namesake {
+            Some(target) => join(target, candidate),
+            None => others.push(candidate),
+        }
+    }
+    for candidate in others {
+        let best = merged
+            .iter_mut()
+            .filter(|(own, _)| own.joins(&candidate))
+            .min_by_key(|(own, groups)| (own.name != candidate.name, groups.len()));
         match best {
-            Some(&i) => merged[i].1.push(candidate.group),
+            Some(target) => join(target, candidate),
             None => {
                 let groups = vec![candidate.group];
                 merged.push((candidate, groups));

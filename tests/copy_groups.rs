@@ -339,6 +339,121 @@ fn merge_joins_groups_by_name_and_different_record_sizes() {
     }
 }
 
+/// A group is joined with its namesake even when others of the same layout come
+/// before it, or are one more than there are namesakes.
+#[test]
+fn merge_pairs_namesakes_first() {
+    let files = files("namesakes");
+    let other = files.dir.join("other.mf4");
+    write(&files.input, &[value_group("A", 0, 16), value_group("B", 100, 16)]);
+    let firsts = |mdf: &Mdf, name: &str| -> Vec<f64> {
+        let options = ReadOptions {
+            group: name.into(),
+            ..Default::default()
+        };
+        let values = mdf.values("v", &options).unwrap();
+        values.into_iter().step_by(N as usize).collect()
+    };
+    write(
+        &other,
+        &[
+            value_group("C", 200, 16),
+            value_group("A", 300, 16),
+            value_group("B", 400, 16),
+        ],
+    );
+    let merged = files.merge(&other).unwrap();
+    assert_eq!(firsts(&merged, "A")[..2], [0.0, 300.0]);
+    assert_eq!(firsts(&merged, "B"), [100.0, 400.0]);
+    write(
+        &other,
+        &[
+            value_group("A", 200, 16),
+            value_group("A", 300, 16),
+            value_group("B", 400, 16),
+        ],
+    );
+    let merged = files.merge(&other).unwrap();
+    assert_eq!(firsts(&merged, "A"), [0.0, 200.0, 300.0]);
+    assert_eq!(firsts(&merged, "B"), [100.0, 400.0]);
+}
+
+/// `N` records of a text channel with offsets of `bits` bits, to entries of
+/// `length` bytes; the last record refers to the first entry again.
+fn write_texts(path: &Path, bits: u32, length: usize) {
+    let entry = 4 + length as u64;
+    write(
+        path,
+        &[Group {
+            name: "G",
+            channels: vec![
+                time(),
+                Box::new(|c| {
+                    channel("s", DataType::StringUtf8, 8, 64)(c);
+                    c.channel_type = 1;
+                    c.data = 1;
+                }),
+            ],
+            data_bytes: 16,
+            invalidation_bytes: 0,
+            record: Box::new(move |i| {
+                let mut r = (i as f64).to_le_bytes().to_vec();
+                r.extend((i % (N - 1) * entry).to_le_bytes());
+                r
+            }),
+            signal: vec![(1, (0..N as u8 - 1).map(|i| vec![b'a' + i; length]).collect())],
+        }],
+    );
+    // The writer makes every offset field 64 bits wide.
+    let mut bytes = std::fs::read(path).unwrap();
+    let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+    let first = mdf.channel_groups()[0].raw_channel_group().block.first_ch_addr as usize;
+    let cn = u64::from_le_bytes(bytes[first + 24..first + 32].try_into().unwrap()) as usize;
+    bytes[cn + 24 + 64 + 8..][..4].copy_from_slice(&bits.to_le_bytes());
+    std::fs::write(path, &bytes).unwrap();
+}
+
+/// The last record's entry is the last one (asammdf reads no further).
+#[test]
+fn signal_data_ends_with_the_entry_of_the_last_record() {
+    let files = files("last_entry");
+    write_texts(&files.input, 64, 100);
+    check_both(&files, &["t", "s"]);
+    for mdf in [files.cut(0.0, N as f64).unwrap(), files.merge(&files.input).unwrap()] {
+        let groups = mdf.channel_groups();
+        let raw = groups[0].raw_channel_group();
+        let sections = groups[0].raw_data_group().data_blocks(groups[0].mmap()).unwrap();
+        let offsets: Vec<u64> = sections
+            .iter()
+            .flat_map(|block| block.data.chunks_exact(raw.block.samples_byte_nr as usize))
+            .map(|record| u64::from_le_bytes(record[8..16].try_into().unwrap()))
+            .collect();
+        assert_eq!(offsets.iter().max(), offsets.last());
+        assert_eq!(offsets[0], 0);
+    }
+}
+
+/// Signal data that would be too long for the offsets of its channel is not
+/// joined.
+#[test]
+fn merge_keeps_groups_apart_whose_offsets_are_too_narrow() {
+    let files = files("narrow");
+    write_texts(&files.input, 16, 6000);
+    let merged = files.merge(&files.input).unwrap();
+    assert_eq!(merged.channel_groups().len(), 2);
+    let source = Mdf::from_file(files.input.to_str().unwrap()).unwrap();
+    for group in 0..2usize {
+        let options = ReadOptions {
+            group: group.into(),
+            ..Default::default()
+        };
+        assert_eq!(merged.read("s", &options).unwrap().values, read(&source, "s"));
+    }
+    write_texts(&files.input, 16, 1000);
+    assert_eq!(files.merge(&files.input).unwrap().channel_groups().len(), 1);
+    check_both(&files, &["t", "s"]);
+}
+
 /// Value ranges of joined groups are combined, and dropped when one has none.
 #[test]
 fn merge_combines_value_ranges() {
