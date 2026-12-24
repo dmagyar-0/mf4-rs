@@ -5,9 +5,12 @@ that counts requests and bytes. Harness: `/tmp/claude-0/s/021460768300/scratchpa
 run `target/release/<bin> tmp`). Prototype of the fixes: `work/res/proto/src`, built against the same programs in `work/res/p2`.
 Test records: time + 8 f64 (72 B); "DZ" = the same file with every data block deflated.
 
+The prototype holds RES-1 (index side), RES-2, RES-3 and RES-4. With it, these test files pass (87 tests): compression, corrupt_files, index_split_records, index_window,
+list_data, raw_read, read_many, read_path_regressions. The rest of the suite was not run against it. It is a proof of concept, not a patch to merge.
+
 ## RES-1 Reading several channels of one group fetches and inflates the group once per channel
 - Severity medium (high cost for remote and compressed files), effort M, **measured**
-- Where: `src/index/read.rs:648` (`read_many_at`) and `:680` (`read_one_at`): values and time axis are two separate passes of
+- Where: `src/index/read.rs:666` (`read_many_at`) and `:695` (`read_one_at`): values and time axis are two separate passes of
   `for_each_whole_records`; `ChunkedUrlReader` (`read.rs:52`) keeps nothing it downloads. `Mdf::read_many` / `read_located` (`src/api/mdf.rs`) do the same per channel.
 - Row-oriented files hold all channels of a group in the same bytes, so every channel, and the time axis, needs the same blocks.
 
@@ -126,9 +129,9 @@ Test records: time + 8 f64 (72 B); "DZ" = the same file with every data block de
 - **No metadata is cloned per read**: `values` / `read` of the last of 10,000 channels: 4 to 17 allocations.
 - **Numeric reads**: `values` allocates 1.0x the result, `read` 1.0x its `Signal`; `read_many` decodes the shared axis once.
 - **Windows on uncompressed data** read only what they need: 50 records of 144 MB: 22.8 KB by ranges, 17.8 KB over a URL (302 MB file); record windows: 2 ranges per channel. Time range: 3 requests, 192 bytes.
-- **Writer**: `write_record` makes no allocation per record (0 beyond the caller's strings); 1.06 MB constant for numeric data; about 2.6 KB per channel. The writer has no compressed output to measure.
+- **Writer**: `write_columns` and `write_columns_f64` of 16 / 32 / 64 MB: 4.2 to 9.3 MB peak (one or two 4 MiB blocks); `write_record` makes no allocation per record (0 beyond the caller's strings); 1.06 MB constant for numeric data; about 2.6 KB per channel. The writer has no compressed output to measure.
 - **Numeric cut and merge**: constant 1.1 MB. Cut of 50 records of a compressed file: about 30 MB peak, constant.
 - **Column conversion**: 13.6 MB peak for 9.6 MB, 29 MB for 30 MB in, below the documented 64 MB budget; larger files were not measured.
 - **URL reads up to 256 MiB**: the group is downloaded once, however many channels are read. Index build over a URL: 3 requests.
 - String reads through the index peak higher than through `Mdf` (43.0 vs 34.7 MB for 13.1 MB of signal data) because the signal stream is copied into one growing `Vec` (`decode.rs:320`); reserving its known length would remove most of it. Too small for a finding.
-- Not covered: `write_columns` memory, `##LD` files, wasm, instruction counts.
+- Not covered: `##LD` files, wasm, instruction counts.
