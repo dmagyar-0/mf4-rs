@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::error::MdfError;
+use crate::parallel;
 
 /// `dz_zip_type`: plain deflate.
 pub const ZIP_TYPE_DEFLATE: u8 = 0;
@@ -71,7 +72,10 @@ impl DzInfo {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = BlockHeader::from_bytes(bytes)?;
         if header.id != "##DZ" {
-            return Err(MdfError::BlockIDError { actual: header.id, expected: "##DZ".to_string() });
+            return Err(MdfError::BlockIDError {
+                actual: header.id,
+                expected: "##DZ".to_string(),
+            });
         }
         if bytes.len() < DZ_HEADER_LEN as usize {
             return Err(MdfError::TooShortBuffer {
@@ -84,12 +88,14 @@ impl DzInfo {
         // A ##DZ block has no links, so its fixed fields start right after
         // the header (honour a non-zero link count anyway).
         let base = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
-        let fixed = bytes.get(base..base.saturating_add(24)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: base.saturating_add(24),
-            file: file!(),
-            line: line!(),
-        })?;
+        let fixed = bytes
+            .get(base..base.saturating_add(24))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: base.saturating_add(24),
+                file: file!(),
+                line: line!(),
+            })?;
         let info = DzInfo {
             org_block_type: [fixed[0], fixed[1]],
             zip_type: fixed[2],
@@ -99,7 +105,7 @@ impl DzInfo {
         };
         let end = (base as u64 + 24).checked_add(info.data_length);
         if end.is_none_or(|e| e > header.block_len) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##DZ block declares {} compressed bytes but is only {} bytes long",
                 info.data_length, header.block_len
             )));
@@ -108,7 +114,7 @@ impl DzInfo {
         // original length is corrupt; refusing it here keeps every sum of
         // original lengths far from overflow.
         if info.org_data_length > info.data_length.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(1024) {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##DZ block declares {} original bytes for {} compressed bytes, more than deflate can produce",
                 info.org_data_length, info.data_length
             )));
@@ -127,7 +133,10 @@ impl DzInfo {
         if ids.contains(&org.as_str()) {
             return Ok(());
         }
-        Err(MdfError::BlockIDError { actual: format!("##DZ({org})"), expected: ids.join(" / ") })
+        Err(MdfError::BlockIDError {
+            actual: format!("##DZ({org})"),
+            expected: ids.join(" / "),
+        })
     }
 }
 
@@ -139,12 +148,14 @@ impl<'a> BlockParse<'a> for DzBlock<'a> {
         let header = BlockHeader::from_bytes(bytes)?;
         let start = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(48)).unwrap_or(usize::MAX);
         let len = usize::try_from(info.data_length).unwrap_or(usize::MAX);
-        let data = bytes.get(start..start.saturating_add(len)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: start.saturating_add(len),
-            file: file!(),
-            line: line!(),
-        })?;
+        let data = bytes
+            .get(start..start.saturating_add(len))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: start.saturating_add(len),
+                file: file!(),
+                line: line!(),
+            })?;
         Ok(DzBlock {
             header,
             org_block_type: info.org_block_type,
@@ -182,19 +193,19 @@ impl DzBlock<'_> {
 }
 
 /// Upper bound of deflate's compression ratio (1032:1, rounded up).
-const MAX_DEFLATE_RATIO: u64 = 1040;
+pub(crate) const MAX_DEFLATE_RATIO: u64 = 1040;
 
 /// Inflate the compressed bytes `data` of a `##DZ` block described by `info`
 /// (see [`DzBlock::decompress`]).
 pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
     let org_len = usize::try_from(info.org_data_length).map_err(|_| {
-        MdfError::BlockSerializationError(format!(
+        MdfError::Unsupported(format!(
             "##DZ block declares {} original bytes, more than this platform can address",
             info.org_data_length
         ))
     })?;
     if !matches!(info.zip_type, ZIP_TYPE_DEFLATE | ZIP_TYPE_TRANSPOSE_DEFLATE) {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::Unsupported(format!(
             "##DZ block uses unsupported zip type {} (only 0 = deflate and 1 = transposition + deflate are defined)",
             info.zip_type
         )));
@@ -202,11 +213,10 @@ pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
     // The limit stops a corrupt or hostile block from inflating past the
     // size it declares (the output grows as it inflates, so a bogus
     // declared size does not allocate up front).
-    let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len).map_err(|e| {
-        MdfError::BlockSerializationError(format!("##DZ block does not inflate: {:?}", e.status))
-    })?;
+    let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len)
+        .map_err(|e| MdfError::InvalidFile(format!("##DZ block does not inflate: {:?}", e.status)))?;
     if out.len() != org_len {
-        return Err(MdfError::BlockSerializationError(format!(
+        return Err(MdfError::InvalidFile(format!(
             "##DZ block inflates to {} bytes but declares {}",
             out.len(),
             org_len
@@ -237,18 +247,26 @@ thread_local! {
 /// channels read from one group, inflate each block once instead of once per
 /// probe or channel.
 pub(crate) fn decompress_shared(info: &DzInfo, data: &[u8]) -> Result<Arc<[u8]>, MdfError> {
-    let hit = RECENT.with(|recent| {
+    if let Some(out) = recall(info, data) {
+        return Ok(out);
+    }
+    let out: Arc<[u8]> = decompress(info, data)?.into();
+    remember(info, data, &out);
+    Ok(out)
+}
+
+fn recall(info: &DzInfo, data: &[u8]) -> Option<Arc<[u8]>> {
+    RECENT.with(|recent| {
         let mut recent = recent.borrow_mut();
         let i = recent.iter().position(|(i, raw, _)| i == info && **raw == *data)?;
         let entry = recent.remove(i)?;
         let out = entry.2.clone();
         recent.push_front(entry);
         Some(out)
-    });
-    if let Some(out) = hit {
-        return Ok(out);
-    }
-    let out: Arc<[u8]> = decompress(info, data)?.into();
+    })
+}
+
+fn remember(info: &DzInfo, data: &[u8], out: &Arc<[u8]>) {
     if out.len() <= RECENT_BYTES / 4 {
         RECENT.with(|recent| {
             let mut recent = recent.borrow_mut();
@@ -260,8 +278,68 @@ pub(crate) fn decompress_shared(info: &DzInfo, data: &[u8]) -> Result<Arc<[u8]>,
             }
         });
     }
-    Ok(out)
 }
+
+/// Inflated bytes that may wait in [`InflatedAhead`].
+const AHEAD_BYTES: u64 = 64 << 20;
+
+/// Consecutive `##DZ` blocks of a sequential pass, inflated a few at a time
+/// on several cores. Each result carries the address of its compressed bytes,
+/// so all blocks of a pass must lie in one buffer that outlives this.
+pub(crate) struct InflatedAhead(VecDeque<(usize, Result<Arc<[u8]>, MdfError>)>);
+
+impl InflatedAhead {
+    pub(crate) fn new() -> Self {
+        InflatedAhead(VecDeque::new())
+    }
+
+    /// The original data of `block`, the next of the pass. `following` gives
+    /// the blocks after it that the pass will also ask for, in order. If it
+    /// does not after all, only time is lost.
+    pub(crate) fn next<'a, I: Iterator<Item = DzBlock<'a>>>(
+        &mut self,
+        block: &DzBlock<'a>,
+        following: impl FnOnce() -> I,
+    ) -> Result<Arc<[u8]>, MdfError> {
+        let address = |data: &[u8]| data.as_ptr() as usize;
+        while let Some((at, data)) = self.0.pop_front() {
+            if at == address(block.data) {
+                return data;
+            }
+        }
+        if let Some(data) = recall(&block.info(), block.data) {
+            return Ok(data);
+        }
+        // Inflating costs more than decoding, about a sample's worth per byte.
+        let threads = parallel::threads(AHEAD_BYTES);
+        let mut size = block.org_data_length;
+        let mut blocks = vec![block.info()];
+        let mut stored = vec![block.data];
+        if threads > 1 {
+            for next in following().take(threads - 1) {
+                size = size.saturating_add(next.org_data_length);
+                if size > AHEAD_BYTES {
+                    break;
+                }
+                blocks.push(next.info());
+                stored.push(next.data);
+            }
+        }
+        let inflated = parallel::map(blocks.len(), size, |i| {
+            decompress(&blocks[i], stored[i]).map(Arc::<[u8]>::from)
+        });
+        for ((info, data), out) in blocks.iter().zip(&stored).zip(&inflated) {
+            if let Ok(out) = out {
+                remember(info, data, out);
+            }
+        }
+        self.0.extend(stored.iter().map(|data| address(data)).zip(inflated));
+        self.0.pop_front().expect("one result per block").1
+    }
+}
+
+/// Records whose bytes [`untranspose`] puts back at once.
+const TILE_ROWS: usize = 512;
 
 /// Undo the `##DZ` transposition: the first `rows · cols` bytes hold a
 /// `rows × cols` matrix stored column by column (byte `c` of every record,
@@ -273,9 +351,14 @@ fn untranspose(data: &[u8], cols: usize) -> Vec<u8> {
     let rows = data.len() / cols;
     let body = rows * cols;
     let mut out = vec![0u8; data.len()];
-    for (c, column) in data[..body].chunks_exact(rows).enumerate() {
-        for (r, &byte) in column.iter().enumerate() {
-            out[r * cols + c] = byte;
+    // A few hundred records at a time, so that their bytes stay in the cache
+    // while every column adds one byte to each.
+    for (tile, records) in out[..body].chunks_mut(TILE_ROWS.min(rows) * cols).enumerate() {
+        for (c, column) in data[..body].chunks_exact(rows).enumerate() {
+            let column = &column[tile * TILE_ROWS..];
+            for (record, &byte) in records.chunks_exact_mut(cols).zip(column) {
+                record[c] = byte;
+            }
         }
     }
     out[body..].copy_from_slice(&data[body..]);
@@ -343,17 +426,19 @@ impl BlockParse<'_> for HeaderListBlock {
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = Self::parse_header(bytes)?;
         if header.links_nr == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "##HL block must have at least one link (hl_dl_first)".to_string(),
             ));
         }
         let data = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
-        let fixed = bytes.get(data..data.saturating_add(3)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: data.saturating_add(3),
-            file: file!(),
-            line: line!(),
-        })?;
+        let fixed = bytes
+            .get(data..data.saturating_add(3))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: data.saturating_add(3),
+                file: file!(),
+                line: line!(),
+            })?;
         Ok(HeaderListBlock {
             first_dl: u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
             flags: u16::from_le_bytes([fixed[0], fixed[1]]),
@@ -366,7 +451,12 @@ impl BlockParse<'_> for HeaderListBlock {
 impl HeaderListBlock {
     /// Serialise a `##HL` block pointing at `first_dl` (40 bytes).
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
-        let header = BlockHeader { id: "##HL".to_string(), reserved0: 0, block_len: 40, links_nr: 1 };
+        let header = BlockHeader {
+            id: "##HL".to_string(),
+            reserved0: 0,
+            block_len: 40,
+            links_nr: 1,
+        };
         let mut out = header.to_bytes()?;
         out.extend_from_slice(&self.first_dl.to_le_bytes());
         out.extend_from_slice(&self.flags.to_le_bytes());
@@ -407,6 +497,16 @@ mod tests {
     }
 
     #[test]
+    fn untranspose_inverts_transpose_around_the_tile_size() {
+        for rows in [1, TILE_ROWS - 1, TILE_ROWS, TILE_ROWS + 1, 3 * TILE_ROWS + 7] {
+            for cols in [2, 5, 24] {
+                let data: Vec<u8> = (0..rows * cols + cols - 1).map(|i| (i * 31 % 251) as u8).collect();
+                assert_eq!(untranspose(&transpose(&data, cols), cols), data, "{rows} x {cols}");
+            }
+        }
+    }
+
+    #[test]
     fn refuses_bad_blocks() {
         let mut block = encode(*b"DT", &[9u8; 100], None);
         // Declared original length too small: inflating hits the limit.
@@ -423,7 +523,14 @@ mod tests {
         forged[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
         assert!(DzBlock::from_bytes(&forged).is_err());
         assert!(DzInfo::from_bytes(&forged).is_err());
-        let mut hl = HeaderListBlock { header: BlockHeader::default(), first_dl: 64, flags: 0, zip_type: 0 }.to_bytes().unwrap();
+        let mut hl = HeaderListBlock {
+            header: BlockHeader::default(),
+            first_dl: 64,
+            flags: 0,
+            zip_type: 0,
+        }
+        .to_bytes()
+        .unwrap();
         hl[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
         assert!(HeaderListBlock::from_bytes(&hl).is_err());
         // Unknown zip type.
@@ -456,7 +563,12 @@ mod tests {
     #[test]
     fn header_list_roundtrip() {
         let hl = HeaderListBlock {
-            header: BlockHeader { id: "##HL".into(), reserved0: 0, block_len: 40, links_nr: 1 },
+            header: BlockHeader {
+                id: "##HL".into(),
+                reserved0: 0,
+                block_len: 40,
+                links_nr: 1,
+            },
             first_dl: 0x1234,
             flags: 1,
             zip_type: 1,

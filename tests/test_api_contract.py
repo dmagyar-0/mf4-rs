@@ -237,13 +237,16 @@ def test_write_columns_matches_write_record():
             np.array([8, 9], dtype=np.uint64),
             np.array([-8, -9], dtype=np.int64),
         ])
+        # Arrays over packed buffers, whose items are not aligned.
+        packed = lambda value: np.frombuffer(b"\0" + value.tobytes(), value.dtype, offset=1)
+        w.write_columns(g, [packed(x) for x in (np.array([3.0]), np.float32([4.5]), np.uint64([10]), np.int64([-10]))])
         w.finish_data_block(g)
         w.finalize()
         mdf = mf4_rs.Mdf.from_file(path)
-        assert list(mdf.values("Time")) == [0.0, 1.0, 2.0]
-        assert list(mdf.values("F32")) == [1.5, 2.5, 3.5]
-        assert list(mdf.values("U64")) == [7.0, 8.0, 9.0]
-        assert list(mdf.values("I64")) == [-7.0, -8.0, -9.0]
+        assert list(mdf.values("Time")) == [0.0, 1.0, 2.0, 3.0]
+        assert list(mdf.values("F32")) == [1.5, 2.5, 3.5, 4.5]
+        assert list(mdf.values("U64")) == [7.0, 8.0, 9.0, 10.0]
+        assert list(mdf.values("I64")) == [-7.0, -8.0, -9.0, -10.0]
 
         # Columns are range-checked like records: nothing is truncated.
         w = mf4_rs.MdfWriter(os.path.join(tmp, "narrow.mf4"))
@@ -466,6 +469,29 @@ def test_golden_dump_matches():
         for label, reader in (("Mdf", mf4_rs.Mdf.from_file(path)), ("MdfIndex", mf4_rs.MdfIndex.from_file(path))):
             difference = first_difference(dump(reader), golden)
             assert difference is None, f"{label} differs from tests/contract/golden.json at {difference}"
+
+
+def test_golden_reads_match_without_cycle_counts():
+    """The stored records count, not the group's cycle count, which is 0 in a
+    recording that was never finished: only ``record_count`` differs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "scenario.mf4")
+        build_scenario_file(path)
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        for at in range(0, len(data) - 104, 8):
+            if data[at:at + 4] == b"##CG":
+                data[at + 80:at + 88] = bytes(8)
+        with open(path, "wb") as f:
+            f.write(data)
+        golden = canonical(GOLDEN)
+        for reader in (mf4_rs.Mdf.from_file(path), mf4_rs.MdfIndex.from_file(path)):
+            actual = dump(reader)
+            for part in ("reads", "read_many"):
+                difference = first_difference(actual[part], golden[part])
+                assert difference is None, f"{type(reader).__name__} {part}: {difference}"
+            for case, answers in golden["channels"].items():
+                assert actual["channels"][case].get("time_range") == answers.get("time_range"), case
 
 
 def test_group_positions():

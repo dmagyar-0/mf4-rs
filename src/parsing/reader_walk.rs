@@ -1,4 +1,4 @@
-//! Walk an MDF file's metadata via a [`crate::index::ByteRangeReader`].
+//! Walk an MDF file's metadata via a [`crate::io::ByteRangeReader`].
 //!
 //! Mirrors the mmap-based walk in [`crate::parsing::mdf_file::MdfFile::parse_from_file`]
 //! but issues range reads instead of slicing into a memory map. Only metadata
@@ -28,25 +28,13 @@
 use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
+use crate::blocks::limits::{CopyBudget, WalkLimits};
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
-use std::collections::HashSet;
-
-/// Record `addr` as visited, refusing a linked list that revisits a block
-/// (the same rule the in-memory parser applies).
-fn check_new(visited: &mut HashSet<u64>, addr: u64, list: &str) -> Result<(), MdfError> {
-    if visited.insert(addr) {
-        Ok(())
-    } else {
-        Err(MdfError::BlockLinkError(format!(
-            "cycle detected in {list} linked list at address {addr:#x}"
-        )))
-    }
-}
+use crate::io::{ByteRangeReader, is_gap};
 
 /// The element channels of `cn` when it is an array channel the element
 /// mapping describes ([`ChannelArrayBlock::element_channels`]), else `None`.
@@ -66,11 +54,16 @@ fn read_array_elements<R>(
     name: Option<&str>,
     record_bytes: u32,
     file_size: u64,
+    limits: &mut WalkLimits,
 ) -> Result<Option<Vec<ChannelBlock>>, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
-    let inside = |length: u64| cn.component_addr.checked_add(length).is_some_and(|end| end <= file_size);
+    let inside = |length: u64| {
+        cn.component_addr
+            .checked_add(length)
+            .is_some_and(|end| end <= file_size)
+    };
     if cn.component_addr == 0 || !inside(24) {
         return Ok(None);
     }
@@ -81,13 +74,19 @@ where
         Err(e) => Err(e),
     };
     let Some(head) = read(reader, 24)? else { return Ok(None) };
-    let Ok(header) = BlockHeader::from_bytes(&head) else { return Ok(None) };
+    let Ok(header) = BlockHeader::from_bytes(&head) else {
+        return Ok(None);
+    };
     if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN || !inside(header.block_len) {
         return Ok(None);
     }
-    let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
-    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else { return Ok(None) };
-    Ok(ca.element_channels(cn, name.unwrap_or_default(), record_bytes))
+    let Some(bytes) = read(reader, header.block_len)? else {
+        return Ok(None);
+    };
+    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else {
+        return Ok(None);
+    };
+    Ok(limits.elements.expand(&ca, cn, name.unwrap_or_default(), record_bytes))
 }
 
 pub(crate) struct WalkedChannel {
@@ -95,14 +94,6 @@ pub(crate) struct WalkedChannel {
     pub name: Option<String>,
     pub unit: Option<String>,
     pub comment: Option<String>,
-    /// File offset of the channel's `##CC` conversion block (0 = none).
-    ///
-    /// The walk deliberately does **not** fetch or resolve the conversion
-    /// block: doing so up front would issue a burst of range requests (the
-    /// block, its referenced text blocks, and any nested conversions) for
-    /// every channel while building the index. Only the address is recorded;
-    /// the index resolves it lazily on the first value read.
-    pub conversion_addr: u64,
 }
 
 pub(crate) struct WalkedGroup {
@@ -121,6 +112,8 @@ pub(crate) struct ReaderWalkResult {
     pub identification: IdentificationBlock,
     pub header: HeaderBlock,
     pub groups: Vec<WalkedGroup>,
+    /// What the walk left of the memory for metadata.
+    pub memory: CopyBudget,
 }
 
 const ID_BLOCK_LEN: u64 = 64;
@@ -144,13 +137,14 @@ where
     let hd_bytes = reader.read_range(ID_BLOCK_LEN, HD_BLOCK_LEN)?;
     let header = HeaderBlock::from_bytes(&hd_bytes)?;
 
+    let mut limits = WalkLimits::new(file_size);
     let mut groups = Vec::new();
     let mut dg_addr = header.first_dg_addr;
     // A chain that links back to an earlier block would otherwise be walked
     // forever (each lap re-reading and re-collecting the same blocks).
-    let mut visited_dg = HashSet::new();
+    let dg_list = limits.start_list();
     while dg_addr != 0 {
-        check_new(&mut visited_dg, dg_addr, "data group")?;
+        limits.visit(dg_list, dg_addr, "data group")?;
         let dg_bytes = match reader.read_range(dg_addr, DG_BLOCK_LEN) {
             Ok(b) => b,
             Err(e) => {
@@ -162,7 +156,7 @@ where
                 // and retry once the miss has been supplied (enforced by
                 // `MdfIndex::from_range_reader`'s callers, which only accept
                 // a build once a pass records zero misses).
-                if reader.is_probing() {
+                if is_gap(reader, &e) {
                     break;
                 }
                 return Err(e);
@@ -172,10 +166,10 @@ where
         let next_dg_addr = dg.next_dg_addr;
         let mut cg_addr = dg.first_cg_addr;
         let mut cg_count = 0usize;
-        let mut visited_cg = HashSet::new();
+        let cg_list = limits.start_list();
 
         while cg_addr != 0 {
-            check_new(&mut visited_cg, cg_addr, "channel group")?;
+            limits.visit(cg_list, cg_addr, "channel group")?;
             cg_count += 1;
             let cg_bytes = match reader.read_range(cg_addr, CG_BLOCK_LEN) {
                 Ok(b) => b,
@@ -185,7 +179,7 @@ where
                     // chain, but `next_dg_addr` is already known (read above),
                     // so move on to the next data group instead of aborting
                     // the whole walk.
-                    if reader.is_probing() {
+                    if is_gap(reader, &e) {
                         break;
                     }
                     return Err(e);
@@ -200,7 +194,7 @@ where
                 match reader.read_range(cg_addr, header.block_len.min(len)) {
                     Ok(b) => b,
                     // A probing miss, handled like the first ##CG read.
-                    Err(_) if reader.is_probing() => break,
+                    Err(e) if is_gap(reader, &e) => break,
                     Err(e) => return Err(e),
                 }
             } else {
@@ -212,11 +206,13 @@ where
             let cg_name = read_string_block_via_reader(reader, cg.acq_name_addr)?;
             let cg_comment = read_string_block_via_reader(reader, cg.comment_addr)?;
 
+            limits.memory.texts([&cg_name, &cg_comment])?;
+            limits.elements.start_group(cg.samples_byte_nr);
             let mut channels = Vec::new();
             let mut ch_addr = cg.first_ch_addr;
-            let mut visited_cn = HashSet::new();
+            let cn_list = limits.start_list();
             while ch_addr != 0 {
-                check_new(&mut visited_cn, ch_addr, "channel")?;
+                limits.visit(cn_list, ch_addr, "channel")?;
                 let cn_bytes = match reader.read_range(ch_addr, CN_BLOCK_LEN) {
                     Ok(b) => b,
                     Err(e) => {
@@ -225,7 +221,7 @@ where
                         // channels already found), and continue with the
                         // group and the next channel group — `next_cg_addr`
                         // is already known.
-                        if reader.is_probing() {
+                        if is_gap(reader, &e) {
                             break;
                         }
                         return Err(e);
@@ -237,47 +233,47 @@ where
                 let cn_bytes = if cn_header.links_nr > 8 {
                     let len = cn_header.links_nr.min(MAX_CN_LINKS) * 8 + 24 + 72;
                     if ch_addr.checked_add(len).is_none_or(|end| end > file_size) {
-                        return Err(MdfError::BlockSerializationError(format!(
+                        return Err(MdfError::InvalidFile(format!(
                             "##CN block at {ch_addr:#x} reaches past the end of the file"
                         )));
                     }
                     match reader.read_range(ch_addr, len) {
                         Ok(b) => b,
                         // A probing miss, handled like the first ##CN read.
-                        Err(_) if reader.is_probing() => break,
+                        Err(e) if is_gap(reader, &e) => break,
                         Err(e) => return Err(e),
                     }
                 } else {
                     cn_bytes
                 };
                 let cn = ChannelBlock::from_bytes(&cn_bytes)?;
+                limits.channel(&cn)?;
                 let next_ch_addr = cn.next_ch_addr;
 
                 let name = read_string_block_via_reader(reader, cn.name_addr)?;
                 let unit = read_string_block_via_reader(reader, cn.unit_addr)?;
                 let comment = read_string_block_via_reader(reader, cn.comment_addr)?;
-
-                // Record where the conversion lives, but do not fetch/resolve
-                // it now — that happens lazily on the first value read.
-                let conversion_addr = cn.conversion_addr;
+                limits.memory.texts([&name, &unit, &comment])?;
 
                 // An array channel becomes one scalar channel per element.
-                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size) {
-                    Ok(elements) => elements,
-                    // A probing miss: the reader recorded it, the next pass
-                    // (fed the fetched bytes) expands the array.
-                    Err(_) if reader.is_probing() => None,
-                    Err(e) => return Err(e),
-                };
+                let elements =
+                    match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size, &mut limits)
+                    {
+                        Ok(elements) => elements,
+                        // A probing miss: the reader recorded it, the next pass
+                        // (fed the fetched bytes) expands the array.
+                        Err(e) if is_gap(reader, &e) => None,
+                        Err(e) => return Err(e),
+                    };
                 match elements {
                     Some(elements) => {
                         for element in elements {
+                            limits.memory.texts([&element.name, &unit, &comment])?;
                             channels.push(WalkedChannel {
                                 name: element.name.clone(),
                                 block: element,
                                 unit: unit.clone(),
                                 comment: comment.clone(),
-                                conversion_addr,
                             });
                         }
                     }
@@ -286,7 +282,6 @@ where
                         name,
                         unit,
                         comment,
-                        conversion_addr,
                     }),
                 }
 
@@ -311,7 +306,7 @@ where
         // index: every CG would be indexed against the same interleaved
         // records. Reject them with a clear error instead.
         if dg.record_id_len > 0 && cg_count > 1 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "unsorted data groups (record IDs with multiple channel groups) \
                  are not supported by the index"
                     .to_string(),
@@ -325,5 +320,6 @@ where
         identification,
         header,
         groups,
+        memory: limits.memory,
     })
 }

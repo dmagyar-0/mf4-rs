@@ -8,8 +8,8 @@ use mf4_rs::blocks::attachment_block::AttachmentBlock;
 use mf4_rs::blocks::text_block::TextBlock;
 use mf4_rs::index::SliceRangeReader;
 use mf4_rs::{
-    cut_mdf_by_time, merge_files, to_column_oriented, AttachmentInfo, ColumnOptions, DataType, DecodedValue,
-    FileLayout, Mdf, MdfError, MdfIndex, MdfWriter,
+    AttachmentInfo, ColumnOptions, DataType, DecodedValue, FileLayout, Mdf, MdfError, MdfIndex, MdfWriter,
+    cut_mdf_by_time, merge_files, to_column_oriented,
 };
 
 fn big_payload() -> Vec<u8> {
@@ -21,7 +21,10 @@ fn big_payload() -> Vec<u8> {
 fn write_file(path: &str) -> Result<(), MdfError> {
     let mut w = MdfWriter::new(path)?;
     w.init_mdf_file()?;
-    assert_eq!(w.add_attachment("notes.txt", b"hello", Some("text/plain"), Some("a note"), false)?, 0);
+    assert_eq!(
+        w.add_attachment("notes.txt", b"hello", Some("text/plain"), Some("a note"), false)?,
+        0
+    );
     assert_eq!(w.add_attachment("big.bin", &big_payload(), None, None, true)?, 1);
     let first = w.get_block_position("at_0").unwrap();
     let second = w.get_block_position("at_1").unwrap();
@@ -37,7 +40,10 @@ fn write_file(path: &str) -> Result<(), MdfError> {
     w.add_int_channel(&g, "Gear")?;
     w.start_data_block(&g)?;
     // No attachment while a data block is open.
-    assert!(matches!(w.add_attachment("x", b"x", None, None, false), Err(MdfError::InvalidArgument(_))));
+    assert!(matches!(
+        w.add_attachment("x", b"x", None, None, false),
+        Err(MdfError::InvalidArgument(_))
+    ));
     for i in 0..10u64 {
         w.write_record(
             &g,
@@ -56,23 +62,39 @@ fn write_file(path: &str) -> Result<(), MdfError> {
 /// The attachments `write_file` writes. `embedded_size` of the compressed
 /// payload and the MD5 of the big payload are checked separately.
 fn expected() -> Vec<AttachmentInfo> {
-    let info = |name: &str, mime: Option<&str>, comment: Option<&str>, compressed, size, md5: Option<&str>| {
-        AttachmentInfo {
-            file_name: Some(name.into()),
-            mime_type: mime.map(Into::into),
-            comment: comment.map(Into::into),
-            embedded: true,
-            compressed,
-            original_size: size,
-            embedded_size: 0,
-            md5: md5.map(Into::into),
-        }
-    };
+    let info =
+        |name: &str, mime: Option<&str>, comment: Option<&str>, compressed: bool, size: u64, md5: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "fileName": name,
+                "mimeType": mime,
+                "comment": comment,
+                "embedded": true,
+                "compressed": compressed,
+                "originalSize": size,
+                "embeddedSize": 0,
+                "md5": md5,
+            }))
+            .unwrap()
+        };
     vec![
         // MD5 test vectors (RFC 1321 style digests of "hello" and "").
-        info("notes.txt", Some("text/plain"), Some("a note"), false, 5, Some("5d41402abc4b2a76b9719d911017c592")),
+        info(
+            "notes.txt",
+            Some("text/plain"),
+            Some("a note"),
+            false,
+            5,
+            Some("5d41402abc4b2a76b9719d911017c592"),
+        ),
         info("big.bin", None, None, true, 50_000, None),
-        info("empty.dat", None, None, true, 0, Some("d41d8cd98f00b204e9800998ecf8427e")),
+        info(
+            "empty.dat",
+            None,
+            None,
+            true,
+            0,
+            Some("d41d8cd98f00b204e9800998ecf8427e"),
+        ),
     ]
 }
 
@@ -83,7 +105,10 @@ fn check_infos(actual: &[AttachmentInfo]) {
         assert_eq!(a.file_name, e.file_name);
         assert_eq!(a.mime_type, e.mime_type);
         assert_eq!(a.comment, e.comment);
-        assert_eq!((a.embedded, a.compressed, a.original_size), (e.embedded, e.compressed, e.original_size));
+        assert_eq!(
+            (a.embedded, a.compressed, a.original_size),
+            (e.embedded, e.compressed, e.original_size)
+        );
         match &e.md5 {
             Some(md5) => assert_eq!(a.md5.as_ref(), Some(md5)),
             // Verified on every read of the data.
@@ -91,7 +116,10 @@ fn check_infos(actual: &[AttachmentInfo]) {
         }
     }
     assert_eq!(actual[0].embedded_size, 5);
-    assert!(actual[1].embedded_size > 0 && actual[1].embedded_size < 5_000, "compressed payload");
+    assert!(
+        actual[1].embedded_size > 0 && actual[1].embedded_size < 5_000,
+        "compressed payload"
+    );
 }
 
 fn check_data(mut data: impl FnMut(usize) -> Result<Vec<u8>, MdfError>) {
@@ -113,7 +141,10 @@ fn every_reader_lists_and_reads_attachments() -> Result<(), MdfError> {
     check_infos(&mdf.attachments()?);
     check_data(|i| mdf.attachment_data(i));
     // The referencing channel decodes as usual.
-    assert_eq!(mdf.values("Speed", None)?, (0..10).map(|i| i as f64 * 2.0).collect::<Vec<_>>());
+    assert_eq!(
+        mdf.values("Speed", None)?,
+        (0..10).map(|i| i as f64 * 2.0).collect::<Vec<_>>()
+    );
     assert_eq!(mdf.values("Gear", None)?, (0..10).map(|i| i as f64).collect::<Vec<_>>());
     let speed = mdf.channel("Speed", None)?.unwrap();
     assert_eq!((speed.data_type.as_str(), speed.bit_count), ("FloatLE", 64));
@@ -129,7 +160,12 @@ fn every_reader_lists_and_reads_attachments() -> Result<(), MdfError> {
     for index in [&local, &reloaded] {
         assert_eq!(index.values("Speed", None)?, mdf.values("Speed", None)?);
     }
-    assert_eq!(remote.open(SliceRangeReader::new(bytes.clone())).values("Speed", None)?, mdf.values("Speed", None)?);
+    assert_eq!(
+        remote
+            .open(SliceRangeReader::new(bytes.clone()))
+            .values("Speed", None)?,
+        mdf.values("Speed", None)?
+    );
     check_data(|i| local.attachment_data(i));
     check_data(|i| reloaded.attachment_data(i));
     // No source: the data cannot be read, the metadata can.
@@ -157,10 +193,19 @@ fn channel_attachment_links_are_written_and_parsed() -> Result<(), MdfError> {
     assert_eq!(ats.len(), 3);
     assert!(ats[0].description.contains("notes.txt"));
     assert!(ats[1].description.contains("compressed"));
-    let speed = layout.blocks.iter().find(|b| b.block_type == "##CN" && b.description.contains("'Speed'")).unwrap();
+    let speed = layout
+        .blocks
+        .iter()
+        .find(|b| b.block_type == "##CN" && b.description.contains("'Speed'"))
+        .unwrap();
     // 8 fixed links + 2 attachment links; 24 + 10 * 8 + 72 bytes.
     assert_eq!(speed.size, 176);
-    let refs: Vec<u64> = speed.links.iter().filter(|l| l.name.starts_with("attachment_addr")).map(|l| l.target).collect();
+    let refs: Vec<u64> = speed
+        .links
+        .iter()
+        .filter(|l| l.name.starts_with("attachment_addr"))
+        .map(|l| l.target)
+        .collect();
     assert_eq!(refs, [ats[0].offset, ats[1].offset]);
     let count = u16::from_le_bytes(bytes[speed.offset as usize + 104 + 22..][..2].try_into().unwrap());
     assert_eq!(count, 2, "cn_attachment_count");
@@ -209,7 +254,12 @@ fn corrupt_attachments_are_refused() -> Result<(), MdfError> {
             assert!(index.attachment_data(0).is_err());
             let reloaded = MdfIndex::from_json(&index.to_json()?)?;
             assert!(reloaded.attachments().is_err(), "the error survives JSON");
-            assert_eq!(index.open(SliceRangeReader::new(broken.clone())).values("Speed", None)?, speed);
+            assert_eq!(
+                index
+                    .open(SliceRangeReader::new(broken.clone()))
+                    .values("Speed", None)?,
+                speed
+            );
         }
 
         let broken_path = dir.path().join("broken.mf4");
@@ -233,7 +283,10 @@ fn external_attachments_have_no_data() -> Result<(), MdfError> {
     let mut w = MdfWriter::new(path_str)?;
     w.init_mdf_file()?;
     let name = w.write_block(&TextBlock::new("bus.dbc").to_bytes()?)?;
-    let block = AttachmentBlock { file_name_addr: name, ..AttachmentBlock::default() };
+    let block = AttachmentBlock {
+        file_name_addr: name,
+        ..AttachmentBlock::default()
+    };
     let at = w.write_block(&block.to_bytes(&[])?)?;
     // ##HD at offset 64, hd_at_first is its fourth link.
     w.update_link(64 + 24 + 3 * 8, at)?;
@@ -267,9 +320,23 @@ fn cut_and_merge_keep_attachments() -> Result<(), MdfError> {
     assert_eq!(cut_mdf.values("Speed", None)?, [4.0, 6.0, 8.0, 10.0]);
     // The channel's attachment links point at the copies.
     let layout = FileLayout::from_file(cut)?;
-    let ats: Vec<u64> = layout.blocks.iter().filter(|b| b.block_type == "##AT").map(|b| b.offset).collect();
-    let speed = layout.blocks.iter().find(|b| b.block_type == "##CN" && b.description.contains("'Speed'")).unwrap();
-    let refs: Vec<u64> = speed.links.iter().filter(|l| l.name.starts_with("attachment_addr")).map(|l| l.target).collect();
+    let ats: Vec<u64> = layout
+        .blocks
+        .iter()
+        .filter(|b| b.block_type == "##AT")
+        .map(|b| b.offset)
+        .collect();
+    let speed = layout
+        .blocks
+        .iter()
+        .find(|b| b.block_type == "##CN" && b.description.contains("'Speed'"))
+        .unwrap();
+    let refs: Vec<u64> = speed
+        .links
+        .iter()
+        .filter(|l| l.name.starts_with("attachment_addr"))
+        .map(|l| l.target)
+        .collect();
     assert_eq!(refs, ats[..2]);
 
     // Merging the source with its own cut keeps one copy of each attachment;
@@ -333,7 +400,11 @@ fn probing_build_collects_attachments() -> Result<(), MdfError> {
     impl mf4_rs::index::ByteRangeReader for Probe<'_> {
         type Error = MdfError;
         fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
-            if self.fetched.iter().any(|&(o, l)| o <= offset && offset + length <= o + l) {
+            if self
+                .fetched
+                .iter()
+                .any(|&(o, l)| o <= offset && offset + length <= o + l)
+            {
                 return Ok(self.bytes[offset as usize..(offset + length) as usize].to_vec());
             }
             self.misses.push((offset, length));
@@ -355,13 +426,20 @@ fn probing_build_collects_attachments() -> Result<(), MdfError> {
     let mut fetched = vec![(0u64, 64u64)];
     let index = (0..200)
         .find_map(|_| {
-            let mut probe = Probe { bytes: &bytes, fetched: &fetched, misses: Vec::new() };
+            let mut probe = Probe {
+                bytes: &bytes,
+                fetched: &fetched,
+                misses: Vec::new(),
+            };
             let built = MdfIndex::from_range_reader(&mut probe, size);
             if probe.misses.is_empty() {
                 return Some(built);
             }
             for (offset, length) in probe.misses {
-                assert!(offset + length <= size, "asked for {offset}+{length} past the end ({size})");
+                assert!(
+                    offset + length <= size,
+                    "asked for {offset}+{length} past the end ({size})"
+                );
                 fetched.push((offset, length));
             }
             None
@@ -430,7 +508,10 @@ fn set_time_channel_patches_a_channel_with_attachment_links() -> Result<(), MdfE
     w.add_float_channel(&g, "v")?;
     w.start_data_block(&g)?;
     for i in 0..3 {
-        w.write_record(&g, &[DecodedValue::Float(i as f64), DecodedValue::Float(i as f64 * 10.0)])?;
+        w.write_record(
+            &g,
+            &[DecodedValue::Float(i as f64), DecodedValue::Float(i as f64 * 10.0)],
+        )?;
     }
     w.finish_data_block(&g)?;
     w.finalize()?;
@@ -439,7 +520,11 @@ fn set_time_channel_patches_a_channel_with_attachment_links() -> Result<(), MdfE
     let signal = mdf.read("v", None)?;
     assert_eq!(signal.timestamps, [0.0, 1.0, 2.0]);
     let layout = FileLayout::from_file(path)?;
-    let cn = layout.blocks.iter().find(|b| b.block_type == "##CN" && b.description.contains("'t'")).unwrap();
+    let cn = layout
+        .blocks
+        .iter()
+        .find(|b| b.block_type == "##CN" && b.description.contains("'t'"))
+        .unwrap();
     let link = cn.links.iter().find(|l| l.name.starts_with("attachment_addr")).unwrap();
     assert_eq!(link.target, at, "the attachment link is intact");
     Ok(())

@@ -31,6 +31,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | Array channels (`##CA`) | Read: CN-template fixed-size arrays as element channels `Name[i][j]` (no writing; CG/DG templates, dynamic sizes and nested compositions unsupported) | Full read/write, arrays as n-D samples |
 | MDF 4.2 `##LD`/`##DV`/`##DI` | Read (`Mdf`, `MdfIndex`, cut) and written by `to_column_oriented` for columns with invalid samples | ≥ 8.8.0: cannot parse `##LD`; ≤ 8.7.2: reads `##LD`, but `##LD`+`##DI` only for 1-byte values |
 | Conversions | All 12 types implemented, chained resolution | All types, same spec coverage |
+| Algebraic formulas | Operators and common functions; the remainder keeps the sign of the dividend (`-1 % 3` = -1) | More functions; the remainder keeps the sign of the divisor (`-1 % 3` = 2) |
 | Bus logging (CAN/LIN/FlexRay) | No bus-specific support | Full bus extraction and decoding |
 | Attachments | Read embedded (incl. compressed, MD5-checked) and list external ones; write embedded (`add_attachment`); kept by cut/merge/column conversion | Read/write embedded and referenced files |
 | Events/triggers | Not supported | Full support |

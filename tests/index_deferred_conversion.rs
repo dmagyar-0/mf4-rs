@@ -4,19 +4,16 @@
 //! the first value read. Uses an in-memory [`SliceRangeReader`] so it runs
 //! without the `http` feature.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{MdfIndex, SliceRangeReader};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// Build a small file with a value-to-text conversion on a "State" channel and
 /// return its raw bytes.
 fn build_fixture() -> Result<Vec<u8>, MdfError> {
-    let tmp = std::env::temp_dir().join(format!(
-        "deferred_conv_{}.mf4",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("deferred_conv_{}.mf4", std::process::id()));
     let path = tmp.to_str().unwrap().to_string();
 
     let mut writer = MdfWriter::new(&path)?;

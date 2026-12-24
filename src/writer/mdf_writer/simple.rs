@@ -41,7 +41,11 @@ pub(crate) enum PlainValue<'a> {
 /// * text channels take text, `ByteArray` channels take bytes;
 /// * booleans are refused.
 #[cfg_attr(not(any(feature = "pyo3", feature = "wasm")), allow(dead_code))]
-pub(crate) fn record_value(value: PlainValue<'_>, data_type: &DataType, index: usize) -> Result<DecodedValue, MdfError> {
+pub(crate) fn record_value(
+    value: PlainValue<'_>,
+    data_type: &DataType,
+    index: usize,
+) -> Result<DecodedValue, MdfError> {
     let refuse = |expected: &str| {
         MdfError::InvalidArgument(format!(
             "record value at index {index} must be {expected} for a {} channel",
@@ -57,7 +61,9 @@ pub(crate) fn record_value(value: PlainValue<'_>, data_type: &DataType, index: u
         DataType::UnsignedIntegerLE => {
             let expected = "a non-negative integer";
             match value {
-                PlainValue::Int(i) => u64::try_from(i).map(DecodedValue::UnsignedInteger).map_err(|_| refuse(expected)),
+                PlainValue::Int(i) => u64::try_from(i)
+                    .map(DecodedValue::UnsignedInteger)
+                    .map_err(|_| refuse(expected)),
                 PlainValue::Float(f) if f.fract() == 0.0 && (0.0..18446744073709551616.0).contains(&f) => {
                     Ok(DecodedValue::UnsignedInteger(f as u64))
                 }
@@ -67,8 +73,12 @@ pub(crate) fn record_value(value: PlainValue<'_>, data_type: &DataType, index: u
         DataType::SignedIntegerLE => {
             let expected = "an integer";
             match value {
-                PlainValue::Int(i) => i64::try_from(i).map(DecodedValue::SignedInteger).map_err(|_| refuse(expected)),
-                PlainValue::Float(f) if f.fract() == 0.0 && (-9223372036854775808.0..9223372036854775808.0).contains(&f) => {
+                PlainValue::Int(i) => i64::try_from(i)
+                    .map(DecodedValue::SignedInteger)
+                    .map_err(|_| refuse(expected)),
+                PlainValue::Float(f)
+                    if f.fract() == 0.0 && (-9223372036854775808.0..9223372036854775808.0).contains(&f) =>
+                {
                     Ok(DecodedValue::SignedInteger(f as i64))
                 }
                 _ => Err(refuse(expected)),
@@ -120,7 +130,10 @@ impl MdfWriter {
         if data_type.is_string() || data_type == DataType::ByteArray {
             return self.add_vlsd_channel(group_id, name, data_type);
         }
-        if !matches!(data_type, DataType::FloatLE | DataType::UnsignedIntegerLE | DataType::SignedIntegerLE) {
+        if !matches!(
+            data_type,
+            DataType::FloatLE | DataType::UnsignedIntegerLE | DataType::SignedIntegerLE
+        ) {
             return Err(MdfError::InvalidArgument(format!(
                 "cannot write {} channels: the writer supports FloatLE, UnsignedIntegerLE, \
                  SignedIntegerLE, the text types and ByteArray",
@@ -243,9 +256,12 @@ impl MdfWriter {
         payload: &[u8],
     ) -> Result<(usize, u64), MdfError> {
         self.check_attachment_allowed()?;
-        let index = self.block_positions.keys().filter(|k| k.starts_with(ATTACHMENT_ID_PREFIX)).count();
+        let index = self.attachment_count;
         let at_id = format!("{ATTACHMENT_ID_PREFIX}{index}");
-        let block = AttachmentBlock { next_at_addr: 0, ..block.clone() };
+        let block = AttachmentBlock {
+            next_at_addr: 0,
+            ..block.clone()
+        };
         let position = self.write_block_with_id(&block.to_bytes(payload)?, &at_id)?;
         match index {
             // ##HD link 3 (hd_at_first) is at offset 24 + 3 * 8.
@@ -253,6 +269,7 @@ impl MdfWriter {
             // ##AT link 0 (at_at_next).
             _ => self.update_block_link(&format!("{ATTACHMENT_ID_PREFIX}{}", index - 1), 24, &at_id)?,
         }
+        self.attachment_count += 1;
         Ok((index, position))
     }
 
@@ -262,6 +279,36 @@ impl MdfWriter {
             .get(group_id)
             .map(|chs| chs.iter().map(|ch| ch.data_type.clone()).collect())
             .ok_or_else(|| MdfError::InvalidArgument(format!("unknown channel group '{group_id}'")))
+    }
+
+    /// Append one record of plain values, which `value(position, data type)`
+    /// turns into what the channel at that position encodes (see
+    /// [`record_value`]). What the bindings' `write_record` calls.
+    #[cfg_attr(not(any(feature = "pyo3", feature = "wasm")), allow(dead_code))]
+    pub(crate) fn write_plain_record<E: From<MdfError>>(
+        &mut self,
+        group_id: &str,
+        count: usize,
+        mut value: impl FnMut(usize, &DataType) -> Result<DecodedValue, E>,
+    ) -> Result<(), E> {
+        let channels = &self
+            .open_dts
+            .get(group_id)
+            .ok_or_else(|| MdfError::InvalidArgument(format!("no open data block for group '{group_id}'")))?
+            .channels;
+        if count != channels.len() {
+            return Err(MdfError::InvalidArgument(format!(
+                "expected {} values for this group, got {count}",
+                channels.len()
+            ))
+            .into());
+        }
+        let record = channels
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| value(i, &channel.data_type))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.write_record(group_id, &record)?)
     }
 
     /// Id of the channel most recently added to a group (the link target for

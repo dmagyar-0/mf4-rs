@@ -13,7 +13,6 @@
 //! (in-memory writer producing a `Uint8Array`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io::{Cursor, Seek, Write};
 use std::rc::Rc;
 
@@ -25,14 +24,11 @@ use wasm_bindgen::{JsCast, JsError};
 use crate::api::mdf::Mdf;
 use crate::blocks::common::DataType;
 use crate::error::MdfError;
-use crate::fragments::{
-    merge_ranges, merge_ranges_bridging, FragmentRangeReader, FragmentStore, RecordingRangeReader,
-    BLOCK_GAP_BRIDGE,
-};
+use crate::fragments::{FragmentRangeReader, FragmentStore, RecordingRangeReader, merge_ranges};
 use crate::index::{ByteRangeReader, MdfIndex};
 use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
-use crate::types::{ConversionInfo, GroupRef, ReadOptions};
+use crate::types::{ConversionInfo, GroupRef, ReadOptions, Window};
 use crate::writer::MdfWriter;
 
 /// Largest integer exactly representable as a JS `number` (2^53 - 1).
@@ -109,13 +105,9 @@ fn ranges_to_js(ranges: Vec<(u64, u64)>) -> Result<JsValue, JsError> {
             ));
         }
     }
-    let pairs: Vec<[f64; 2]> = ranges
-        .iter()
-        .map(|(o, l)| [*o as f64, *l as f64])
-        .collect();
+    let pairs: Vec<[f64; 2]> = ranges.iter().map(|(o, l)| [*o as f64, *l as f64]).collect();
     serde_wasm_bindgen::to_value(&pairs).map_err(|e| JsError::new(&e.to_string()))
 }
-
 
 /// Collapse the raw gaps a build/conversion pass recorded into the compact
 /// `[[offset, length], ...]` list handed back to JS: merge overlapping and
@@ -128,13 +120,9 @@ fn misses_to_needed(misses: Vec<(u64, u64)>) -> Vec<[f64; 2]> {
         .collect()
 }
 
-
 /// Build a [`FragmentRangeReader`] from a JS `[[offset, length], ...]` ranges
 /// array and a parallel array of `Uint8Array` fragments (same order/length).
-fn build_fragment_reader(
-    ranges: &JsValue,
-    fragments: &JsValue,
-) -> Result<FragmentRangeReader, JsError> {
+fn build_fragment_reader(ranges: &JsValue, fragments: &JsValue) -> Result<FragmentRangeReader, JsError> {
     let range_arr: Array = ranges
         .dyn_ref::<Array>()
         .ok_or_else(|| JsError::new("ranges must be an array of [offset, length] pairs"))?
@@ -206,9 +194,7 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
 }
 
 /// `conversion` as a plain JS `ConversionInfo` object, or `null`.
-fn conversion_to_js(
-    conversion: Option<&crate::blocks::conversion::ConversionBlock>,
-) -> Result<JsValue, JsError> {
+fn conversion_to_js(conversion: Option<&crate::blocks::conversion::ConversionBlock>) -> Result<JsValue, JsError> {
     match conversion {
         None => Ok(JsValue::NULL),
         Some(cc) => to_js(&ConversionInfo::from(cc)),
@@ -241,8 +227,8 @@ fn gap_step<T>(
     };
     if !misses.is_empty() {
         set("done", &JsValue::FALSE)?;
-        let needed = serde_wasm_bindgen::to_value(&misses_to_needed(misses))
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let needed =
+            serde_wasm_bindgen::to_value(&misses_to_needed(misses)).map_err(|e| JsError::new(&e.to_string()))?;
         set("needed", &needed)?;
         return Ok(out.into());
     }
@@ -264,7 +250,11 @@ fn group_ref(group: &JsValue) -> Result<GroupRef, JsError> {
         if index >= 0.0 && index.fract() == 0.0 && index <= u32::MAX as f64 {
             return Ok(GroupRef::Index(index as usize));
         }
-        let shown = if index.is_finite() { index.to_string() } else { format!("{index:?}").replace("inf", "Infinity") };
+        let shown = if index.is_finite() {
+            index.to_string()
+        } else {
+            format!("{index:?}").replace("inf", "Infinity")
+        };
         return Err(JsError::new(&format!(
             "group must be a group name or an integer position in groups() between 0 and {}, got {shown}",
             u32::MAX
@@ -458,51 +448,33 @@ impl WasmMdfIndex {
         self.index.locate_checked(name, group).map_err(err_to_js)
     }
 
-    /// Byte ranges covering every data block of the group owning `name`.
-    ///
-    /// Returns one `(file_offset, size)` span per `##DT`/`##DV`/`##DI` fragment of the
-    /// owning group — the whole block including its 24-byte header, which the
-    /// decoder verifies before decoding — merged, with fragments stored back to
-    /// back (up to 7 bytes of alignment padding apart) bridged into one span,
-    /// so a column-oriented signal comes back as a single span. When the
-    /// group's master lives in another group (MDF 4.2 remote master) that
-    /// group's fragments are included too when `with_master` is set, so the
-    /// timestamps decode.
-    /// For a VLSD channel the spans of its `##SD` fragment chain are included
-    /// as well — the decoder resolves each record's inline offset into that
-    /// stream, so its bytes must be fetched alongside the fixed records.
-    /// This is exactly what the fragment readers need: `valuesFromFragments` /
-    /// `readFromFragments` decode whole data sections, not just the requested
-    /// channel's columns, so the fragments must cover each full section.
-    fn signal_ranges(&self, name: &str, group: &GroupRef, with_master: bool) -> Result<Vec<(u64, u64)>, JsError> {
-        let (g, c) = self.locate(name, group)?;
-        let grp = &self.index.channel_groups[g];
-        let channel = &grp.channels[c];
-        // A group's `##DV` blocks, plus its `##DI` blocks for `##LD` storage.
-        let blocks = |g: usize| {
-            let group = &self.index.channel_groups[g];
-            group.data_blocks.iter().chain(group.invalidation_blocks.iter())
+    /// Which byte ranges the conversions of a read of `targets` still need, as
+    /// the step object both `conversionRanges*Step` methods return.
+    fn conversion_ranges(
+        &self,
+        targets: &[(usize, usize)],
+        with_master: bool,
+        ranges: &JsValue,
+        fragments: &JsValue,
+        raw: Option<bool>,
+    ) -> Result<JsValue, JsError> {
+        let wanted = self
+            .index
+            .deferred_conversions(targets, raw.unwrap_or(false), with_master, false);
+        let misses = if wanted.is_empty() {
+            Vec::new()
+        } else {
+            let parsed = build_fragment_reader(ranges, fragments)?;
+            self.index
+                .missing_conversion_ranges(&wanted, &parsed.store)
+                .map_err(err_to_js)?
         };
-        let remote_master = match self.index.master_location(g, c) {
-            Some((mg, _)) if with_master && mg != g => Some(mg),
-            _ => None,
+        let step = BuildStepJs {
+            done: misses.is_empty(),
+            json: None,
+            needed: (!misses.is_empty()).then(|| misses_to_needed(misses)),
         };
-        let mut ranges =
-            Vec::with_capacity(grp.data_blocks.len() + channel.vlsd_data_blocks.len());
-        for db in blocks(g)
-            .chain(channel.vlsd_data_blocks.iter())
-            .chain(remote_master.into_iter().flat_map(blocks))
-        {
-            if db.size < 24 {
-                return Err(JsError::new(&format!(
-                    "invalid index: data block at offset {} has size {} (smaller than the \
-                     24-byte block header)",
-                    db.file_offset, db.size
-                )));
-            }
-            ranges.push((db.file_offset, db.size));
-        }
-        Ok(merge_ranges_bridging(ranges, BLOCK_GAP_BRIDGE))
+        serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()))
     }
 }
 
@@ -549,14 +521,14 @@ impl WasmMdfIndex {
     /// the `[[offset, length], ...]` array of fragments fetched so far and
     /// `fragments` the parallel array of `Uint8Array` bytes.
     #[wasm_bindgen(js_name = buildIndexStep)]
-    pub fn build_index_step(
-        file_size: f64,
-        ranges: JsValue,
-        fragments: JsValue,
-    ) -> Result<JsValue, JsError> {
+    pub fn build_index_step(file_size: f64, ranges: JsValue, fragments: JsValue) -> Result<JsValue, JsError> {
         let file_size = f64_to_u64(Some(file_size), "file size")?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: false,
+        };
         let walk = MdfIndex::from_range_reader(&mut reader, file_size);
 
         // The walk may have finished the linked-list traversal while still
@@ -575,7 +547,11 @@ impl WasmMdfIndex {
         match walk {
             Ok(index) => {
                 let json = index.to_json().map_err(err_to_js)?;
-                let step = BuildStepJs { done: true, json: Some(json), needed: None };
+                let step = BuildStepJs {
+                    done: true,
+                    json: Some(json),
+                    needed: None,
+                };
                 serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()))
             }
             // No misses recorded, so this is a real parse error — surface it.
@@ -609,41 +585,8 @@ impl WasmMdfIndex {
         fragments: JsValue,
         raw: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let (g, c) = self.locate(name, &group_ref(&group)?)?;
-        let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
-
-        // A raw read applies no conversion to the channel itself (the
-        // master's is still needed for its timestamps).
-        let mut targets = if raw.unwrap_or(false) { Vec::new() } else { vec![(g, c)] };
-        if with_master {
-            if let Some(m) = self.index.master_location(g, c) {
-                targets.push(m);
-            }
-        }
-
-        for (tg, idx) in targets {
-            let before = reader.misses.len();
-            if let Err(e) = self.index.resolve_channel_conversion(tg, idx, &mut reader) {
-                // If this target recorded no gap it is a genuine error, not a
-                // not-yet-fetched abort — surface it.
-                if reader.misses.len() == before {
-                    return Err(err_to_js(e));
-                }
-            }
-        }
-
-        if !reader.misses.is_empty() {
-            let step = BuildStepJs {
-                done: false,
-                json: None,
-                needed: Some(misses_to_needed(reader.misses)),
-            };
-            return serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()));
-        }
-
-        let step = BuildStepJs { done: true, json: None, needed: None };
-        serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()))
+        let target = self.locate(name, &group_ref(&group)?)?;
+        self.conversion_ranges(&[target], with_master, &ranges, &fragments, raw)
     }
 
     /// `conversionRangesStep` for a whole `readMany` batch: the conversion
@@ -661,39 +604,7 @@ impl WasmMdfIndex {
         raw: Option<bool>,
     ) -> Result<JsValue, JsError> {
         let targets = self.index.locate_all(&names, &group_ref(&group)?).map_err(err_to_js)?;
-        let raw = raw.unwrap_or(false);
-        let mut wanted: Vec<(usize, usize)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for (g, c) in targets {
-            let own = (!raw).then_some((g, c));
-            let master = if with_master { self.index.master_location(g, c) } else { None };
-            for (tg, tc) in own.into_iter().chain(master) {
-                let channel = &self.index.channel_groups[tg].channels[tc];
-                if channel.conversion.is_none() && channel.conversion_addr != 0 && seen.insert(channel.conversion_addr) {
-                    wanted.push((tg, tc));
-                }
-            }
-        }
-        if wanted.is_empty() {
-            return serde_wasm_bindgen::to_value(&BuildStepJs { done: true, json: None, needed: None })
-                .map_err(|e| JsError::new(&e.to_string()));
-        }
-        let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
-        for (tg, tc) in wanted {
-            let before = reader.misses.len();
-            if let Err(e) = self.index.resolve_channel_conversion(tg, tc, &mut reader) {
-                if reader.misses.len() == before {
-                    return Err(err_to_js(e));
-                }
-            }
-        }
-        let step = if reader.misses.is_empty() {
-            BuildStepJs { done: true, json: None, needed: None }
-        } else {
-            BuildStepJs { done: false, json: None, needed: Some(misses_to_needed(reader.misses)) }
-        };
-        serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()))
+        self.conversion_ranges(&targets, with_master, &ranges, &fragments, raw)
     }
 
     /// Serialise the index to a JSON string.
@@ -750,7 +661,11 @@ impl WasmMdfIndex {
     ) -> Result<JsValue, JsError> {
         let (g, c) = self.locate(name, &group_ref(&group)?)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: false };
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: false,
+        };
         let result = self.index.resolve_channel_conversion(g, c, &mut reader);
         let out = Object::new();
         let set = |k: &str, v: &JsValue| -> Result<(), JsError> {
@@ -797,10 +712,15 @@ impl WasmMdfIndex {
         let window = options.window().map_err(err_to_js)?;
 
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: true,
+        };
         let result = (|| {
             let (start, count) = self.index.resolve_window(g, c, window, &mut reader)?;
-            let signal = crate::index::read_signal_window(&self.index, g, c, start, count, options.raw, &mut reader)?;
+            let window = Window::Records(start, Some(count));
+            let signal = self.index.read_at(g, c, window, options.raw, &mut reader)?;
             Ok::<_, MdfError>((start, count, signal))
         })();
 
@@ -841,11 +761,12 @@ impl WasmMdfIndex {
         let options = read_options(JsValue::UNDEFINED, window)?;
         let window = options.window().map_err(err_to_js)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
-        let result = (|| {
-            let (start, count) = self.index.resolve_window(g, c, window, &mut reader)?;
-            self.index.values_f64_window(g, c, start, count, options.raw, &mut reader)
-        })();
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: true,
+        };
+        let result = self.index.values_at(g, c, window, options.raw, &mut reader);
         gap_step(reader.misses, result, "values", |values| {
             Ok(Float64Array::from(values.as_slice()).into())
         })
@@ -874,7 +795,11 @@ impl WasmMdfIndex {
         let window = options.window().map_err(err_to_js)?;
         let targets = self.index.locate_all(&names, &group_ref(&group)?).map_err(err_to_js)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: true,
+        };
         let result = self.index.read_many_at(&targets, window, options.raw, &mut reader);
         gap_step(reader.misses, result, "signals", signals_to_js)
     }
@@ -892,7 +817,11 @@ impl WasmMdfIndex {
     ) -> Result<JsValue, JsError> {
         let (g, c) = self.locate(name, &group_ref(&group)?)?;
         let parsed = build_fragment_reader(&ranges, &fragments)?;
-        let mut reader = RecordingRangeReader { store: &parsed.store, misses: Vec::new(), whole_request: true };
+        let mut reader = RecordingRangeReader {
+            store: &parsed.store,
+            misses: Vec::new(),
+            whole_request: true,
+        };
         let result = self.index.time_range_at(g, c, &mut reader);
         gap_step(reader.misses, result, "range", |range| to_js(&range))
     }
@@ -914,13 +843,18 @@ impl WasmMdfIndex {
     /// an external (not embedded) attachment.
     #[wasm_bindgen(js_name = attachmentRange)]
     pub fn attachment_range(&self, index: usize) -> Result<Vec<f64>, JsError> {
-        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index).map_err(err_to_js)?;
+        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index)
+            .map_err(err_to_js)?;
         let (offset, length) = (entry.data_offset, entry.info.embedded_size);
         if offset.checked_add(length).is_none_or(|end| end > self.index.file_size) {
-            return Err(JsError::new(&format!("attachment {index} lies outside the indexed file")));
+            return Err(JsError::new(&format!(
+                "attachment {index} lies outside the indexed file"
+            )));
         }
         if offset + length > MAX_SAFE_INTEGER {
-            return Err(JsError::new("attachment offset exceeds Number.MAX_SAFE_INTEGER (2^53-1)"));
+            return Err(JsError::new(
+                "attachment offset exceeds Number.MAX_SAFE_INTEGER (2^53-1)",
+            ));
         }
         Ok(vec![offset as f64, length as f64])
     }
@@ -929,7 +863,8 @@ impl WasmMdfIndex {
     /// `attachmentRange` span): decompressed and MD5-checked.
     #[wasm_bindgen(js_name = attachmentFromBytes)]
     pub fn attachment_from_bytes(&self, index: usize, bytes: Vec<u8>) -> Result<Vec<u8>, JsError> {
-        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index).map_err(err_to_js)?;
+        let entry = crate::attachment::embedded(self.index.attachment_entries().map_err(err_to_js)?, index)
+            .map_err(err_to_js)?;
         crate::attachment::decode(&entry.info, bytes).map_err(err_to_js)
     }
 
@@ -937,9 +872,7 @@ impl WasmMdfIndex {
     #[wasm_bindgen(js_name = fileSize)]
     pub fn file_size(&self) -> Result<f64, JsError> {
         if self.index.file_size > MAX_SAFE_INTEGER {
-            return Err(JsError::new(
-                "file size exceeds Number.MAX_SAFE_INTEGER (2^53-1)",
-            ));
+            return Err(JsError::new("file size exceeds Number.MAX_SAFE_INTEGER (2^53-1)"));
         }
         Ok(self.index.file_size as f64)
     }
@@ -992,7 +925,11 @@ impl WasmMdfIndex {
         group: JsValue,
         with_master: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let ranges = self.signal_ranges(name, &group_ref(&group)?, with_master.unwrap_or(true))?;
+        let (g, c) = self.locate(name, &group_ref(&group)?)?;
+        let ranges = self
+            .index
+            .signal_ranges(g, c, with_master.unwrap_or(true))
+            .map_err(err_to_js)?;
         ranges_to_js(ranges)
     }
 
@@ -1017,7 +954,11 @@ impl WasmMdfIndex {
     ) -> Result<Vec<f64>, JsError> {
         let reader = build_fragment_reader(&ranges, &fragments)?;
         let mut bound = self.index.open(reader);
-        let options = ReadOptions { group: group_ref(&group)?, raw: raw.unwrap_or(false), ..ReadOptions::default() };
+        let options = ReadOptions {
+            group: group_ref(&group)?,
+            raw: raw.unwrap_or(false),
+            ..ReadOptions::default()
+        };
         bound.values(name, &options).map_err(err_to_js)
     }
 
@@ -1039,7 +980,11 @@ impl WasmMdfIndex {
     ) -> Result<JsValue, JsError> {
         let reader = build_fragment_reader(&ranges, &fragments)?;
         let mut bound = self.index.open(reader);
-        let options = ReadOptions { group: group_ref(&group)?, raw: raw.unwrap_or(false), ..ReadOptions::default() };
+        let options = ReadOptions {
+            group: group_ref(&group)?,
+            raw: raw.unwrap_or(false),
+            ..ReadOptions::default()
+        };
         signal_to_js(bound.read(name, &options).map_err(err_to_js)?)
     }
 }
@@ -1076,7 +1021,10 @@ impl IndexBuilder {
     #[wasm_bindgen(constructor)]
     pub fn new(file_size: f64) -> Result<IndexBuilder, JsError> {
         let file_size = f64_to_u64(Some(file_size), "file size")?;
-        Ok(IndexBuilder { file_size, store: FragmentStore::new() })
+        Ok(IndexBuilder {
+            file_size,
+            store: FragmentStore::new(),
+        })
     }
 
     /// Add fetched bytes at the given absolute file `offset`. Copies into
@@ -1097,7 +1045,11 @@ impl IndexBuilder {
     /// needs (gathered in one batched pass — see [`crate::parsing::reader_walk`] —
     /// rather than one gap per call) for the caller to fetch and `push` back.
     pub fn step(&mut self) -> Result<JsValue, JsError> {
-        let mut reader = RecordingRangeReader { store: &self.store, misses: Vec::new(), whole_request: false };
+        let mut reader = RecordingRangeReader {
+            store: &self.store,
+            misses: Vec::new(),
+            whole_request: false,
+        };
         let walk = MdfIndex::from_range_reader(&mut reader, self.file_size);
 
         // Mirrors `build_index_step`: only report `done` once the walk
@@ -1115,7 +1067,11 @@ impl IndexBuilder {
         match walk {
             Ok(index) => {
                 let json = index.to_json().map_err(err_to_js)?;
-                let step = BuildStepJs { done: true, json: Some(json), needed: None };
+                let step = BuildStepJs {
+                    done: true,
+                    json: Some(json),
+                    needed: None,
+                };
                 serde_wasm_bindgen::to_value(&step).map_err(|e| JsError::new(&e.to_string()))
             }
             // No misses recorded, so this is a real parse error — surface it.
@@ -1158,8 +1114,6 @@ impl Seek for SharedBuf {
 pub struct WasmMdfWriter {
     writer: Option<MdfWriter>,
     sink: Rc<RefCell<Cursor<Vec<u8>>>>,
-    /// Channel data types per open group, cached for `writeRecord`.
-    record_types: HashMap<String, Vec<DataType>>,
 }
 
 impl WasmMdfWriter {
@@ -1173,7 +1127,7 @@ impl WasmMdfWriter {
 /// Coerce one JS value to the `DecodedValue` its channel encodes. The rules
 /// live in the Rust core (`simple::record_value`), shared with Python.
 fn record_value(v: &JsValue, dt: &DataType, i: usize) -> Result<DecodedValue, JsError> {
-    use crate::writer::mdf_writer::simple::{record_value, PlainValue};
+    use crate::writer::mdf_writer::simple::{PlainValue, record_value};
 
     let (text, bytes);
     let plain = if v.as_bool().is_some() {
@@ -1213,7 +1167,10 @@ impl WasmMdfWriter {
     pub fn new() -> WasmMdfWriter {
         let sink = Rc::new(RefCell::new(Cursor::new(Vec::new())));
         let writer = MdfWriter::new_from_writer(SharedBuf(Rc::clone(&sink)));
-        WasmMdfWriter { writer: Some(writer), sink, record_types: HashMap::new() }
+        WasmMdfWriter {
+            writer: Some(writer),
+            sink,
+        }
     }
 
     /// Write the identification (`##ID`) and header (`##HD`) blocks. Call once,
@@ -1239,14 +1196,18 @@ impl WasmMdfWriter {
     /// Set a channel group's comment.
     #[wasm_bindgen(js_name = setChannelGroupComment)]
     pub fn set_channel_group_comment(&mut self, group_id: &str, comment: &str) -> Result<(), JsError> {
-        self.writer_mut()?.set_channel_group_comment(group_id, comment).map_err(err_to_js)
+        self.writer_mut()?
+            .set_channel_group_comment(group_id, comment)
+            .map_err(err_to_js)
     }
 
     /// Add a channel of the given canonical data type (e.g. `"FloatLE"`).
     #[wasm_bindgen(js_name = addChannel)]
     pub fn add_channel(&mut self, group_id: &str, name: &str, data_type: &str) -> Result<String, JsError> {
         let data_type = DataType::from_name(data_type).map_err(err_to_js)?;
-        self.writer_mut()?.add_channel(group_id, name, data_type).map_err(err_to_js)
+        self.writer_mut()?
+            .add_channel(group_id, name, data_type)
+            .map_err(err_to_js)
     }
 
     /// Add a variable-length UTF-8 string channel.
@@ -1270,7 +1231,9 @@ impl WasmMdfWriter {
     /// Add a 32-bit float channel.
     #[wasm_bindgen(js_name = addFloat32Channel)]
     pub fn add_float32_channel(&mut self, group_id: &str, name: &str) -> Result<String, JsError> {
-        self.writer_mut()?.add_float32_channel(group_id, name).map_err(err_to_js)
+        self.writer_mut()?
+            .add_float32_channel(group_id, name)
+            .map_err(err_to_js)
     }
 
     /// Add a 64-bit unsigned integer channel.
@@ -1339,35 +1302,19 @@ impl WasmMdfWriter {
     /// Open the data block of a channel group.
     #[wasm_bindgen(js_name = startDataBlock)]
     pub fn start_data_block(&mut self, group_id: &str) -> Result<(), JsError> {
-        let types = self.writer_mut()?.channel_data_types(group_id).map_err(err_to_js)?;
-        self.writer_mut()?.start_data_block(group_id).map_err(err_to_js)?;
-        self.record_types.insert(group_id.to_string(), types);
-        Ok(())
+        self.writer_mut()?.start_data_block(group_id).map_err(err_to_js)
     }
 
     /// Append one record: one plain value per channel, in channel order.
     #[wasm_bindgen(js_name = writeRecord)]
     pub fn write_record(&mut self, group_id: &str, values: JsValue) -> Result<(), JsError> {
-        let types = self
-            .record_types
-            .get(group_id)
-            .ok_or_else(|| JsError::new(&format!("no open data block for group '{group_id}'")))?;
         let arr = values
             .dyn_ref::<Array>()
             .ok_or_else(|| JsError::new("record values must be an array"))?;
-        if arr.length() as usize != types.len() {
-            return Err(JsError::new(&format!(
-                "expected {} values for this group, got {}",
-                types.len(),
-                arr.length()
-            )));
-        }
-        let record = types
-            .iter()
-            .enumerate()
-            .map(|(i, dt)| record_value(&arr.get(i as u32), dt, i))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.writer_mut()?.write_record(group_id, &record).map_err(err_to_js)
+        self.writer_mut()?
+            .write_plain_record(group_id, arr.length() as usize, |i, dt| {
+                record_value(&arr.get(i as u32), dt, i)
+            })
     }
 
     /// Append many records at once from one typed array per channel
@@ -1415,7 +1362,6 @@ impl WasmMdfWriter {
     /// Close a channel group's data block.
     #[wasm_bindgen(js_name = finishDataBlock)]
     pub fn finish_data_block(&mut self, group_id: &str) -> Result<(), JsError> {
-        self.record_types.remove(group_id);
         self.writer_mut()?.finish_data_block(group_id).map_err(err_to_js)
     }
 
@@ -1539,18 +1485,22 @@ impl ByteRangeReader for JsCallbackReader<'_> {
         }
         let result = self
             .read
-            .call2(&JsValue::NULL, &JsValue::from_f64(offset as f64), &JsValue::from_f64(length as f64))
-            .map_err(|e| MdfError::BlockSerializationError(format!("read callback threw: {:?}", e)))?;
+            .call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(offset as f64),
+                &JsValue::from_f64(length as f64),
+            )
+            .map_err(|e| MdfError::IOError(std::io::Error::other(format!("read callback threw: {:?}", e))))?;
         let array: Uint8Array = result
             .dyn_into()
-            .map_err(|_| MdfError::BlockSerializationError("read callback must return a Uint8Array".into()))?;
+            .map_err(|_| MdfError::IOError(std::io::Error::other("read callback must return a Uint8Array")))?;
         if array.length() as u64 != length {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::IOError(std::io::Error::other(format!(
                 "read callback returned {} bytes for a {}-byte request at offset {}",
                 array.length(),
                 length,
                 offset
-            )));
+            ))));
         }
         Ok(array.to_vec())
     }
@@ -1565,11 +1515,15 @@ struct JsCallbackSink<'a> {
 impl crate::column::ColumnSink for JsCallbackSink<'_> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), MdfError> {
         if offset + bytes.len() as u64 > MAX_SAFE_INTEGER {
-            return Err(MdfError::BlockSerializationError("output exceeds Number.MAX_SAFE_INTEGER".into()));
+            return Err(MdfError::Unsupported("output exceeds Number.MAX_SAFE_INTEGER".into()));
         }
         self.write
-            .call2(&JsValue::NULL, &JsValue::from_f64(offset as f64), &Uint8Array::from(bytes).into())
-            .map_err(|e| MdfError::BlockSerializationError(format!("write callback threw: {:?}", e)))?;
+            .call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(offset as f64),
+                &Uint8Array::from(bytes).into(),
+            )
+            .map_err(|e| MdfError::IOError(std::io::Error::other(format!("write callback threw: {:?}", e))))?;
         Ok(())
     }
 }
@@ -1595,7 +1549,6 @@ pub fn to_column_oriented_stream(
     let options = column_options(options)?;
     let mut reader = JsCallbackReader { read, size };
     let mut sink = JsCallbackSink { write };
-    let report =
-        crate::column::to_column_oriented_with(&mut reader, &mut sink, &options).map_err(err_to_js)?;
+    let report = crate::column::to_column_oriented_with(&mut reader, &mut sink, &options).map_err(err_to_js)?;
     column_report_to_js(report)
 }

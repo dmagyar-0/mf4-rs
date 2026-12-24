@@ -1,16 +1,16 @@
 // blocks/common.rs
 use byteorder::{ByteOrder, LittleEndian};
 
-use crate::blocks::text_block::TextBlock;
 use crate::blocks::metadata_block::MetadataBlock;
+use crate::blocks::text_block::TextBlock;
 use crate::error::MdfError;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BlockHeader {
-    pub id: String,       // 4-byte string
-    pub reserved0: u32,   // 4 bytes
-    pub block_len: u64,   // 8 bytes
-    pub links_nr: u64,    // 8 bytes
+    pub id: String,     // 4-byte string
+    pub reserved0: u32, // 4 bytes
+    pub block_len: u64, // 8 bytes
+    pub links_nr: u64,  // 8 bytes
 }
 
 impl Default for BlockHeader {
@@ -25,7 +25,6 @@ impl Default for BlockHeader {
         }
     }
 }
-
 
 impl BlockHeader {
     /// Serializes the BlockHeader to bytes according to MDF 4.1 specification.
@@ -42,33 +41,34 @@ impl BlockHeader {
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         // Create a buffer with exactly 24 bytes capacity
         let mut buffer = Vec::with_capacity(24);
-        
+
         // 1. Write the ID field (4 bytes)
         // The ID must be exactly 4 bytes - truncate or pad as needed
         let id_bytes = self.id.as_bytes();
         let mut id_field = [0u8; 4]; // Initialize with zeros for padding
-        
+
         // Copy either all bytes or first 4 bytes of ID
         let id_len = std::cmp::min(id_bytes.len(), 4);
         id_field[..id_len].copy_from_slice(&id_bytes[..id_len]);
         buffer.extend_from_slice(&id_field);
-        
+
         // 2. Write reserved0 field (4 bytes)
         buffer.extend_from_slice(&self.reserved0.to_le_bytes());
-        
+
         // 3. Write block_len field (8 bytes)
         buffer.extend_from_slice(&self.block_len.to_le_bytes());
-        
+
         // 4. Write links_nr field (8 bytes)
         buffer.extend_from_slice(&self.links_nr.to_le_bytes());
-        
+
         // Verify buffer is exactly 24 bytes
         if buffer.len() != 24 {
-            return Err(MdfError::BlockSerializationError(
-                format!("BlockHeader must be exactly 24 bytes, got {}", buffer.len())
-            ));
+            return Err(MdfError::InvalidFile(format!(
+                "BlockHeader must be exactly 24 bytes, got {}",
+                buffer.len()
+            )));
         }
-        
+
         Ok(buffer)
     }
 
@@ -84,10 +84,10 @@ impl BlockHeader {
         let expected_bytes = 24;
         if bytes.len() < expected_bytes {
             return Err(MdfError::TooShortBuffer {
-                actual:   bytes.len(),
+                actual: bytes.len(),
                 expected: expected_bytes,
-                file:     file!(),
-                line:     line!(),
+                file: file!(),
+                line: line!(),
             });
         }
         Ok(Self {
@@ -118,25 +118,44 @@ pub trait BlockParse<'a>: Sized {
     fn from_bytes(bytes: &'a [u8]) -> Result<Self, MdfError>;
 }
 
+/// How a channel stores its values (`cn_data_type`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DataType {
+    /// Unsigned integer, little-endian.
     UnsignedIntegerLE,
+    /// Unsigned integer, big-endian.
     UnsignedIntegerBE,
+    /// Signed integer, little-endian.
     SignedIntegerLE,
+    /// Signed integer, big-endian.
     SignedIntegerBE,
+    /// Floating-point number (32 or 64 bits), little-endian.
     FloatLE,
+    /// Floating-point number (32 or 64 bits), big-endian.
     FloatBE,
+    /// Text in ISO-8859-1.
     StringLatin1,
+    /// Text in UTF-8.
     StringUtf8,
+    /// Text in UTF-16, little-endian.
     StringUtf16LE,
+    /// Text in UTF-16, big-endian.
     StringUtf16BE,
+    /// Bytes without a known meaning.
     ByteArray,
+    /// A sample of a MIME type.
     MimeSample,
+    /// A part of a stream of a MIME type.
     MimeStream,
+    /// CANopen date (7 bytes).
     CanOpenDate,
+    /// CANopen time (6 bytes).
     CanOpenTime,
+    /// Complex number, little-endian.
     ComplexLE,
+    /// Complex number, big-endian.
     ComplexBE,
+    /// A type this crate does not know.
     Unknown(()),
 }
 
@@ -197,19 +216,16 @@ impl DataType {
     pub fn is_string(&self) -> bool {
         matches!(
             self,
-            DataType::StringLatin1
-                | DataType::StringUtf8
-                | DataType::StringUtf16LE
-                | DataType::StringUtf16BE
+            DataType::StringLatin1 | DataType::StringUtf8 | DataType::StringUtf16LE | DataType::StringUtf16BE
         )
     }
 
     /// Converts the DataType enum value to its corresponding u8 representation
     /// according to the MDF 4.1 specification.
-    /// 
+    ///
     /// # Returns
     /// The u8 value corresponding to this DataType
-    /// 
+    ///
     /// # Note
     /// For ComplexLE, ComplexBE, and Unknown variants, we use values that match
     /// the MDF 4.1 specification (15, 16) or a default (0) for Unknown.
@@ -230,12 +246,12 @@ impl DataType {
             DataType::MimeStream => 12,
             DataType::CanOpenDate => 13,
             DataType::CanOpenTime => 14,
-            DataType::ComplexLE => 15,      // Complex numbers, little-endian
-            DataType::ComplexBE => 16,      // Complex numbers, big-endian
-            DataType::Unknown(_) => 0,      // Default to 0 for unknown types
+            DataType::ComplexLE => 15, // Complex numbers, little-endian
+            DataType::ComplexBE => 16, // Complex numbers, big-endian
+            DataType::Unknown(_) => 0, // Default to 0 for unknown types
         }
     }
-    
+
     /// Convert a numeric representation to the corresponding `DataType`.
     /// Values outside the known range yield `DataType::Unknown`.
     pub fn from_u8(value: u8) -> Self {
@@ -284,6 +300,54 @@ impl DataType {
     }
 }
 
+/// The `len` bytes of `data` at file address `addr`.
+///
+/// Every address and length in a file is untrusted, so parsers must go through
+/// this function (or [`bytes_from`] / [`block_at`]) and never add to an
+/// address themselves: `addr + 24` wraps for a forged link.
+pub(crate) fn slice_at(data: &[u8], addr: u64, len: u64) -> Result<&[u8], MdfError> {
+    let end = addr.checked_add(len);
+    end.and_then(|end| data.get(usize::try_from(addr).ok()?..usize::try_from(end).ok()?))
+        .ok_or_else(|| MdfError::too_short(data.len(), addr.saturating_add(len)))
+}
+
+/// Everything in `data` from file address `addr` on: at least `min` bytes.
+pub(crate) fn bytes_from(data: &[u8], addr: u64, min: u64) -> Result<&[u8], MdfError> {
+    slice_at(data, addr, min)?;
+    Ok(&data[addr as usize..])
+}
+
+/// The header of the block at `addr` and exactly the bytes it declares.
+pub(crate) fn block_at(data: &[u8], addr: u64) -> Result<(BlockHeader, &[u8]), MdfError> {
+    let header = BlockHeader::from_bytes(slice_at(data, addr, 24)?)?;
+    if header.block_len < 24 {
+        return Err(MdfError::InvalidFile(format!(
+            "{} block at {addr:#x} declares {} bytes, less than its own header",
+            header.id, header.block_len
+        )));
+    }
+    let block = slice_at(data, addr, header.block_len)?;
+    Ok((header, block))
+}
+
+/// The data section of a link-less block (`##TX`, `##DT`, …) that starts at
+/// the beginning of `bytes`: everything its `header` declares after itself.
+pub(crate) fn body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
+    slice_at(bytes, 24, header.block_len.saturating_sub(24))
+}
+
+/// [`body`] of a block of sample data, which must not claim to be shorter than
+/// its own header (a text that does is just empty).
+pub(crate) fn data_body<'a>(header: &BlockHeader, bytes: &'a [u8]) -> Result<&'a [u8], MdfError> {
+    if header.block_len < 24 {
+        return Err(MdfError::InvalidFile(format!(
+            "{} block declares {} bytes, less than its own header",
+            header.id, header.block_len
+        )));
+    }
+    body(header, bytes)
+}
+
 /// Read a text or metadata block at `address` and return its contents.
 ///
 /// # Arguments
@@ -298,25 +362,15 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
         return Ok(None);
     }
 
-    let offset = address as usize;
-    if offset.checked_add(24).is_none_or(|end| end > mmap.len()) {
-        return Err(MdfError::TooShortBuffer {
-            actual:   mmap.len(),
-            expected: offset.saturating_add(24),
-            file:     file!(),
-            line:     line!(),
-        });
-    }
-    let header = BlockHeader::from_bytes(&mmap[offset..offset + 24])?;
-
-    match header.id.as_str() {
-        "##TX" => Ok(Some(TextBlock::from_bytes(&mmap[offset..])?.text)),
-        "##MD" => Ok(Some(MetadataBlock::from_bytes(&mmap[offset..])?.xml)),
+    let block = bytes_from(mmap, address, 24)?;
+    match BlockHeader::from_bytes(block)?.id.as_str() {
+        "##TX" => Ok(Some(TextBlock::from_bytes(block)?.text)),
+        "##MD" => Ok(Some(MetadataBlock::from_bytes(block)?.xml)),
         _ => Ok(None),
     }
 }
 
-/// Read a text or metadata block via a [`ByteRangeReader`].
+/// Read a text or metadata block via a [`ByteRangeReader`](crate::io::ByteRangeReader).
 ///
 /// Mirrors [`read_string_block`] but fetches the block bytes through a range
 /// reader instead of a memory-mapped slice. Returns `Ok(None)` for `address ==
@@ -324,16 +378,13 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
 ///
 /// A name/unit/comment text block is a *leaf*: the walk does not follow a link
 /// out of it, so reads go through
-/// [`read_range_optional`](crate::index::ByteRangeReader::read_range_optional).
+/// [`read_range_optional`](crate::io::ByteRangeReader::read_range_optional).
 /// For on-demand readers that is identical to `read_range`; for an incremental
 /// gap-gathering reader it lets the walk record a not-yet-fetched text block and
 /// carry on (returning `Ok(None)` here) instead of aborting on the first miss.
-pub fn read_string_block_via_reader<R>(
-    reader: &mut R,
-    address: u64,
-) -> Result<Option<String>, MdfError>
+pub fn read_string_block_via_reader<R>(reader: &mut R, address: u64) -> Result<Option<String>, MdfError>
 where
-    R: crate::index::ByteRangeReader<Error = MdfError>,
+    R: crate::io::ByteRangeReader<Error = MdfError>,
 {
     if address == 0 {
         return Ok(None);
@@ -346,14 +397,31 @@ where
     let header = BlockHeader::from_bytes(&header_bytes)?;
 
     match header.id.as_str() {
-        "##TX" => match reader.read_range_optional(address, header.block_len)? {
+        "##TX" => match reader.read_range_optional(address, header.block_len.max(24))? {
             Some(bytes) => Ok(Some(TextBlock::from_bytes(&bytes)?.text)),
             None => Ok(None),
         },
-        "##MD" => match reader.read_range_optional(address, header.block_len)? {
+        "##MD" => match reader.read_range_optional(address, header.block_len.max(24))? {
             Some(bytes) => Ok(Some(MetadataBlock::from_bytes(&bytes)?.xml)),
             None => Ok(None),
         },
         _ => Ok(None),
     }
+}
+
+/// Refuse a chain of data blocks that together claim more bytes than the file
+/// holds: blocks do not overlap, so one is listed repeatedly or lies about its
+/// length. Without this, a small file could make a reader produce any amount
+/// of data. `stored` are the blocks' lengths in the file.
+///
+/// A `file_size` of 0 means it is not known: nothing is checked.
+pub(crate) fn check_stored_lengths(stored: impl Iterator<Item = u64>, file_size: u64) -> Result<(), MdfError> {
+    let total = stored.fold(0u64, u64::saturating_add);
+    if file_size > 0 && total > file_size {
+        return Err(MdfError::InvalidFile(format!(
+            "a data block list refers to {total} bytes, more than the file holds ({file_size}): \
+             its blocks overlap or are listed repeatedly"
+        )));
+    }
+    Ok(())
 }

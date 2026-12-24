@@ -1,0 +1,22 @@
+# cargo +nightly fuzz run read      (needs `cargo install cargo-fuzz`)
+[package]
+name = "mf4-rs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mf4-rs = { path = ".." }
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

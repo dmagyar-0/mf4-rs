@@ -3,18 +3,18 @@
 //! bugs (float bit_offset, interior-NUL strings, bit_count == 0, VLSD short
 //! payloads) must be handled correctly.
 
+use mf4_rs::MdfError;
 use mf4_rs::blocks::channel_block::ChannelBlock;
 use mf4_rs::blocks::channel_group_block::ChannelGroupBlock;
-use mf4_rs::blocks::common::{read_string_block, BlockParse, DataType};
+use mf4_rs::blocks::common::{BlockParse, DataType, read_string_block};
 use mf4_rs::blocks::data_block::DataBlock;
 use mf4_rs::blocks::data_group_block::DataGroupBlock;
 use mf4_rs::blocks::data_list_block::DataListBlock;
 use mf4_rs::blocks::header_block::HeaderBlock;
 use mf4_rs::blocks::identification_block::IdentificationBlock;
-use mf4_rs::blocks::source_block::{read_source_block, SourceBlock};
+use mf4_rs::blocks::source_block::{SourceBlock, read_source_block};
 use mf4_rs::blocks::text_block::TextBlock;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::{decode_channel_value, DecodedValue};
+use mf4_rs::parsing::decoder::{DecodedValue, decode_channel_value};
 use mf4_rs::parsing::mdf_file::MdfFile;
 use mf4_rs::parsing::raw_channel_group::RawChannelGroup;
 use mf4_rs::parsing::raw_data_group::RawDataGroup;
@@ -140,7 +140,10 @@ fn cyclic_dt_chain_errors() {
 
     let mut dg = DataGroupBlock::default();
     dg.data_block_addr = dl_offset;
-    let raw_dg = RawDataGroup { block: dg, channel_groups: Vec::new() };
+    let raw_dg = RawDataGroup {
+        block: dg,
+        channel_groups: Vec::new(),
+    };
     let result = raw_dg.data_blocks(&image);
     assert!(matches!(result, Err(MdfError::BlockLinkError(_))));
 }
@@ -408,7 +411,11 @@ fn unsorted_data_group_data_access_errors() {
         let mut block = ChannelGroupBlock::default();
         block.record_id = record_id;
         block.samples_byte_nr = 4;
-        RawChannelGroup { addr: 0, block, raw_channels: Vec::new() }
+        RawChannelGroup {
+            addr: 0,
+            block,
+            raw_channels: Vec::new(),
+        }
     };
     let raw_dg = RawDataGroup {
         block: dg,
@@ -416,7 +423,7 @@ fn unsorted_data_group_data_access_errors() {
     };
     let result = raw_dg.data_blocks(&[]);
     assert!(
-        matches!(result, Err(MdfError::BlockSerializationError(_))),
+        matches!(result, Err(MdfError::Unsupported(_))),
         "unsorted data group must refuse data access, got {:?}",
         result.map(|v| v.len())
     );
@@ -425,7 +432,10 @@ fn unsorted_data_group_data_access_errors() {
     let mut dg = DataGroupBlock::default();
     dg.record_id_len = 1;
     dg.data_block_addr = 0; // no data: empty result, but no error
-    let raw_dg = RawDataGroup { block: dg, channel_groups: vec![cg(1)] };
+    let raw_dg = RawDataGroup {
+        block: dg,
+        channel_groups: vec![cg(1)],
+    };
     assert!(raw_dg.data_blocks(&[]).unwrap().is_empty());
 }
 

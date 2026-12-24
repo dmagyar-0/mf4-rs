@@ -1,9 +1,9 @@
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 fn build_sample(path: &str) -> Result<(), MdfError> {
     let mut writer = MdfWriter::new(path)?;
@@ -26,10 +26,7 @@ fn build_sample(path: &str) -> Result<(), MdfError> {
     for i in 0..5 {
         writer.write_record(
             &cg_id,
-            &[
-                DecodedValue::Float(i as f64),
-                DecodedValue::Float((i * 10) as f64),
-            ],
+            &[DecodedValue::Float(i as f64), DecodedValue::Float((i * 10) as f64)],
         )?;
     }
     writer.finish_data_block(&cg_id)?;
@@ -50,18 +47,9 @@ fn layout_covers_core_blocks() -> Result<(), MdfError> {
 
     assert!(layout.file_size > 0);
 
-    let types: Vec<&str> = layout
-        .blocks
-        .iter()
-        .map(|b| b.block_type.as_str())
-        .collect();
+    let types: Vec<&str> = layout.blocks.iter().map(|b| b.block_type.as_str()).collect();
     for expected in ["##ID", "##HD", "##DG", "##CG", "##CN", "##TX", "##DT"] {
-        assert!(
-            types.contains(&expected),
-            "missing {} in layout: {:?}",
-            expected,
-            types
-        );
+        assert!(types.contains(&expected), "missing {} in layout: {:?}", expected, types);
     }
 
     // Every block's end must lie within the file.
@@ -93,11 +81,7 @@ fn layout_covers_core_blocks() -> Result<(), MdfError> {
 
     // Header block must link to the first data group, whose offset must be a
     // real block in the layout.
-    let hd = layout
-        .blocks
-        .iter()
-        .find(|b| b.block_type == "##HD")
-        .expect("HD block");
+    let hd = layout.blocks.iter().find(|b| b.block_type == "##HD").expect("HD block");
     let first_dg = hd
         .links
         .iter()
@@ -105,10 +89,12 @@ fn layout_covers_core_blocks() -> Result<(), MdfError> {
         .expect("first_dg_addr link");
     assert_ne!(first_dg.target, 0);
     assert_eq!(first_dg.target_type.as_deref(), Some("##DG"));
-    assert!(layout
-        .blocks
-        .iter()
-        .any(|b| b.offset == first_dg.target && b.block_type == "##DG"));
+    assert!(
+        layout
+            .blocks
+            .iter()
+            .any(|b| b.offset == first_dg.target && b.block_type == "##DG")
+    );
 
     // Text blocks for channel names should be discovered.
     let tx_texts: Vec<String> = layout

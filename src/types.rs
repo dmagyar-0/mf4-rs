@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 
 /// `cc_flags` bit 1: `cc_phy_range_min` / `cc_phy_range_max` hold a valid range.
@@ -18,6 +19,7 @@ const CC_FLAG_PHYSICAL_RANGE_VALID: u16 = 1 << 1;
 /// Metadata of one channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ChannelInfo {
     /// Channel name.
     pub name: Option<String>,
@@ -48,6 +50,7 @@ pub struct ChannelInfo {
 /// tool-specific path / namespace); the other fields describe it further.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SourceInfo {
     /// Source name (`si_tx_name`), e.g. the ECU name.
     pub name: Option<String>,
@@ -67,6 +70,10 @@ pub struct SourceInfo {
 }
 
 impl SourceInfo {
+    pub(crate) fn charge(&self, budget: &mut CopyBudget) -> Result<(), MdfError> {
+        budget.texts([&self.name, &self.path, &self.comment])
+    }
+
     /// Name of an `si_type` value.
     pub(crate) fn source_type_name(value: u8) -> &'static str {
         match value {
@@ -103,6 +110,7 @@ impl SourceInfo {
 /// bytes of the attachment at that position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct AttachmentInfo {
     /// File name (path) of the attached file.
     pub file_name: Option<String>,
@@ -126,6 +134,7 @@ pub struct AttachmentInfo {
 /// Metadata of one channel group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct GroupInfo {
     /// Group (acquisition) name.
     pub name: Option<String>,
@@ -187,9 +196,7 @@ pub(crate) fn logical_group_members<S: PartialEq>(
     if names[time_group] != names[first] {
         members.push(time_group);
     }
-    members.extend(
-        (0..names.len()).filter(|&h| names[h] == names[first] && time_groups[h] == Some(time_group)),
-    );
+    members.extend((0..names.len()).filter(|&h| names[h] == names[first] && time_groups[h] == Some(time_group)));
     members
 }
 
@@ -197,7 +204,11 @@ pub(crate) fn logical_group_members<S: PartialEq>(
 /// its logical group (see [`logical_group_members`]): the channels of all
 /// members, in member order; every other field is `first`'s.
 pub(crate) fn merge_group_infos(first: GroupInfo, members: impl IntoIterator<Item = GroupInfo>) -> GroupInfo {
-    let mut merged = GroupInfo { channel_names: Vec::new(), channels: Vec::new(), ..first };
+    let mut merged = GroupInfo {
+        channel_names: Vec::new(),
+        channels: Vec::new(),
+        ..first
+    };
     for info in members {
         merged.channel_names.extend(info.channel_names);
         merged.channels.extend(info.channels);
@@ -230,13 +241,17 @@ pub enum GroupRef {
 }
 
 impl GroupRef {
-    /// How the group is named in a *channel not found* error: its name, or
-    /// `#<position>`; `None` for [`GroupRef::Any`].
-    pub(crate) fn label(&self) -> Option<String> {
-        match self {
+    /// The *channel not found* error of a lookup in this group (a position is
+    /// reported as `#<position>`).
+    pub(crate) fn channel_not_found(&self, name: &str) -> MdfError {
+        let group = match self {
             GroupRef::Any => None,
             GroupRef::Name(name) => Some(name.clone()),
             GroupRef::Index(i) => Some(format!("#{i}")),
+        };
+        MdfError::ChannelNotFound {
+            name: name.to_string(),
+            group,
         }
     }
 }
@@ -292,7 +307,9 @@ impl From<&GroupRef> for GroupRef {
 /// First and last master (time) value of a channel's group.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TimeRange {
+    /// Time of the first record.
     pub start: f64,
+    /// Time of the last record.
     pub end: f64,
 }
 
@@ -309,6 +326,7 @@ pub struct TimeRange {
 /// `refs[i]`) and index `values.len()` is the default.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ConversionInfo {
     /// Conversion type name.
     #[serde(rename = "type")]
@@ -355,7 +373,12 @@ impl From<&ConversionBlock> for ConversionInfo {
                 .then(|| cc.cc_phy_range_min.zip(cc.cc_phy_range_max).map(|(a, b)| [a, b]))
                 .flatten(),
             formula: cc.formula.clone(),
-            texts: cc.resolved_texts.iter().flatten().map(|(k, v)| (*k, v.clone())).collect(),
+            texts: cc
+                .resolved_texts
+                .iter()
+                .flatten()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect(),
             refs: cc
                 .resolved_conversions
                 .iter()
@@ -387,6 +410,7 @@ impl From<&ConversionBlock> for ConversionInfo {
 /// channel its keys instead of the texts). Only the requested channel is
 /// affected: `timestamps` and time windows still use the physical (converted)
 /// time axis. `unit` is the channel's (physical) unit, unchanged.
+#[must_use]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReadOptions {
     /// The group(s) to search: a name, or a position in `groups()`, to
@@ -548,7 +572,10 @@ pub(crate) fn search_time_window(
     while !(lo.done() && hi.done()) {
         let mut first_err = None;
         for (bound, below) in [
-            (&mut lo, &(|v: f64| t_start.is_some_and(|t| v < t)) as &dyn Fn(f64) -> bool),
+            (
+                &mut lo,
+                &(|v: f64| t_start.is_some_and(|t| v < t)) as &dyn Fn(f64) -> bool,
+            ),
             (&mut hi, &|v: f64| t_end.is_some_and(|t| v <= t)),
         ] {
             if bound.done() {

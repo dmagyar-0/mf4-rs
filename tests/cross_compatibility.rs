@@ -6,16 +6,14 @@
 ///
 /// Run the Python cross-compatibility tests for full asammdf interop validation:
 ///   python tests/test_asammdf_interop.py
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+mod common;
 
-/// Helper: create a temp file path with a unique name.
-fn temp_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("mf4rs_compat_{}.mf4", name))
-}
+use common::tmp_path;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 
 /// Helper: clean up a temp file if it exists.
 fn cleanup(path: &std::path::Path) {
@@ -28,7 +26,7 @@ fn cleanup(path: &std::path::Path) {
 
 #[test]
 fn roundtrip_float64() -> Result<(), MdfError> {
-    let path = temp_path("f64");
+    let path = tmp_path("f64");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -69,7 +67,7 @@ fn roundtrip_float64() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_float32() -> Result<(), MdfError> {
-    let path = temp_path("f32");
+    let path = tmp_path("f32");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -82,7 +80,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[DecodedValue::Float(3.14)])?;
+    w.write_record(&cg, &[DecodedValue::Float(3.25)])?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -91,7 +89,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
     assert_eq!(vals.len(), 1);
     // 32-bit float has ~7 digits of precision
     match &vals[0] {
-        Some(DecodedValue::Float(v)) => assert!((v - 3.14).abs() < 1e-5),
+        Some(DecodedValue::Float(v)) => assert!((v - 3.25).abs() < 1e-5),
         other => panic!("expected Float, got {:?}", other),
     }
 
@@ -101,7 +99,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_signed_integers() -> Result<(), MdfError> {
-    let path = temp_path("signed");
+    let path = tmp_path("signed");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -119,14 +117,20 @@ fn roundtrip_signed_integers() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[
-        DecodedValue::SignedInteger(-2_147_483_648),
-        DecodedValue::SignedInteger(i64::MIN),
-    ])?;
-    w.write_record(&cg, &[
-        DecodedValue::SignedInteger(2_147_483_647),
-        DecodedValue::SignedInteger(i64::MAX),
-    ])?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::SignedInteger(-2_147_483_648),
+            DecodedValue::SignedInteger(i64::MIN),
+        ],
+    )?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::SignedInteger(2_147_483_647),
+            DecodedValue::SignedInteger(i64::MAX),
+        ],
+    )?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -158,7 +162,7 @@ fn roundtrip_signed_integers() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
-    let path = temp_path("unsigned");
+    let path = tmp_path("unsigned");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -186,18 +190,24 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-    ])?;
-    w.write_record(&cg, &[
-        DecodedValue::UnsignedInteger(255),
-        DecodedValue::UnsignedInteger(65535),
-        DecodedValue::UnsignedInteger(u32::MAX as u64),
-        DecodedValue::UnsignedInteger(u64::MAX),
-    ])?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+        ],
+    )?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::UnsignedInteger(255),
+            DecodedValue::UnsignedInteger(65535),
+            DecodedValue::UnsignedInteger(u32::MAX as u64),
+            DecodedValue::UnsignedInteger(u64::MAX),
+        ],
+    )?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -212,7 +222,10 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
         }
         match &vals[1] {
             Some(DecodedValue::UnsignedInteger(v)) => assert_eq!(*v, expected_max),
-            other => panic!("ch{} rec1: expected UnsignedInteger({}), got {:?}", i, expected_max, other),
+            other => panic!(
+                "ch{} rec1: expected UnsignedInteger({}), got {:?}",
+                i, expected_max, other
+            ),
         }
     }
 
@@ -226,7 +239,7 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
 
 #[test]
 fn multi_group_with_master_channels() -> Result<(), MdfError> {
-    let path = temp_path("multi_group");
+    let path = tmp_path("multi_group");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -263,20 +276,26 @@ fn multi_group_with_master_channels() -> Result<(), MdfError> {
     // Write data to group 1
     w.start_data_block_for_cg(&cg1, 0)?;
     for i in 0..10 {
-        w.write_record(&cg1, &[
-            DecodedValue::Float(i as f64 * 0.1),
-            DecodedValue::Float(20.0 + i as f64),
-        ])?;
+        w.write_record(
+            &cg1,
+            &[
+                DecodedValue::Float(i as f64 * 0.1),
+                DecodedValue::Float(20.0 + i as f64),
+            ],
+        )?;
     }
     w.finish_data_block(&cg1)?;
 
     // Write data to group 2
     w.start_data_block_for_cg(&cg2, 0)?;
     for i in 0..5 {
-        w.write_record(&cg2, &[
-            DecodedValue::Float(i as f64 * 0.2),
-            DecodedValue::UnsignedInteger(i as u64 * 100),
-        ])?;
+        w.write_record(
+            &cg2,
+            &[
+                DecodedValue::Float(i as f64 * 0.2),
+                DecodedValue::UnsignedInteger(i as u64 * 100),
+            ],
+        )?;
     }
     w.finish_data_block(&cg2)?;
 
@@ -321,7 +340,7 @@ fn multi_group_with_master_channels() -> Result<(), MdfError> {
 
 #[test]
 fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
-    let path = temp_path("splitting");
+    let path = tmp_path("splitting");
     cleanup(&path);
 
     // 4 x f32 channels = 16 bytes per record
@@ -355,12 +374,15 @@ fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
 
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
-        w.write_record(&cg, &[
-            DecodedValue::Float(i as f64),
-            DecodedValue::Float(i as f64 * 2.0),
-            DecodedValue::Float(i as f64 * 3.0),
-            DecodedValue::Float(i as f64 * 4.0),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::Float(i as f64),
+                DecodedValue::Float(i as f64 * 2.0),
+                DecodedValue::Float(i as f64 * 3.0),
+                DecodedValue::Float(i as f64 * 4.0),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -404,7 +426,7 @@ fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
 
 #[test]
 fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
-    let path = temp_path("v2t_conv");
+    let path = tmp_path("v2t_conv");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -422,11 +444,7 @@ fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
         ch.bit_count = 32;
     })?;
 
-    w.write_value_to_text_conversion(
-        &[(0, "OK"), (1, "WARN"), (2, "ERROR")],
-        "UNKNOWN",
-        Some(&status_ch),
-    )?;
+    w.write_value_to_text_conversion(&[(0, "OK"), (1, "WARN"), (2, "ERROR")], "UNKNOWN", Some(&status_ch))?;
 
     w.start_data_block_for_cg(&cg, 0)?;
     w.write_record(&cg, &[DecodedValue::Float(0.0), DecodedValue::UnsignedInteger(0)])?;
@@ -469,7 +487,7 @@ fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
 
 #[test]
 fn write_100k_records_performance() -> Result<(), MdfError> {
-    let path = temp_path("perf");
+    let path = tmp_path("perf");
     cleanup(&path);
 
     let n = 100_000usize;
@@ -503,12 +521,15 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
         let v = i as f64 * 0.001;
-        w.write_record(&cg, &[
-            DecodedValue::Float(v),
-            DecodedValue::Float(v * 2.0),
-            DecodedValue::Float(v * 3.0),
-            DecodedValue::Float(v * 4.0),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::Float(v),
+                DecodedValue::Float(v * 2.0),
+                DecodedValue::Float(v * 3.0),
+                DecodedValue::Float(v * 4.0),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -532,11 +553,13 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
     // In debug mode: can be 10-20x slower
     assert!(
         write_time.as_secs() < 10,
-        "write took {:?} - performance regression", write_time,
+        "write took {:?} - performance regression",
+        write_time,
     );
     assert!(
         read_time.as_secs() < 10,
-        "read took {:?} - performance regression", read_time,
+        "read took {:?} - performance regression",
+        read_time,
     );
 
     eprintln!(
@@ -556,7 +579,7 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
 
 #[test]
 fn file_has_correct_identification() -> Result<(), MdfError> {
-    let path = temp_path("ident");
+    let path = tmp_path("ident");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -583,7 +606,7 @@ fn file_has_correct_identification() -> Result<(), MdfError> {
 
 #[test]
 fn master_channel_has_correct_type_and_sync() -> Result<(), MdfError> {
-    let path = temp_path("master");
+    let path = tmp_path("master");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;

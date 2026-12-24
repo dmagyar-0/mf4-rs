@@ -1,9 +1,9 @@
-use mf4_rs::writer::MdfWriter;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::index::MdfIndex;
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfIndex;
+use mf4_rs::MdfWriter;
 use std::fs;
 
 #[test]
@@ -12,8 +12,12 @@ fn test_index_roundtrip() -> Result<(), MdfError> {
     let index_path = std::env::temp_dir().join("index_test.json");
 
     // Clean up any existing files
-    if mdf_path.exists() { fs::remove_file(&mdf_path)?; }
-    if index_path.exists() { fs::remove_file(&index_path)?; }
+    if mdf_path.exists() {
+        fs::remove_file(&mdf_path)?;
+    }
+    if index_path.exists() {
+        fs::remove_file(&index_path)?;
+    }
 
     // Create a test MDF file
     let mut writer = MdfWriter::new(mdf_path.to_str().unwrap())?;
@@ -37,17 +41,13 @@ fn test_index_roundtrip() -> Result<(), MdfError> {
     writer.start_data_block_for_cg(&cg_id, 0)?;
 
     // Write some test data
-    let test_values = vec![
-        (0.0, 100u64),
-        (0.1, 200u64),
-        (0.2, 300u64),
-    ];
+    let test_values = vec![(0.0, 100u64), (0.1, 200u64), (0.2, 300u64)];
 
     for (time, value) in &test_values {
-        writer.write_record(&cg_id, &[
-            DecodedValue::Float(*time),
-            DecodedValue::UnsignedInteger(*value),
-        ])?;
+        writer.write_record(
+            &cg_id,
+            &[DecodedValue::Float(*time), DecodedValue::UnsignedInteger(*value)],
+        )?;
     }
 
     writer.finish_data_block(&cg_id)?;
@@ -145,7 +145,11 @@ fn test_index_vs_direct_read() -> Result<(), MdfError> {
 
     // Read via direct MDF parsing
     let mdf = Mdf::from_file(mdf_path.to_str().unwrap())?;
-    let direct_values = mdf.find_channel("TestChannel", None).unwrap().unwrap().decoded_values()?;
+    let direct_values = mdf
+        .find_channel("TestChannel", None)
+        .unwrap()
+        .unwrap()
+        .decoded_values()?;
 
     // Read via index (bound reader, by name)
     let index = MdfIndex::from_file(mdf_path.to_str().unwrap())?;
@@ -177,7 +181,9 @@ fn test_index_vs_direct_read() -> Result<(), MdfError> {
 fn test_index_metadata() -> Result<(), MdfError> {
     let mdf_path = std::env::temp_dir().join("metadata_test.mf4");
 
-    if mdf_path.exists() { fs::remove_file(&mdf_path)?; }
+    if mdf_path.exists() {
+        fs::remove_file(&mdf_path)?;
+    }
 
     // Create file with specific metadata
     let mut writer = MdfWriter::new(mdf_path.to_str().unwrap())?;
@@ -197,10 +203,7 @@ fn test_index_metadata() -> Result<(), MdfError> {
     })?;
 
     writer.start_data_block_for_cg(&cg_id, 0)?;
-    writer.write_record(&cg_id, &[
-        DecodedValue::Float(3.5),
-        DecodedValue::UnsignedInteger(42),
-    ])?;
+    writer.write_record(&cg_id, &[DecodedValue::Float(3.5), DecodedValue::UnsignedInteger(42)])?;
     writer.finish_data_block(&cg_id)?;
     writer.finalize()?;
 
@@ -259,10 +262,13 @@ fn test_byte_ranges() -> Result<(), MdfError> {
 
     // Write exactly 5 records
     for i in 0..5 {
-        writer.write_record(&cg_id, &[
-            DecodedValue::UnsignedInteger(i * 100),
-            DecodedValue::UnsignedInteger(i * 10),
-        ])?;
+        writer.write_record(
+            &cg_id,
+            &[
+                DecodedValue::UnsignedInteger(i * 100),
+                DecodedValue::UnsignedInteger(i * 10),
+            ],
+        )?;
     }
 
     writer.finish_data_block(&cg_id)?;
@@ -280,14 +286,23 @@ fn test_byte_ranges() -> Result<(), MdfError> {
 
     // Partial record reading
     let partial_ranges = index.byte_ranges_for_records("Ch1", 1, 3, None)?;
-    assert!(!partial_ranges.is_empty(), "Should have byte ranges for partial records");
+    assert!(
+        !partial_ranges.is_empty(),
+        "Should have byte ranges for partial records"
+    );
 
     let partial_total: u64 = partial_ranges.iter().map(|(_, len)| len).sum();
     assert!(partial_total <= total_bytes, "Partial range should be <= total range");
 
     // Error conditions
-    assert!(index.byte_ranges("DoesNotExist", None).is_err(), "Unknown channel should error");
-    assert!(index.byte_ranges_for_records("Ch1", 10, 1, None).is_err(), "Out of range records should error");
+    assert!(
+        index.byte_ranges("DoesNotExist", None).is_err(),
+        "Unknown channel should error"
+    );
+    assert!(
+        index.byte_ranges_for_records("Ch1", 10, 1, None).is_err(),
+        "Out of range records should error"
+    );
 
     let _ = fs::remove_file(mdf_path);
     Ok(())
@@ -372,10 +387,13 @@ fn test_name_based_lookup() -> Result<(), MdfError> {
     })?;
 
     writer.start_data_block_for_cg(&cg_id, 0)?;
-    writer.write_record(&cg_id, &[
-        DecodedValue::Float(25.5),           // Temperature
-        DecodedValue::UnsignedInteger(120),  // Speed
-    ])?;
+    writer.write_record(
+        &cg_id,
+        &[
+            DecodedValue::Float(25.5),          // Temperature
+            DecodedValue::UnsignedInteger(120), // Speed
+        ],
+    )?;
     writer.finish_data_block(&cg_id)?;
     writer.finalize()?;
 
@@ -383,7 +401,10 @@ fn test_name_based_lookup() -> Result<(), MdfError> {
     let index = MdfIndex::from_file(mdf_path.to_str().unwrap())?;
 
     // Locating channels by name
-    assert_eq!(index.indexed_channel("Temperature", None).map(|c| c.byte_offset), Some(0));
+    assert_eq!(
+        index.indexed_channel("Temperature", None).map(|c| c.byte_offset),
+        Some(0)
+    );
     assert!(index.indexed_channel("Speed", None).is_some());
     assert!(index.indexed_channel("NonExistent", None).is_none());
 
@@ -503,10 +524,10 @@ fn test_signal_and_lazy_source() -> Result<(), MdfError> {
     })?;
     writer.start_data_block_for_cg(&cg_id, 0)?;
     for i in 0..10 {
-        writer.write_record(&cg_id, &[
-            DecodedValue::Float(i as f64 * 0.1),
-            DecodedValue::Float(i as f64 * 2.0),
-        ])?;
+        writer.write_record(
+            &cg_id,
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::Float(i as f64 * 2.0)],
+        )?;
     }
     writer.finish_data_block(&cg_id)?;
     writer.finalize()?;
@@ -536,7 +557,10 @@ fn test_signal_and_lazy_source() -> Result<(), MdfError> {
     index.save(index_path.to_str().unwrap())?;
     let mut loaded = MdfIndex::load(index_path.to_str().unwrap())?;
     assert!(loaded.source().is_none(), "source must not be serialized");
-    assert!(loaded.read("Speed", None).is_err(), "read without a source should error");
+    assert!(
+        loaded.read("Speed", None).is_err(),
+        "read without a source should error"
+    );
     loaded.set_source(mdf_path.to_str().unwrap());
     let speed2 = loaded.read("Speed", None)?;
     assert_eq!(speed2.values_f64(), speed.values_f64());
@@ -573,8 +597,8 @@ fn test_channel_group_name_lookup() -> Result<(), MdfError> {
 /// timestamps still selects identical records.
 #[test]
 fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::error::MdfError> {
-    use mf4_rs::error::MdfError;
-    use mf4_rs::parsing::decoder::DecodedValue;
+    use mf4_rs::DecodedValue;
+    use mf4_rs::MdfError;
     use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions};
 
     let dir = tempfile::tempdir()?;
@@ -598,7 +622,11 @@ fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::e
     let path = write("reset.mf4", &reset)?;
     let (mdf, index) = (Mdf::from_file(&path)?, MdfIndex::from_file(&path)?);
     let window = ReadOptions::new().time(Some(2.0), Some(3.0));
-    for result in [mdf.read("X", &window).map(|_| ()), index.read("X", &window).map(|_| ()), index.values("X", &window).map(|_| ())] {
+    for result in [
+        mdf.read("X", &window).map(|_| ()),
+        index.read("X", &window).map(|_| ()),
+        index.values("X", &window).map(|_| ()),
+    ] {
         match result {
             Err(MdfError::InvalidArgument(msg)) => assert!(msg.contains("not monotonic"), "{msg}"),
             other => panic!("expected a non-monotonic error, got {other:?}"),
@@ -611,13 +639,23 @@ fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::e
     let steps: Vec<f64> = (0..3000).map(|i| (i / 7) as f64).collect();
     let path = write("steps.mf4", &steps)?;
     let (mdf, index) = (Mdf::from_file(&path)?, MdfIndex::from_file(&path)?);
-    for (a, b) in [(Some(10.0), Some(12.0)), (None, Some(0.0)), (Some(428.0), None), (Some(5.5), Some(5.6))] {
+    for (a, b) in [
+        (Some(10.0), Some(12.0)),
+        (None, Some(0.0)),
+        (Some(428.0), None),
+        (Some(5.5), Some(5.6)),
+    ] {
         let w = ReadOptions::new().time(a, b);
         let (m, i) = (mdf.read("X", &w)?, index.read("X", &w)?);
         assert_eq!(m.values, i.values, "{a:?}..{b:?}");
         assert_eq!(m.timestamps, i.timestamps, "{a:?}..{b:?}");
     }
-    assert_eq!(mdf.read("X", &ReadOptions::new().time(Some(10.0), Some(12.0)))?.values.len(), 21);
+    assert_eq!(
+        mdf.read("X", &ReadOptions::new().time(Some(10.0), Some(12.0)))?
+            .values
+            .len(),
+        21
+    );
     Ok(())
 }
 
@@ -627,7 +665,7 @@ fn non_monotonic_time_axis_is_refused_by_mdf_and_index() -> Result<(), mf4_rs::e
 /// source names its path.
 #[test]
 fn source_that_does_not_match_the_index_is_refused() -> Result<(), mf4_rs::error::MdfError> {
-    use mf4_rs::error::MdfError;
+    use mf4_rs::MdfError;
     use mf4_rs::{MdfIndex, MdfWriter};
 
     let dir = tempfile::tempdir()?;
@@ -651,7 +689,11 @@ fn source_that_does_not_match_the_index_is_refused() -> Result<(), mf4_rs::error
     assert_eq!(index.values("X", None)?.len(), 100);
 
     index.set_source(b.as_str());
-    for result in [index.values("X", None).map(|_| ()), index.read("X", None).map(|_| ()), index.time_range("X", None).map(|_| ())] {
+    for result in [
+        index.values("X", None).map(|_| ()),
+        index.read("X", None).map(|_| ()),
+        index.time_range("X", None).map(|_| ()),
+    ] {
         match result {
             Err(MdfError::InvalidArgument(msg)) => {
                 assert!(msg.contains("does not match the index"), "{msg}");
@@ -693,7 +735,10 @@ fn index_json_is_deterministic() -> Result<(), mf4_rs::error::MdfError> {
         assert_eq!(MdfIndex::from_file(&path)?.to_json()?, first);
     }
     let pos = |k: &str| first.find(&format!("\"{k}\": \"state-")).unwrap();
-    assert!(pos("2") < pos("10") && pos("10") < pos("39"), "keys must be in numeric order");
+    assert!(
+        pos("2") < pos("10") && pos("10") < pos("39"),
+        "keys must be in numeric order"
+    );
     Ok(())
 }
 
@@ -702,8 +747,8 @@ fn index_json_is_deterministic() -> Result<(), mf4_rs::error::MdfError> {
 /// "No such file"; a Windows drive path stays a file path.
 #[test]
 fn source_strings_are_classified_clearly() {
-    use mf4_rs::index::Source;
     use mf4_rs::MdfIndex;
+    use mf4_rs::index::Source;
     #[cfg(feature = "http")]
     assert!(matches!(Source::from("HTTPS://example.com/a.mf4"), Source::Url(_)));
     assert!(matches!(Source::from(r"C:\data\a.mf4"), Source::File(_)));
@@ -721,9 +766,15 @@ fn source_strings_are_classified_clearly() {
     index.set_source("s3://bucket/a.mf4");
     let err = index.values("X", None).unwrap_err().to_string();
     assert!(err.contains("s3://") && err.contains("http(s)://"), "{err}");
-    let err = index.open_file("https://example.com/a.mf4").err().expect("a URL is not a file").to_string();
+    let err = index
+        .open_file("https://example.com/a.mf4")
+        .expect_err("a URL is not a file")
+        .to_string();
     #[cfg(feature = "http")]
-    assert!(err.contains("set_source") && !err.contains("without the `http` feature"), "{err}");
+    assert!(
+        err.contains("set_source") && !err.contains("without the `http` feature"),
+        "{err}"
+    );
     #[cfg(not(feature = "http"))]
     assert!(err.contains("without the `http` feature"), "{err}");
 }

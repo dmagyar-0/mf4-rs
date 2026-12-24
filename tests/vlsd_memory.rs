@@ -9,13 +9,18 @@
 //! (this test binary holds a single test, so nothing else allocates
 //! concurrently).
 
+#![allow(unsafe_code)] // the counting allocator
+
+mod common;
+
+use common::tmp;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::parsing::mdf_file::MdfFile;
-use mf4_rs::writer::MdfWriter;
 use mf4_rs::{DecodedValue, Mdf};
 
 struct Counting;
@@ -51,12 +56,6 @@ fn peak_growth<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 const RECORDS: usize = 300_000;
-
-fn tmp(name: &str) -> String {
-    let dir = std::env::temp_dir().join("mf4rs_vlsd_memory");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_str().unwrap().to_string()
-}
 
 /// `Time` + a UTF-8 VLSD `Msg` channel over `RECORDS` records.
 fn vlsd_file(path: &str) {
@@ -108,7 +107,7 @@ fn vlsd_record_reads_do_not_hold_every_record_in_memory() -> Result<(), MdfError
     let dg = &file.data_groups[0];
     let cg = &dg.channel_groups[0];
     let (first, growth) = peak_growth(|| {
-        let mut records = cg.raw_channels[1].records(dg, cg, &file.mmap).unwrap();
+        let mut records = cg.raw_channels[1].records(dg, cg, file.bytes()).unwrap();
         records.next().map(|r| r.map(<[u8]>::to_vec))
     });
     assert_eq!(first.unwrap()?, b"m0".to_vec());
@@ -118,10 +117,13 @@ fn vlsd_record_reads_do_not_hold_every_record_in_memory() -> Result<(), MdfError
         "records() + next() grew the heap by {growth} bytes for {RECORDS} records"
     );
 
-    let (count, growth) = peak_growth(|| cg.raw_channels[1].records(dg, cg, &file.mmap).unwrap().count());
+    let (count, growth) = peak_growth(|| cg.raw_channels[1].records(dg, cg, file.bytes()).unwrap().count());
     assert_eq!(count, RECORDS);
     eprintln!("records() iterated: peak heap growth {growth} bytes");
-    assert!(growth < per_record_list / 10, "iterating records() grew the heap by {growth} bytes");
+    assert!(
+        growth < per_record_list / 10,
+        "iterating records() grew the heap by {growth} bytes"
+    );
 
     let out = tmp("vlsd_memory_cut.mf4");
     let (cut, growth) = peak_growth(|| mf4_rs::cut_mdf_by_time(&path, &out, 0.0, RECORDS as f64));
@@ -139,6 +141,9 @@ fn vlsd_record_reads_do_not_hold_every_record_in_memory() -> Result<(), MdfError
     );
     let values = Mdf::from_file(&out)?.read("Msg", None)?.values;
     assert_eq!(values.len(), RECORDS);
-    assert_eq!(values[RECORDS - 1], Some(DecodedValue::String(format!("m{}", (RECORDS - 1) % 10))));
+    assert_eq!(
+        values[RECORDS - 1],
+        Some(DecodedValue::String(format!("m{}", (RECORDS - 1) % 10)))
+    );
     Ok(())
 }

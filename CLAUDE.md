@@ -9,7 +9,7 @@ Details for each area are in `.claude/rules/*.md` and load when you open a match
 | `api.md` | `src/api/`, `types.rs`, `signal.rs`, `error.rs`, `lib.rs` |
 | `writer.md` | `src/writer/` |
 | `blocks-parsing.md` | `src/blocks/` (incl. conversions), `src/parsing/` |
-| `index.md` | `src/index.rs`, `fragments.rs`, HTTP reads |
+| `index.md` | `src/index/`, `src/io/` (range readers, HTTP), `fragments.rs` |
 | `file-operations.md` | `column.rs`, `cut.rs`, `merge.rs`, `attachment.rs` |
 | `python-bindings.md` | `src/python.rs`, stubs, `python/`, Python tests |
 | `wasm-typescript.md` | `src/wasm.rs`, `js/` |
@@ -39,7 +39,7 @@ Format: `<type>(<optional scope>)<!>: <description>`. The description is imperat
 
 Rust, Python and TypeScript expose **one API**: the same `Mdf`, `MdfIndex` and `MdfWriter` classes, methods, types and behaviour. It is specified in `docs/API.md` and, machine-readable in snake_case, in `docs/api-contract.json` (TypeScript camelCases it). A contract test per language checks names against the JSON, and behaviour against `tests/contract/golden.json` using the calls in `tests/contract/scenario.json`.
 
-1. **Never add, rename or remove a public method, property, type field, function or export in one language only.** Change `docs/api-contract.json` and `docs/API.md` first, then Rust (`src/api/mdf.rs`, `src/index.rs`, `src/writer/mdf_writer/simple.rs`, `src/types.rs`), `src/python.rs` (regenerate the stubs) and `src/wasm.rs` + `js/src/`, then run all three contract tests.
+1. **Never add, rename or remove a public method, property, type field, function or export in one language only.** Change `docs/api-contract.json` and `docs/API.md` first, then Rust (`src/api/mdf.rs`, `src/index/`, `src/writer/mdf_writer/simple.rs`, `src/types.rs`), `src/python.rs` (regenerate the stubs) and `src/wasm.rs` + `js/src/`, then run all three contract tests.
 2. A name that can only exist in one language (Rust `channel_groups`, TypeScript `dispose`, Python `Signal.to_series`) goes under that language's `extra` in the contract.
 3. **The bindings are thin shells.** Lookups, windows, time ranges, conversions, channel bookkeeping and `write_record` coercion (`simple::record_value`) live in the Rust core. Bindings only convert arguments and results.
 4. The vocabulary is fixed:
@@ -51,11 +51,12 @@ Rust, Python and TypeScript expose **one API**: the same `Mdf`, `MdfIndex` and `
 
 ## Build and test
 
-CI (`.github/workflows/tests.yml`) runs all three suites on every PR.
+CI (`.github/workflows/tests.yml`) runs all three suites on every PR and before a release, and the lints and `cargo audit` on every PR.
 
 ```bash
 # Rust: always run after a code change. The http feature adds the URL-read tests.
 cargo test --features http
+cargo fmt && cargo clippy --all-targets --features http -- -D warnings   # CI gates, also with pyo3 and wasm
 cargo test --test api_contract        # contract only
 
 # Python: run after changing the bindings or the file format.
@@ -63,7 +64,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install maturin asammdf pandas numpy
 maturin develop --release
 python tests/test_api_contract.py     # contract; the other tests/test_*.py run the same way
-cargo run --features pyo3 --bin stub_gen   # commit the stubs; CI fails when they are stale
+cargo run --features stubs --bin stub_gen   # commit the stubs; CI fails when they are stale
 
 # TypeScript: run after changing src/wasm.rs or js/. Needs wasm-pack and the
 # wasm32-unknown-unknown target; npm test covers both the Node and web builds.

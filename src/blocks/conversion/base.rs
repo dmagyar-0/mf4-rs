@@ -1,7 +1,7 @@
-use byteorder::{LittleEndian, ByteOrder};
-use crate::blocks::common::{BlockHeader, BlockParse};
-use crate::error::MdfError;
 use super::types::ConversionType;
+use crate::blocks::common::{BlockHeader, BlockParse, slice_at};
+use crate::error::MdfError;
+use byteorder::{ByteOrder, LittleEndian};
 
 /// Serialize a reference-index map with its keys in ascending order, so an
 /// index's JSON is byte-for-byte reproducible (a `HashMap` iterates in a
@@ -19,43 +19,59 @@ fn serialize_sorted<V: serde::Serialize, S: serde::Serializer>(
     }
 }
 
+/// How stored values become physical ones (`##CC`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConversionBlock {
+    /// Id, length and number of links.
     pub header: BlockHeader,
 
     // Link section
+    /// Address of the name.
     pub cc_tx_name: Option<u64>,
+    /// Address of the unit of the converted value.
     pub cc_md_unit: Option<u64>,
+    /// Address of the comment.
     pub cc_md_comment: Option<u64>,
+    /// Address of the inverse conversion.
     pub cc_cc_inverse: Option<u64>,
+    /// Addresses of the texts and conversions it refers to.
     pub cc_ref: Vec<u64>,
 
     // Data
+    /// How the value is converted.
     pub cc_type: ConversionType,
+    /// Decimal places to show, if the flag for it is set.
     pub cc_precision: u8,
+    /// Bit 0: precision valid, bit 1: range valid, bit 2: status text.
     pub cc_flags: u16,
+    /// Number of references.
     pub cc_ref_count: u16,
+    /// Number of parameters.
     pub cc_val_count: u16,
+    /// Smallest converted value.
     #[serde(default, with = "f64_lossless::opt")]
     pub cc_phy_range_min: Option<f64>,
+    /// Largest converted value.
     #[serde(default, with = "f64_lossless::opt")]
     pub cc_phy_range_max: Option<f64>,
+    /// The parameters; their meaning depends on `cc_type`.
     #[serde(default, with = "f64_lossless::vec")]
     pub cc_val: Vec<f64>,
 
+    /// Text of an algebraic conversion.
     pub formula: Option<String>,
-    
+
     // Resolved data for self-contained conversions (populated during index creation)
     /// Pre-resolved text strings for text-based conversions (ValueToText, RangeToText, etc.)
     /// Maps cc_ref indices to their resolved text content
     #[serde(serialize_with = "serialize_sorted")]
     pub resolved_texts: Option<std::collections::HashMap<usize, String>>,
-    
+
     /// Pre-resolved nested conversion blocks for chained conversions
     /// Maps cc_ref indices to their resolved ConversionBlock content
     #[serde(serialize_with = "serialize_sorted")]
     pub resolved_conversions: Option<std::collections::HashMap<usize, Box<ConversionBlock>>>,
-    
+
     /// Default conversion for fallback cases (similar to asammdf's "default_addr")
     /// This is typically the last reference in cc_ref for some conversion types
     pub default_conversion: Option<Box<ConversionBlock>>,
@@ -64,8 +80,8 @@ pub struct ConversionBlock {
 impl BlockParse<'_> for ConversionBlock {
     const ID: &'static str = "##CC";
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-
         let header = Self::parse_header(bytes)?;
+        let bytes = slice_at(bytes, 0, header.block_len)?;
 
         // The links and the fixed 8-byte data prefix (type, precision, flags,
         // counts) must be present before anything is read or allocated: a
@@ -83,13 +99,13 @@ impl BlockParse<'_> for ConversionBlock {
                     expected: len,
                     file: file!(),
                     line: line!(),
-                })
+                });
             }
             None => {
-                return Err(MdfError::BlockSerializationError(format!(
+                return Err(MdfError::InvalidFile(format!(
                     "##CC block declares {} links (at least 4 are required)",
                     header.links_nr
-                )))
+                )));
             }
         }
 
@@ -127,7 +143,7 @@ impl BlockParse<'_> for ConversionBlock {
         let size_without_range = 24 + (header.links_nr as usize * 8) + 8 + (cc_val_count as usize * 8);
         let size_with_range = size_without_range + 16;
         let has_range_data = header.block_len as usize >= size_with_range;
-        
+
         let cc_phy_range_min = if has_range_data {
             let val = f64::from_bits(read_u64(bytes, &mut offset)?);
             Some(val)
@@ -219,9 +235,10 @@ pub(crate) mod f64_lossless {
     fn parse_f64_str(s: &str) -> f64 {
         let t = s.trim();
         if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))
-            && let Ok(bits) = u64::from_str_radix(hex, 16) {
-                return f64::from_bits(bits);
-            }
+            && let Ok(bits) = u64::from_str_radix(hex, 16)
+        {
+            return f64::from_bits(bits);
+        }
         match t.to_ascii_lowercase().as_str() {
             "inf" | "+inf" | "infinity" | "+infinity" => f64::INFINITY,
             "-inf" | "-infinity" => f64::NEG_INFINITY,
@@ -281,276 +298,10 @@ fn read_u64(bytes: &[u8], offset: &mut usize) -> Result<u64, MdfError> {
 }
 
 impl ConversionBlock {
-    /// Resolve all dependencies for this conversion block to make it self-contained.
-    /// This reads referenced text blocks and nested conversions from the file data
-    /// and stores them in the resolved_texts and resolved_conversions fields.
-    ///
-    /// Supports arbitrary depth conversion chains with cycle detection.
-    ///
-    /// # Arguments
-    /// * `file_data` - Memory mapped MDF bytes used to read referenced data
-    ///
-    /// # Returns
-    /// `Ok(())` on success or an [`MdfError`] if resolution fails
-    pub fn resolve_all_dependencies(&mut self, file_data: &[u8]) -> Result<(), MdfError> {
-        self.resolve_all_dependencies_with_address(file_data, 0)
-    }
-    
-    /// Resolve all dependencies with a known current block address (used internally)
-    pub fn resolve_all_dependencies_with_address(&mut self, file_data: &[u8], current_address: u64) -> Result<(), MdfError> {
-        use std::collections::HashSet;
-        
-        // Start resolution with empty visited set to detect cycles
-        let mut visited = HashSet::new();
-        self.resolve_all_dependencies_recursive(file_data, 0, &mut visited, current_address)
-    }
-    
-    /// Internal recursive method for resolving conversion dependencies.
-    /// 
-    /// # Arguments
-    /// * `file_data` - Memory mapped MDF bytes used to read referenced data
-    /// * `depth` - Current recursion depth (for cycle detection)
-    /// * `visited` - Set of visited block addresses (for cycle detection)
-    /// * `current_address` - Address of the current conversion block being resolved
-    ///
-    /// # Returns
-    /// `Ok(())` on success or an [`MdfError`] if resolution fails
-    fn resolve_all_dependencies_recursive(
-        &mut self, 
-        file_data: &[u8], 
-        depth: usize, 
-        visited: &mut std::collections::HashSet<u64>,
-        current_address: u64
-    ) -> Result<(), MdfError> {
-        use crate::blocks::common::{read_string_block, BlockHeader};
-        use std::collections::HashMap;
-        
-        const MAX_DEPTH: usize = 20; // Reasonable depth limit
-        
-        // Prevent infinite recursion
-        if depth > MAX_DEPTH {
-            return Err(MdfError::ConversionChainTooDeep { max_depth: MAX_DEPTH });
-        }
-        
-        // Add current address to visited set
-        visited.insert(current_address);
-        
-        // First resolve the formula if this is an algebraic conversion
-        self.resolve_formula(file_data)?;
-        
-        // Initialize resolved data containers
-        let mut resolved_texts = HashMap::new();
-        let mut resolved_conversions = HashMap::new();
-        let mut default_conversion = None;
-        
-        // Re-enable default conversion logic for specific types that need it
-        let has_default_conversion = matches!(self.cc_type, 
-            crate::blocks::conversion::types::ConversionType::RangeToText
-            // Add other types here as needed based on MDF specification
-        );
-        
-        // For some conversion types, the last reference might be the default conversion
-        let default_ref_index = if has_default_conversion && self.cc_ref.len() > 2 {
-            // Only treat as default if there are more than 2 references
-            // This avoids incorrectly treating simple cases as having defaults
-            Some(self.cc_ref.len() - 1)
-        } else {
-            None
-        };
-        
-        // Resolve each reference in cc_ref
-        for (i, &link_addr) in self.cc_ref.iter().enumerate() {
-            // Skip null links (address 0 typically means null in MDF format)
-            if link_addr == 0 {
-                continue; // Skip null links
-            }
-            
-            // Check for cycles
-            if visited.contains(&link_addr) {
-                return Err(MdfError::ConversionChainCycle { address: link_addr });
-            }
-            
-            let offset = link_addr as usize;
-            if offset + 24 > file_data.len() {
-                continue; // Skip invalid offsets
-            }
-            
-            // Read the block header to determine the type
-            let header = BlockHeader::from_bytes(&file_data[offset..offset + 24])?;
-            
-            match header.id.as_str() {
-                "##TX" => {
-                    // Text block - resolve the string content
-                    if let Some(text) = read_string_block(file_data, link_addr)? {
-                        resolved_texts.insert(i, text);
-                    }
-                }
-                "##CC" => {
-                    // Nested conversion block - resolve recursively
-                    let mut nested_conversion = ConversionBlock::from_bytes(&file_data[offset..])?;
-                    nested_conversion.resolve_all_dependencies_recursive(file_data, depth + 1, visited, link_addr)?;
-
-                    // For BitfieldText, also resolve the nested conversion's
-                    // name (cc_tx_name) now, so applying the conversion later
-                    // with empty file data (index reads) can still emit the
-                    // "name = value" form without touching the file.
-                    if self.cc_type == ConversionType::BitfieldText
-                        && let Some(name_addr) = nested_conversion.cc_tx_name {
-                            let name_off = name_addr as usize;
-                            if name_off.saturating_add(24) <= file_data.len()
-                                && let Some(name_text) = read_string_block(file_data, name_addr)? {
-                                    resolved_texts.insert(i, name_text);
-                                }
-                        }
-
-                    // Check if this should be stored as default conversion
-                    if Some(i) == default_ref_index {
-                        default_conversion = Some(Box::new(nested_conversion));
-                    } else {
-                        resolved_conversions.insert(i, Box::new(nested_conversion));
-                    }
-                }
-                _ => {
-                    // Other block types - ignore for now but could be extended
-                    // to support metadata blocks, source information, etc.
-                }
-            }
-        }
-        
-        // Store resolved data if any was found
-        if !resolved_texts.is_empty() {
-            self.resolved_texts = Some(resolved_texts);
-        }
-        if !resolved_conversions.is_empty() {
-            self.resolved_conversions = Some(resolved_conversions);
-        }
-        if default_conversion.is_some() {
-            self.default_conversion = default_conversion;
-        }
-        
-        // Remove current address from visited set before returning
-        visited.remove(&current_address);
-        
-        Ok(())
-    }
-    
-    /// Resolve all dependencies via a [`crate::index::ByteRangeReader`].
-    ///
-    /// Mirrors [`Self::resolve_all_dependencies`] but fetches referenced text
-    /// and conversion blocks through a range reader instead of a memory-mapped
-    /// slice. Used when constructing an [`crate::index::MdfIndex`] from a
-    /// remote source over HTTP range requests.
-    pub fn resolve_all_dependencies_via_reader<R>(
-        &mut self,
-        reader: &mut R,
-        current_address: u64,
-    ) -> Result<(), MdfError>
-    where
-        R: crate::index::ByteRangeReader<Error = MdfError>,
-    {
-        use std::collections::HashSet;
-
-        let mut visited = HashSet::new();
-        self.resolve_recursive_via_reader(reader, 0, &mut visited, current_address)
-    }
-
-    fn resolve_recursive_via_reader<R>(
-        &mut self,
-        reader: &mut R,
-        depth: usize,
-        visited: &mut std::collections::HashSet<u64>,
-        current_address: u64,
-    ) -> Result<(), MdfError>
-    where
-        R: crate::index::ByteRangeReader<Error = MdfError>,
-    {
-        use crate::blocks::common::{read_string_block_via_reader, BlockHeader};
-        use std::collections::HashMap;
-
-        const MAX_DEPTH: usize = 20;
-
-        if depth > MAX_DEPTH {
-            return Err(MdfError::ConversionChainTooDeep { max_depth: MAX_DEPTH });
-        }
-
-        visited.insert(current_address);
-
-        // Algebraic formula resolution
-        self.resolve_formula_via_reader(reader)?;
-
-        let mut resolved_texts = HashMap::new();
-        let mut resolved_conversions = HashMap::new();
-        let mut default_conversion = None;
-
-        let has_default_conversion = matches!(
-            self.cc_type,
-            crate::blocks::conversion::types::ConversionType::RangeToText
-        );
-
-        let default_ref_index = if has_default_conversion && self.cc_ref.len() > 2 {
-            Some(self.cc_ref.len() - 1)
-        } else {
-            None
-        };
-
-        let cc_ref_snapshot: Vec<u64> = self.cc_ref.clone();
-        for (i, &link_addr) in cc_ref_snapshot.iter().enumerate() {
-            if link_addr == 0 {
-                continue;
-            }
-
-            if visited.contains(&link_addr) {
-                return Err(MdfError::ConversionChainCycle { address: link_addr });
-            }
-
-            let header_bytes = reader.read_range(link_addr, 24)?;
-            let header = BlockHeader::from_bytes(&header_bytes)?;
-
-            match header.id.as_str() {
-                "##TX" => {
-                    if let Some(text) = read_string_block_via_reader(reader, link_addr)? {
-                        resolved_texts.insert(i, text);
-                    }
-                }
-                "##CC" => {
-                    let block_bytes = reader.read_range(link_addr, header.block_len)?;
-                    let mut nested = ConversionBlock::from_bytes(&block_bytes)?;
-                    nested.resolve_recursive_via_reader(reader, depth + 1, visited, link_addr)?;
-
-                    // For BitfieldText, also resolve the nested conversion's
-                    // name (cc_tx_name) so index reads can emit
-                    // "name = value" without file access.
-                    if self.cc_type == ConversionType::BitfieldText
-                        && let Some(name_addr) = nested.cc_tx_name
-                            && let Some(name_text) =
-                                read_string_block_via_reader(reader, name_addr)?
-                            {
-                                resolved_texts.insert(i, name_text);
-                            }
-
-                    if Some(i) == default_ref_index {
-                        default_conversion = Some(Box::new(nested));
-                    } else {
-                        resolved_conversions.insert(i, Box::new(nested));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if !resolved_texts.is_empty() {
-            self.resolved_texts = Some(resolved_texts);
-        }
-        if !resolved_conversions.is_empty() {
-            self.resolved_conversions = Some(resolved_conversions);
-        }
-        if default_conversion.is_some() {
-            self.default_conversion = default_conversion;
-        }
-
-        visited.remove(&current_address);
-
-        Ok(())
+    /// Approximate memory the block takes itself, without resolved references.
+    pub(crate) fn own_size(&self) -> u64 {
+        let formula = self.formula.as_ref().map_or(0, |f| f.len() as u64);
+        8 * (self.cc_ref.len() + self.cc_val.len()) as u64 + formula
     }
 
     /// Get a resolved text string for a given cc_ref index.
@@ -558,13 +309,16 @@ impl ConversionBlock {
     pub fn get_resolved_text(&self, ref_index: usize) -> Option<&String> {
         self.resolved_texts.as_ref()?.get(&ref_index)
     }
-    
+
     /// Get a resolved nested conversion for a given cc_ref index.
     /// Returns the conversion block if it was resolved during dependency resolution.
     pub fn get_resolved_conversion(&self, ref_index: usize) -> Option<&ConversionBlock> {
-        self.resolved_conversions.as_ref()?.get(&ref_index).map(|boxed| boxed.as_ref())
+        self.resolved_conversions
+            .as_ref()?
+            .get(&ref_index)
+            .map(|boxed| boxed.as_ref())
     }
-    
+
     /// Get the default conversion for fallback cases.
     /// Returns the default conversion if it was resolved during dependency resolution.
     pub fn get_default_conversion(&self) -> Option<&ConversionBlock> {

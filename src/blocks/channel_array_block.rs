@@ -44,6 +44,56 @@ pub const CA_FLAG_INVERSE_LAYOUT: u32 = 1 << 6;
 /// channels (they keep reading as their first element, as before).
 pub const MAX_EXPANDED_ELEMENTS: u64 = 1 << 16;
 
+/// Element channels one file may expand to in total, so that a small file whose
+/// many channels share one large array cannot fill the memory. Both walks
+/// (`mdf_file`, `reader_walk`) use one budget per file, in file order, and so
+/// expand the same arrays; an array beyond it stays one channel.
+///
+/// Elements that have a record byte of their own are free: the file stores
+/// them. The others share bytes (or belong to a compressed or empty group).
+pub(crate) struct ElementBudget {
+    shared: u64,
+    /// Record bytes the groups still to come can store.
+    stored: u64,
+    /// Record bytes of the current group no element was charged to.
+    group: u64,
+}
+
+impl ElementBudget {
+    pub(crate) fn new(file_size: u64) -> Self {
+        ElementBudget {
+            shared: (file_size / 64).max(1 << 20),
+            stored: file_size,
+            group: 0,
+        }
+    }
+
+    /// Start a channel group with records of `record_bytes` bytes.
+    pub(crate) fn start_group(&mut self, record_bytes: u32) {
+        self.group = self.stored.min(record_bytes as u64);
+        self.stored -= self.group;
+    }
+
+    /// [`ChannelArrayBlock::element_channels`] within the budget.
+    pub(crate) fn expand(
+        &mut self,
+        array: &ChannelArrayBlock,
+        channel: &ChannelBlock,
+        name: &str,
+        record_bytes: u32,
+    ) -> Option<Vec<ChannelBlock>> {
+        // Every element holds a copy of the name and the attachment links.
+        let each = 1 + name.len() as u64 / 256 + channel.attachment_addrs.len() as u64 / 32;
+        let cost = array.element_count().saturating_mul(each);
+        let own = cost.min(self.group);
+        let shared = self.shared.checked_sub(cost - own)?;
+        let elements = array.element_channels(channel, name, record_bytes)?;
+        self.group -= own;
+        self.shared = shared;
+        Some(elements)
+    }
+}
+
 /// `##CA` blocks longer than this are not read (their channel is left
 /// unexpanded): a real block — links, dimensions, axis values — is far
 /// smaller, and the bound keeps a forged `block_len` from driving a huge
@@ -83,7 +133,12 @@ pub struct ChannelArrayBlock {
 impl Default for ChannelArrayBlock {
     fn default() -> Self {
         ChannelArrayBlock {
-            header: BlockHeader { id: "##CA".to_string(), reserved0: 0, block_len: 0, links_nr: 1 },
+            header: BlockHeader {
+                id: "##CA".to_string(),
+                reserved0: 0,
+                block_len: 0,
+                links_nr: 1,
+            },
             composition_addr: 0,
             links: Vec::new(),
             array_type: CA_TYPE_ARRAY,
@@ -99,7 +154,12 @@ impl Default for ChannelArrayBlock {
 }
 
 fn too_short(actual: usize, expected: usize) -> MdfError {
-    MdfError::TooShortBuffer { actual, expected, file: file!(), line: line!() }
+    MdfError::TooShortBuffer {
+        actual,
+        expected,
+        file: file!(),
+        line: line!(),
+    }
 }
 
 impl BlockParse<'_> for ChannelArrayBlock {
@@ -110,7 +170,7 @@ impl BlockParse<'_> for ChannelArrayBlock {
         let block_len = usize::try_from(header.block_len).unwrap_or(usize::MAX);
         let links_nr = usize::try_from(header.links_nr).unwrap_or(usize::MAX);
         if links_nr == 0 {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::InvalidFile(
                 "##CA block without its ca_composition link".to_string(),
             ));
         }
@@ -118,9 +178,11 @@ impl BlockParse<'_> for ChannelArrayBlock {
             .checked_mul(8)
             .and_then(|l| l.checked_add(24))
             .ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
-        let fixed_end = data_start.checked_add(16).ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
+        let fixed_end = data_start
+            .checked_add(16)
+            .ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
         if block_len < fixed_end {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "##CA block_len {block_len} is shorter than its {fixed_end}-byte link and fixed data sections"
             )));
         }
@@ -145,11 +207,16 @@ impl BlockParse<'_> for ChannelArrayBlock {
 
         let mut pos = fixed_end;
         let read_u64s = |n: usize, pos: &mut usize| -> Result<Vec<u64>, MdfError> {
-            let end = n.checked_mul(8).and_then(|b| b.checked_add(*pos)).ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
+            let end = n
+                .checked_mul(8)
+                .and_then(|b| b.checked_add(*pos))
+                .ok_or_else(|| too_short(bytes.len(), usize::MAX))?;
             if end > bytes.len() {
                 return Err(too_short(bytes.len(), end));
             }
-            let out = (0..n).map(|i| LittleEndian::read_u64(&bytes[*pos + i * 8..*pos + i * 8 + 8])).collect();
+            let out = (0..n)
+                .map(|i| LittleEndian::read_u64(&bytes[*pos + i * 8..*pos + i * 8 + 8]))
+                .collect();
             *pos = end;
             Ok(out)
         };
@@ -274,12 +341,7 @@ impl ChannelArrayBlock {
     /// sizes, nested compositions, channels that are not fixed-length data
     /// channels, more than [`MAX_EXPANDED_ELEMENTS`] elements, or elements
     /// that would lie outside the record.
-    pub fn element_channels(
-        &self,
-        channel: &ChannelBlock,
-        name: &str,
-        record_bytes: u32,
-    ) -> Option<Vec<ChannelBlock>> {
+    pub fn element_channels(&self, channel: &ChannelBlock, name: &str, record_bytes: u32) -> Option<Vec<ChannelBlock>> {
         if self.storage != CA_STORAGE_CN_TEMPLATE
             || self.flags & CA_FLAG_DYNAMIC_SIZE != 0
             || self.composition_addr != 0
@@ -298,7 +360,11 @@ impl ChannelArrayBlock {
         }
         // A zero byte-offset base would put every element on the first one;
         // read it as packed elements, as mdflib does.
-        let byte_base = if self.byte_offset_base == 0 { value_bytes } else { self.byte_offset_base as i64 };
+        let byte_base = if self.byte_offset_base == 0 {
+            value_bytes
+        } else {
+            self.byte_offset_base as i64
+        };
         let byte_f = self.factors(byte_base)?;
         let inval_f = self.factors(self.inval_bit_pos_base as i64)?;
 
@@ -347,7 +413,12 @@ mod tests {
     use super::*;
 
     fn channel(byte_offset: u32, bits: u32) -> ChannelBlock {
-        ChannelBlock { byte_offset, bit_count: bits, pos_invalidation_bit: 5, ..Default::default() }
+        ChannelBlock {
+            byte_offset,
+            bit_count: bits,
+            pos_invalidation_bit: 5,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -370,10 +441,17 @@ mod tests {
 
     #[test]
     fn row_major_offsets_and_names() {
-        let ca = ChannelArrayBlock { dim_sizes: vec![2, 3], byte_offset_base: 2, inval_bit_pos_base: 1, ..Default::default() };
+        let ca = ChannelArrayBlock {
+            dim_sizes: vec![2, 3],
+            byte_offset_base: 2,
+            inval_bit_pos_base: 1,
+            ..Default::default()
+        };
         let els = ca.element_channels(&channel(10, 16), "M", 22).unwrap();
-        let got: Vec<(String, u32, u32)> =
-            els.iter().map(|e| (e.name.clone().unwrap(), e.byte_offset, e.pos_invalidation_bit)).collect();
+        let got: Vec<(String, u32, u32)> = els
+            .iter()
+            .map(|e| (e.name.clone().unwrap(), e.byte_offset, e.pos_invalidation_bit))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -406,7 +484,12 @@ mod tests {
 
     #[test]
     fn malformed_blocks_are_errors_not_panics() {
-        let good = ChannelArrayBlock { dim_sizes: vec![3], ..Default::default() }.to_bytes().unwrap();
+        let good = ChannelArrayBlock {
+            dim_sizes: vec![3],
+            ..Default::default()
+        }
+        .to_bytes()
+        .unwrap();
         // A link count whose link section ends just below usize::MAX: the
         // fixed-section end must not overflow.
         let mut huge_links = good.clone();
@@ -427,11 +510,23 @@ mod tests {
     #[test]
     fn unsupported_arrays_are_left_alone() {
         let ch = channel(0, 8);
-        let cg = ChannelArrayBlock { dim_sizes: vec![3], storage: 1, ..Default::default() };
+        let cg = ChannelArrayBlock {
+            dim_sizes: vec![3],
+            storage: 1,
+            ..Default::default()
+        };
         assert!(cg.element_channels(&ch, "A", 100).is_none());
-        let dynamic = ChannelArrayBlock { dim_sizes: vec![3], flags: CA_FLAG_DYNAMIC_SIZE, ..Default::default() };
+        let dynamic = ChannelArrayBlock {
+            dim_sizes: vec![3],
+            flags: CA_FLAG_DYNAMIC_SIZE,
+            ..Default::default()
+        };
         assert!(dynamic.element_channels(&ch, "A", 100).is_none());
-        let nested = ChannelArrayBlock { dim_sizes: vec![3], composition_addr: 64, ..Default::default() };
+        let nested = ChannelArrayBlock {
+            dim_sizes: vec![3],
+            composition_addr: 64,
+            ..Default::default()
+        };
         assert!(nested.element_channels(&ch, "A", 100).is_none());
     }
 }

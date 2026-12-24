@@ -3,23 +3,18 @@
 // framing, DL equal-length semantics, write_record_u64 auto-splitting,
 // degenerate splits, VLSD channel normalization and header start time.
 
-use mf4_rs::api::mdf::Mdf;
+mod common;
+
+use common::tmp_path;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::blocks::channel_group_block::ChannelGroupBlock;
 use mf4_rs::blocks::common::{BlockParse, DataType};
 use mf4_rs::blocks::data_group_block::DataGroupBlock;
 use mf4_rs::blocks::data_list_block::DataListBlock;
 use mf4_rs::blocks::header_block::HeaderBlock;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
-
-fn tmp(name: &str) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(name);
-    if p.exists() {
-        std::fs::remove_file(&p).unwrap();
-    }
-    p
-}
 
 fn read_u64(bytes: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
@@ -40,7 +35,7 @@ fn first_dg(bytes: &[u8]) -> (u64, u64, u64) {
 
 #[test]
 fn fixed_string_channel_errors_on_start() -> Result<(), MdfError> {
-    let path = tmp("fixw_fixed_string.mf4");
+    let path = tmp_path("fixw_fixed_string.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -59,7 +54,7 @@ fn fixed_string_channel_errors_on_start() -> Result<(), MdfError> {
 
 #[test]
 fn big_endian_channel_errors_on_start() -> Result<(), MdfError> {
-    let path = tmp("fixw_be.mf4");
+    let path = tmp_path("fixw_be.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -75,7 +70,7 @@ fn big_endian_channel_errors_on_start() -> Result<(), MdfError> {
 
 #[test]
 fn type_mismatched_value_errors_on_write() -> Result<(), MdfError> {
-    let path = tmp("fixw_mismatch.mf4");
+    let path = tmp_path("fixw_mismatch.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -89,13 +84,9 @@ fn type_mismatched_value_errors_on_write() -> Result<(), MdfError> {
     // Float into an unsigned integer channel: hard error.
     assert!(w.write_record(&cg, &[DecodedValue::Float(1.5)]).is_err());
     // String into a non-VLSD channel: hard error.
-    assert!(w
-        .write_record(&cg, &[DecodedValue::String("x".into())])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::String("x".into())]).is_err());
     // Negative signed value into an unsigned channel: hard error.
-    assert!(w
-        .write_record(&cg, &[DecodedValue::SignedInteger(-1)])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::SignedInteger(-1)]).is_err());
     // Non-negative signed value into an unsigned channel: accepted.
     w.write_record(&cg, &[DecodedValue::SignedInteger(7)])?;
     // Plain unsigned value: accepted.
@@ -118,7 +109,7 @@ fn type_mismatched_value_errors_on_write() -> Result<(), MdfError> {
 
 #[test]
 fn unsigned_out_of_range_into_signed_errors() -> Result<(), MdfError> {
-    let path = tmp("fixw_signed_range.mf4");
+    let path = tmp_path("fixw_signed_range.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -128,9 +119,7 @@ fn unsigned_out_of_range_into_signed_errors() -> Result<(), MdfError> {
         ch.name = Some("I64".into());
     })?;
     w.start_data_block_for_cg(&cg, 0)?;
-    assert!(w
-        .write_record(&cg, &[DecodedValue::UnsignedInteger(u64::MAX)])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::UnsignedInteger(u64::MAX)]).is_err());
     w.write_record(&cg, &[DecodedValue::UnsignedInteger(42)])?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -144,7 +133,7 @@ fn unsigned_out_of_range_into_signed_errors() -> Result<(), MdfError> {
 
 #[test]
 fn nonzero_bit_offset_errors_on_start() -> Result<(), MdfError> {
-    let path = tmp("fixw_bit_offset.mf4");
+    let path = tmp_path("fixw_bit_offset.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -166,7 +155,7 @@ fn nonzero_bit_offset_errors_on_start() -> Result<(), MdfError> {
 
 #[test]
 fn f16_float_errors_on_start() -> Result<(), MdfError> {
-    let path = tmp("fixw_f16.mf4");
+    let path = tmp_path("fixw_f16.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -188,7 +177,7 @@ fn f16_float_errors_on_start() -> Result<(), MdfError> {
 
 #[test]
 fn invalidation_bytes_round_trip_with_correct_stride() -> Result<(), MdfError> {
-    let path = tmp("fixw_inval.mf4");
+    let path = tmp_path("fixw_inval.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |cg| {
@@ -254,7 +243,7 @@ fn invalidation_bytes_round_trip_with_correct_stride() -> Result<(), MdfError> {
 
 #[test]
 fn dl_equal_length_is_fragment_data_length() -> Result<(), MdfError> {
-    let path = tmp("fixw_dl_equal.mf4");
+    let path = tmp_path("fixw_dl_equal.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -313,7 +302,7 @@ fn dl_equal_length_is_fragment_data_length() -> Result<(), MdfError> {
 
 #[test]
 fn write_record_u64_splits_at_4mb() -> Result<(), MdfError> {
-    let path = tmp("fixw_u64_split.mf4");
+    let path = tmp_path("fixw_u64_split.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -366,7 +355,7 @@ fn write_record_u64_splits_at_4mb() -> Result<(), MdfError> {
 
 #[test]
 fn oversized_record_does_not_create_empty_fragment() -> Result<(), MdfError> {
-    let path = tmp("fixw_oversized.mf4");
+    let path = tmp_path("fixw_oversized.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -409,7 +398,7 @@ fn oversized_record_does_not_create_empty_fragment() -> Result<(), MdfError> {
 fn vlsd_channel_gets_bit_count_64_and_null_data_link() -> Result<(), MdfError> {
     use mf4_rs::blocks::channel_block::ChannelBlock;
 
-    let path = tmp("fixw_vlsd_norm.mf4");
+    let path = tmp_path("fixw_vlsd_norm.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -434,8 +423,7 @@ fn vlsd_channel_gets_bit_count_64_and_null_data_link() -> Result<(), MdfError> {
     let (_, _, cg_addr) = first_dg(&bytes);
     let mut cgb = ChannelGroupBlock::from_bytes(&bytes[cg_addr as usize..]).unwrap();
     let channels = cgb.read_channels(&bytes).unwrap();
-    let vlsd: Vec<&ChannelBlock> =
-        channels.iter().filter(|c| c.channel_type == 1).collect();
+    let vlsd: Vec<&ChannelBlock> = channels.iter().filter(|c| c.channel_type == 1).collect();
     assert_eq!(vlsd.len(), 1);
     assert_eq!(vlsd[0].bit_count, 64, "VLSD slot is a u64 offset");
     assert_eq!(vlsd[0].data, 0, "no placeholder data link on disk");
@@ -445,7 +433,7 @@ fn vlsd_channel_gets_bit_count_64_and_null_data_link() -> Result<(), MdfError> {
 
 #[test]
 fn vlsd_write_read_round_trip_without_sentinel() -> Result<(), MdfError> {
-    let path = tmp("fixw_vlsd_rt.mf4");
+    let path = tmp_path("fixw_vlsd_rt.mf4");
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
     w.init_mdf_file()?;
     let cg = w.add_channel_group_with(None, |_| {})?;
@@ -465,10 +453,7 @@ fn vlsd_write_read_round_trip_without_sentinel() -> Result<(), MdfError> {
     for (i, m) in msgs.iter().enumerate() {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(i as f64 * 0.5),
-                DecodedValue::String((*m).into()),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.5), DecodedValue::String((*m).into())],
         )?;
     }
     w.finish_data_block(&cg)?;
@@ -502,7 +487,7 @@ fn header_default_abs_time_is_zero() {
 
 #[test]
 fn init_mdf_file_sets_current_start_time() -> Result<(), MdfError> {
-    let path = tmp("fixw_abs_time.mf4");
+    let path = tmp_path("fixw_abs_time.mf4");
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -516,9 +501,7 @@ fn init_mdf_file_sets_current_start_time() -> Result<(), MdfError> {
         .as_nanos() as u64;
 
     let mdf = Mdf::from_file(path.to_str().unwrap())?;
-    let start = mdf
-        .start_time_ns()
-        .expect("writer must stamp a non-zero start time");
+    let start = mdf.start_time_ns().expect("writer must stamp a non-zero start time");
     assert!(
         start >= before && start <= after,
         "start_time_ns {start} not within [{before}, {after}]"
@@ -532,5 +515,46 @@ fn init_mdf_file_sets_current_start_time() -> Result<(), MdfError> {
     let mdf = Mdf::from_file(path.to_str().unwrap())?;
     assert_eq!(mdf.start_time_ns(), Some(1_700_000_000_000_000_000));
     std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The memory-mapped writer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mapped_writer_writes_the_same_file_and_refuses_to_overflow() -> Result<(), MdfError> {
+    let write = |mut w: MdfWriter, records: u64| -> Result<(), MdfError> {
+        w.init_mdf_file()?;
+        let cg = w.add_channel_group_with(None, |_| {})?;
+        w.add_channel_with(&cg, None, |ch| {
+            ch.data_type = DataType::UnsignedIntegerLE;
+            ch.bit_count = 64;
+            ch.name = Some("Counter".into());
+        })?;
+        w.start_data_block_for_cg(&cg, 0)?;
+        for i in 0..records {
+            w.write_record_u64(&cg, &[i])?;
+        }
+        w.finish_data_block(&cg)?;
+        w.finalize()
+    };
+    let plain = tmp_path("fixw_plain.mf4");
+    let mapped = tmp_path("fixw_mapped.mf4");
+    write(MdfWriter::new(plain.to_str().unwrap())?, 1000)?;
+    write(MdfWriter::new_mmap(mapped.to_str().unwrap(), 64 * 1024)?, 1000)?;
+
+    let read = |p: &std::path::Path| -> Result<Vec<f64>, MdfError> {
+        Mdf::from_file(p.to_str().unwrap())?.values("Counter", None)
+    };
+    let expected: Vec<f64> = (0..1000).map(f64::from).collect();
+    assert_eq!(read(&plain)?, expected);
+    assert_eq!(read(&mapped)?, expected);
+
+    // A map that is too small is an error, not a panic.
+    let result = MdfWriter::new_mmap(mapped.to_str().unwrap(), 4096).and_then(|w| write(w, 1000));
+    assert!(result.is_err());
+    std::fs::remove_file(&plain)?;
+    std::fs::remove_file(&mapped)?;
     Ok(())
 }

@@ -11,19 +11,14 @@
 //! - D7b: CachingRangeReader must serve reads near EOF when the resource
 //!   size is not a multiple of the chunk size, over strict inner readers.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::index::{ByteRangeReader, CachingRangeReader, FileRangeReader, MdfIndex, SliceRangeReader};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+mod common;
 
-fn tmp_path(name: &str) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(name);
-    if p.exists() {
-        let _ = std::fs::remove_file(&p);
-    }
-    p
-}
+use common::tmp_path;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
+use mf4_rs::index::{ByteRangeReader, CachingRangeReader, FileRangeReader, MdfIndex, SliceRangeReader};
 
 /// Write a small file with a VLSD string channel (channel_type = 1) next to
 /// a float time channel, using the SD-block writer API.
@@ -140,10 +135,7 @@ fn write_basic_file(path: &str, records: usize) -> Result<(), MdfError> {
     for r in 0..records {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(r as f64 * 0.1),
-                DecodedValue::Float(r as f64),
-            ],
+            &[DecodedValue::Float(r as f64 * 0.1), DecodedValue::Float(r as f64)],
         )?;
     }
     w.finish_data_block(&cg)?;
@@ -180,15 +172,18 @@ fn malformed_index_json_errors_instead_of_panicking() -> Result<(), MdfError> {
         Ok(idx) => {
             // If deserialization were permissive, reading must still error.
             let mut r = idx.open_file(path_str)?;
-            assert!(r.decoded_values("Value", None).is_err(), "record_size == 0 must error on read");
+            assert!(
+                r.decoded_values("Value", None).is_err(),
+                "record_size == 0 must error on read"
+            );
         }
     }
 
-    // (c) forged huge data block size: must error (FileRangeReader validates
-    // against the real file length) instead of aborting on a huge allocation.
+    // (c) forged huge data block size: refused on read (FileRangeReader
+    // validates against the real file length) instead of aborting on a huge
+    // allocation, whatever the recorded file size.
     let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // 24-byte header + 2^36 * 16-byte records: passes structural validation,
-    // must fail at read time.
+    // 24-byte header + 2^36 * 16-byte records.
     let huge: u64 = 24 + (1u64 << 40);
     v["channel_groups"][0]["data_blocks"][0]["size"] = huge.into();
     let idx = MdfIndex::from_json(&v.to_string())?;
@@ -263,10 +258,7 @@ fn all_invalid_flag_yields_nan_on_f64_path() -> Result<(), MdfError> {
     for r in 0..10 {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(r as f64 * 0.1),
-                DecodedValue::Float(r as f64),
-            ],
+            &[DecodedValue::Float(r as f64 * 0.1), DecodedValue::Float(r as f64)],
         )?;
     }
     w.finish_data_block(&cg)?;

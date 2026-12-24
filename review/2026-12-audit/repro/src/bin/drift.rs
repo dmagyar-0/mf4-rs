@@ -34,7 +34,7 @@ fn cg_cn(f: &str) -> (usize, Vec<usize>) {
     let mut v = vec![];
     while a != 0 {
         v.push(a);
-        a = u64::from_le_bytes(m.mmap[a + 24..a + 32].try_into().unwrap()) as usize;
+        a = u64::from_le_bytes(m.bytes()[a + 24..a + 32].try_into().unwrap()) as usize;
     }
     (cg.addr as usize, v)
 }

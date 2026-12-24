@@ -36,7 +36,11 @@ fn main() -> Result<(), MdfError> {
 
     // values() -> Vec<f64>: just the numbers.
     let speed = mdf.values("Speed", None)?;
-    println!("Speed: {} samples, mean {:.2}", speed.len(), speed.iter().sum::<f64>() / speed.len() as f64);
+    println!(
+        "Speed: {} samples, mean {:.2}",
+        speed.len(),
+        speed.iter().sum::<f64>() / speed.len() as f64
+    );
 
     // Text conversions come back as strings through read().
     println!("Gear: {:?}", &mdf.read("Gear", None)?.values[..3]);

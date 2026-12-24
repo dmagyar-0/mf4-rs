@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 
+use mf4_rs::DecodedValue;
 use mf4_rs::blocks::common::BlockHeader;
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
-use mf4_rs::parsing::decoder::DecodedValue;
 
 /// Build a minimal in-memory conversion block.
 fn cc(cc_type: ConversionType, cc_val: Vec<f64>, cc_ref: Vec<u64>) -> ConversionBlock {
@@ -78,9 +78,7 @@ fn linear_math() {
     let out = block.apply_decoded(DecodedValue::Float(4.0), &[]).unwrap();
     assert_eq!(as_f64(&out), 14.0);
 
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(10), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(10), &[]).unwrap();
     assert_eq!(as_f64(&out), 32.0);
 }
 
@@ -89,11 +87,7 @@ fn linear_math() {
 #[test]
 fn rational_tiny_denominator_is_not_falsified() {
     // y = 1 / x  =>  num = 1, den = x
-    let block = cc(
-        ConversionType::Rational,
-        vec![0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
-        vec![],
-    );
+    let block = cc(ConversionType::Rational, vec![0.0, 0.0, 1.0, 0.0, 1.0, 0.0], vec![]);
     // 1e-20 is below f64::EPSILON; the old guard returned the raw value.
     let out = block.apply_decoded(DecodedValue::Float(1e-20), &[]).unwrap();
     assert_eq!(as_f64(&out), 1e20);
@@ -101,11 +95,7 @@ fn rational_tiny_denominator_is_not_falsified() {
 
 #[test]
 fn rational_true_zero_denominator_gives_ieee_inf() {
-    let block = cc(
-        ConversionType::Rational,
-        vec![0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
-        vec![],
-    );
+    let block = cc(ConversionType::Rational, vec![0.0, 0.0, 1.0, 0.0, 1.0, 0.0], vec![]);
     let out = block.apply_decoded(DecodedValue::Float(0.0), &[]).unwrap();
     assert!(as_f64(&out).is_infinite());
 }
@@ -114,10 +104,7 @@ fn rational_true_zero_denominator_gives_ieee_inf() {
 
 #[test]
 fn single_pair_table_clamps_to_its_value() {
-    for interp_type in [
-        ConversionType::TableLookupInterp,
-        ConversionType::TableLookupNoInterp,
-    ] {
+    for interp_type in [ConversionType::TableLookupInterp, ConversionType::TableLookupNoInterp] {
         let block = cc(interp_type, vec![10.0, 42.0], vec![]);
         for raw in [-1e9, 0.0, 10.0, 1e9] {
             let out = block.apply_decoded(DecodedValue::Float(raw), &[]).unwrap();
@@ -128,11 +115,7 @@ fn single_pair_table_clamps_to_its_value() {
 
 #[test]
 fn interp_table_clamps_at_both_ends_and_interpolates() {
-    let block = cc(
-        ConversionType::TableLookupInterp,
-        vec![0.0, 0.0, 10.0, 100.0],
-        vec![],
-    );
+    let block = cc(ConversionType::TableLookupInterp, vec![0.0, 0.0, 10.0, 100.0], vec![]);
     // Clamp below the first key
     let out = block.apply_decoded(DecodedValue::Float(-5.0), &[]).unwrap();
     assert_eq!(as_f64(&out), 0.0);
@@ -146,11 +129,7 @@ fn interp_table_clamps_at_both_ends_and_interpolates() {
 
 #[test]
 fn no_interp_table_tie_picks_lower_key() {
-    let block = cc(
-        ConversionType::TableLookupNoInterp,
-        vec![0.0, 10.0, 10.0, 20.0],
-        vec![],
-    );
+    let block = cc(ConversionType::TableLookupNoInterp, vec![0.0, 10.0, 10.0, 20.0], vec![]);
     // Exactly between the keys: the lower key's value wins.
     let out = block.apply_decoded(DecodedValue::Float(5.0), &[]).unwrap();
     assert_eq!(as_f64(&out), 10.0);
@@ -168,9 +147,7 @@ fn range_lookup_int_inclusive_vs_float_exclusive_upper() {
         vec![],
     );
     // Integer raw values use an inclusive upper bound: 10 matches range 0.
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(10), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(10), &[]).unwrap();
     assert_eq!(as_f64(&out), 1.0);
     // Float raw values use an exclusive upper bound: 10.0 matches range 1.
     let out = block.apply_decoded(DecodedValue::Float(10.0), &[]).unwrap();
@@ -189,9 +166,7 @@ fn value_to_text_matched_returns_text() {
         (0usize, "One".to_string()),
         (1usize, "Two".to_string()),
     ]));
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(2), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(2), &[]).unwrap();
     assert_eq!(as_str(&out), "Two");
 }
 
@@ -204,9 +179,7 @@ fn value_to_text_unmatched_with_default_text() {
         (1usize, "Two".to_string()),
         (2usize, "Default".to_string()),
     ]));
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(9), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(9), &[]).unwrap();
     assert_eq!(as_str(&out), "Default");
 }
 
@@ -216,9 +189,7 @@ fn value_to_text_unmatched_with_nil_default_passes_raw_through() {
     let block = cc(ConversionType::ValueToText, vec![1.0, 2.0], vec![0, 0, 0]);
     let out = block.apply_decoded(DecodedValue::Float(9.5), &[]).unwrap();
     assert_eq!(as_f64(&out), 9.5);
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(9), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(9), &[]).unwrap();
     assert!(matches!(out, DecodedValue::UnsignedInteger(9)));
 }
 
@@ -233,9 +204,7 @@ fn value_to_text_unmatched_without_default_slot_passes_raw_through() {
 #[test]
 fn value_to_text_matched_key_with_nil_text_link_yields_empty_string() {
     let block = cc(ConversionType::ValueToText, vec![1.0], vec![0]);
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(1), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(1), &[]).unwrap();
     assert_eq!(as_str(&out), "");
 }
 
@@ -244,15 +213,8 @@ fn value_to_text_matched_key_with_nil_text_link_yields_empty_string() {
 #[test]
 fn range_to_text_first_match_wins_on_overlapping_ranges() {
     // Overlapping ranges [0,10] -> "A" and [5,15] -> "B": 7 hits "A".
-    let mut block = cc(
-        ConversionType::RangeToText,
-        vec![0.0, 10.0, 5.0, 15.0],
-        vec![1, 1],
-    );
-    block.resolved_texts = Some(HashMap::from([
-        (0usize, "A".to_string()),
-        (1usize, "B".to_string()),
-    ]));
+    let mut block = cc(ConversionType::RangeToText, vec![0.0, 10.0, 5.0, 15.0], vec![1, 1]);
+    block.resolved_texts = Some(HashMap::from([(0usize, "A".to_string()), (1usize, "B".to_string())]));
     let out = block.apply_decoded(DecodedValue::Float(7.0), &[]).unwrap();
     assert_eq!(as_str(&out), "A");
     // 12 only falls in the second range.
@@ -262,11 +224,7 @@ fn range_to_text_first_match_wins_on_overlapping_ranges() {
 
 #[test]
 fn range_to_text_unmatched_with_nil_default_passes_raw_through() {
-    let block = cc(
-        ConversionType::RangeToText,
-        vec![0.0, 10.0, 20.0, 30.0],
-        vec![0, 0, 0],
-    );
+    let block = cc(ConversionType::RangeToText, vec![0.0, 10.0, 20.0, 30.0], vec![0, 0, 0]);
     let out = block.apply_decoded(DecodedValue::Float(15.0), &[]).unwrap();
     assert_eq!(as_f64(&out), 15.0);
 }
@@ -276,11 +234,7 @@ fn range_to_text_unmatched_with_nil_default_passes_raw_through() {
 #[test]
 fn text_to_value_first_matching_reference_wins() {
     // Duplicate key text at indices 0 and 2: index 0 must win every time.
-    let mut block = cc(
-        ConversionType::TextToValue,
-        vec![10.0, 20.0, 30.0],
-        vec![1, 1, 1],
-    );
+    let mut block = cc(ConversionType::TextToValue, vec![10.0, 20.0, 30.0], vec![1, 1, 1]);
     block.resolved_texts = Some(HashMap::from([
         (0usize, "dup".to_string()),
         (1usize, "other".to_string()),
@@ -301,17 +255,11 @@ fn bitfield_with_tx_only_ref_contributes_resolved_text() {
     let mut file_data = Vec::new();
     put_tx(&mut file_data, 64, b"FLAG_A");
 
-    let mut block = cc(
-        ConversionType::BitfieldText,
-        vec![f64::from_bits(0x1)],
-        vec![64],
-    );
+    let mut block = cc(ConversionType::BitfieldText, vec![f64::from_bits(0x1)], vec![64]);
     block.resolve_all_dependencies(&file_data).unwrap();
 
     // Apply with EMPTY file data (index read): the TX text must contribute.
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(1), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(1), &[]).unwrap();
     assert_eq!(as_str(&out), "FLAG_A");
 }
 
@@ -321,11 +269,7 @@ fn bitfield_tx_only_ref_legacy_path_with_file_data() {
     let mut file_data = Vec::new();
     put_tx(&mut file_data, 64, b"FLAG_B");
 
-    let block = cc(
-        ConversionType::BitfieldText,
-        vec![f64::from_bits(0x2)],
-        vec![64],
-    );
+    let block = cc(ConversionType::BitfieldText, vec![f64::from_bits(0x2)], vec![64]);
     let out = block
         .apply_decoded(DecodedValue::UnsignedInteger(2), &file_data)
         .unwrap();
@@ -343,18 +287,12 @@ fn bitfield_nested_conversion_name_survives_index_reads() {
     nested.cc_tx_name = Some(64);
     put_cc(&mut file_data, 192, &nested);
 
-    let mut block = cc(
-        ConversionType::BitfieldText,
-        vec![f64::from_bits(0x1)],
-        vec![192],
-    );
+    let mut block = cc(ConversionType::BitfieldText, vec![f64::from_bits(0x1)], vec![192]);
     block.resolve_all_dependencies(&file_data).unwrap();
 
     // Applying with EMPTY file data must not panic and must still include
     // the nested conversion's name, resolved at resolution time.
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(1), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(1), &[]).unwrap();
     assert_eq!(as_str(&out), "Status = On");
 }
 
@@ -366,16 +304,10 @@ fn bitfield_nested_conversion_without_name_emits_value_only() {
     let nested = cc(ConversionType::ValueToText, vec![1.0], vec![64]);
     put_cc(&mut file_data, 128, &nested);
 
-    let mut block = cc(
-        ConversionType::BitfieldText,
-        vec![f64::from_bits(0x1)],
-        vec![128],
-    );
+    let mut block = cc(ConversionType::BitfieldText, vec![f64::from_bits(0x1)], vec![128]);
     block.resolve_all_dependencies(&file_data).unwrap();
 
-    let out = block
-        .apply_decoded(DecodedValue::UnsignedInteger(1), &[])
-        .unwrap();
+    let out = block.apply_decoded(DecodedValue::UnsignedInteger(1), &[]).unwrap();
     assert_eq!(as_str(&out), "On");
 }
 
@@ -404,14 +336,7 @@ fn json_round_trip_preserves_non_finite_cc_val_bit_for_bit() {
     let nan_mask = f64::from_bits(0xFFFF_FFFF_FFFF_FFFF);
     let mut block = cc(
         ConversionType::BitfieldText,
-        vec![
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            nan_mask,
-            1.5,
-            0.0,
-            -2.25,
-        ],
+        vec![f64::INFINITY, f64::NEG_INFINITY, nan_mask, 1.5, 0.0, -2.25],
         vec![],
     );
     block.cc_phy_range_min = Some(f64::NEG_INFINITY);
@@ -422,14 +347,7 @@ fn json_round_trip_preserves_non_finite_cc_val_bit_for_bit() {
 
     assert_eq!(block.cc_val.len(), back.cc_val.len());
     for (i, (a, b)) in block.cc_val.iter().zip(back.cc_val.iter()).enumerate() {
-        assert_eq!(
-            a.to_bits(),
-            b.to_bits(),
-            "cc_val[{}] changed: {:?} -> {:?}",
-            i,
-            a,
-            b
-        );
+        assert_eq!(a.to_bits(), b.to_bits(), "cc_val[{}] changed: {:?} -> {:?}", i, a, b);
     }
     assert_eq!(
         block.cc_phy_range_min.unwrap().to_bits(),

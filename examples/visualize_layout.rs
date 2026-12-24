@@ -1,6 +1,6 @@
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::error::MdfError;
 
 fn main() -> Result<(), MdfError> {
     // Assumes `write_file` has been run to create the file.

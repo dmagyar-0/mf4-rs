@@ -1,5 +1,8 @@
 # WASM Feasibility Spike — mf4-rs
 
+> **Historical document.** It is the trial that led to the TypeScript package in
+> `js/`, which is what to use. The crate has compression, MD5 and threads by now.
+
 **Branch:** `claude/wasm-feasibility-spike-Op9Z3`  
 **Prior spike:** `claude/wasm-feasibility-spike-D7jOW` (merged in PR #53)  
 **Date:** 2026-04-16  

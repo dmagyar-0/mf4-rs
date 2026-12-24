@@ -1,8 +1,8 @@
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 
 /// Cut should preserve fixed-length ByteArray channels byte-for-byte.
 #[test]
@@ -39,8 +39,7 @@ fn cut_preserves_byte_array_channel() -> Result<(), MdfError> {
     writer.start_data_block_for_cg(&cg_id, 0)?;
 
     let payloads: [[u8; 4]; 10] = [
-        *b"AAAA", *b"BBBB", *b"CCCC", *b"DDDD", *b"EEEE",
-        *b"FFFF", *b"GGGG", *b"HHHH", *b"IIII", *b"JJJJ",
+        *b"AAAA", *b"BBBB", *b"CCCC", *b"DDDD", *b"EEEE", *b"FFFF", *b"GGGG", *b"HHHH", *b"IIII", *b"JJJJ",
     ];
     for i in 0..10u64 {
         writer.write_record(
@@ -56,12 +55,7 @@ fn cut_preserves_byte_array_channel() -> Result<(), MdfError> {
     writer.finalize()?;
 
     // Cut to [0.3, 0.6] — expect records 3, 4, 5, 6.
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.3,
-        0.6,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.3, 0.6)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let groups = mdf.channel_groups();

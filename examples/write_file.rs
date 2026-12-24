@@ -51,7 +51,10 @@ fn main() -> Result<(), MdfError> {
     // Read it back.
     let mdf = Mdf::from_file("example.mf4")?;
     for group in mdf.groups()? {
-        println!("{:?}: {} records, channels {:?}", group.name, group.record_count, group.channel_names);
+        println!(
+            "{:?}: {} records, channels {:?}",
+            group.name, group.record_count, group.channel_names
+        );
     }
     println!("first temperatures: {:?}", &mdf.values("Temperature", None)?[..3]);
     println!("Created example.mf4");

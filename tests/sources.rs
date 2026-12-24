@@ -31,7 +31,15 @@ fn write_source(
         Some(c) => write_text(w, c)?,
         None => 0,
     };
-    let block = SourceBlock { name_addr, path_addr, comment_addr, source_type, bus_type, flags, ..Default::default() };
+    let block = SourceBlock {
+        name_addr,
+        path_addr,
+        comment_addr,
+        source_type,
+        bus_type,
+        flags,
+        ..Default::default()
+    };
     w.write_block(&block.to_bytes()?)
 }
 
@@ -73,22 +81,37 @@ fn write_fixture(path: &str) -> Result<(), MdfError> {
         w.start_data_block(group)?;
         for i in 0..5 {
             let v = i as f64;
-            w.write_record(group, &[DecodedValue::Float(v), DecodedValue::Float(v * 2.0), DecodedValue::Float(v * 3.0)])?;
+            w.write_record(
+                group,
+                &[
+                    DecodedValue::Float(v),
+                    DecodedValue::Float(v * 2.0),
+                    DecodedValue::Float(v * 3.0),
+                ],
+            )?;
         }
         w.finish_data_block(group)?;
     }
     w.finalize()
 }
 
-fn source(name: &str, path: &str, comment: Option<&str>, source_type: &str, bus_type: &str, simulated: bool) -> SourceInfo {
-    SourceInfo {
-        name: Some(name.into()),
-        path: Some(path.into()),
-        comment: comment.map(Into::into),
-        source_type: source_type.into(),
-        bus_type: bus_type.into(),
-        simulated,
-    }
+fn source(
+    name: &str,
+    path: &str,
+    comment: Option<&str>,
+    source_type: &str,
+    bus_type: &str,
+    simulated: bool,
+) -> SourceInfo {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "path": path,
+        "comment": comment,
+        "sourceType": source_type,
+        "busType": bus_type,
+        "simulated": simulated,
+    }))
+    .unwrap()
 }
 
 fn channel_source(groups: &[GroupInfo], group: &str, channel: &str) -> Option<SourceInfo> {
@@ -162,7 +185,11 @@ fn indexes_without_sources_still_load() -> Result<(), MdfError> {
     }
     let old = MdfIndex::from_json(&json.to_string())?;
     old.validate()?;
-    assert!(old.groups()?.iter().all(|g| g.source.is_none() && g.channels.iter().all(|c| c.source.is_none())));
+    assert!(
+        old.groups()?
+            .iter()
+            .all(|g| g.source.is_none() && g.channels.iter().all(|c| c.source.is_none()))
+    );
 
     // A position past the table is refused by `validate`.
     let mut bad = MdfIndex::from_file(path)?;
@@ -194,7 +221,11 @@ fn cut_merge_and_column_conversion_keep_sources() -> Result<(), MdfError> {
         for name in ["Speed", "Rpm", "Door", "Time"] {
             let want = expected.channel(name, None)?.unwrap().source;
             assert_eq!(mdf.channel(name, None)?.unwrap().source, want, "{path}: {name}");
-            assert_eq!(index.channel(name, None)?.unwrap().source, want, "{path}: {name} (index)");
+            assert_eq!(
+                index.channel(name, None)?.unwrap().source,
+                want,
+                "{path}: {name} (index)"
+            );
         }
         assert_eq!(
             mdf.group("Engine")?.unwrap().source,
@@ -225,13 +256,35 @@ fn sources_with_text_outside_the_file_read_as_none_everywhere() -> Result<(), Md
         let far = w.add_float_channel(&g, "FarLink")?;
         let long = w.add_float_channel(&g, "LongText")?;
         let p = write_text(&mut w, "p")?;
-        let far_si = w.write_block(&SourceBlock { name_addr: 1 << 40, path_addr: p, source_type: 1, ..Default::default() }.to_bytes()?)?;
+        let far_si = w.write_block(
+            &SourceBlock {
+                name_addr: 1 << 40,
+                path_addr: p,
+                source_type: 1,
+                ..Default::default()
+            }
+            .to_bytes()?,
+        )?;
         let long_tx = w.write_block(&oversized_text_block())?;
-        let long_si = w.write_block(&SourceBlock { name_addr: long_tx, path_addr: p, ..Default::default() }.to_bytes()?)?;
+        let long_si = w.write_block(
+            &SourceBlock {
+                name_addr: long_tx,
+                path_addr: p,
+                ..Default::default()
+            }
+            .to_bytes()?,
+        )?;
         link(&mut w, &far, CN_SOURCE_LINK, far_si)?;
         link(&mut w, &long, CN_SOURCE_LINK, long_si)?;
         w.start_data_block(&g)?;
-        w.write_record(&g, &[DecodedValue::Float(0.0), DecodedValue::Float(1.0), DecodedValue::Float(2.0)])?;
+        w.write_record(
+            &g,
+            &[
+                DecodedValue::Float(0.0),
+                DecodedValue::Float(1.0),
+                DecodedValue::Float(2.0),
+            ],
+        )?;
         w.finish_data_block(&g)?;
         w.finalize()?;
     }

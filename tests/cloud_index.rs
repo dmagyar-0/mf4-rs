@@ -13,16 +13,16 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{CachingRangeReader, HttpRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const GROUPS: usize = 10;
 const CHANNELS_PER_GROUP: usize = 10; // 1 master + 9 data
@@ -92,7 +92,7 @@ fn build_fixture(path: &Path) -> Result<(), MdfError> {
                     // Value-to-text candidate: alternate 0/1/2 so we exercise the default.
                     record.push(DecodedValue::UnsignedInteger((r % 3) as u64));
                 } else {
-                    record.push(DecodedValue::UnsignedInteger((r * (j as usize)) as u64));
+                    record.push(DecodedValue::UnsignedInteger((r * j) as u64));
                 }
             }
             writer.write_record(cg_id, &record)?;
@@ -126,9 +126,8 @@ fn spawn_range_server(file_path: PathBuf) -> Result<(String, ServerHandle), MdfE
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = stop.clone();
 
-    let server = tiny_http::Server::from_listener(listener, None).map_err(|e| {
-        MdfError::BlockSerializationError(format!("tiny_http listener error: {e}"))
-    })?;
+    let server = tiny_http::Server::from_listener(listener, None)
+        .map_err(|e| MdfError::BlockSerializationError(format!("tiny_http listener error: {e}")))?;
 
     let handle = thread::spawn(move || {
         let bytes = match std::fs::read(&file_path) {
@@ -149,37 +148,23 @@ fn spawn_range_server(file_path: PathBuf) -> Result<(String, ServerHandle), MdfE
                         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("range"))
                         .map(|h| h.value.as_str().to_string());
 
-                    if let Some(range) = range_header.as_deref() {
-                        if let Some((start, end)) = parse_byte_range(range, total) {
-                            let body = &bytes[start as usize..=end as usize];
-                            let content_range = format!("bytes {}-{}/{}", start, end, total);
-                            let mut resp = tiny_http::Response::from_data(body.to_vec())
-                                .with_status_code(206);
-                            resp.add_header(
-                                tiny_http::Header::from_bytes(
-                                    &b"Content-Range"[..],
-                                    content_range.as_bytes(),
-                                )
-                                .unwrap(),
-                            );
-                            resp.add_header(
-                                tiny_http::Header::from_bytes(
-                                    &b"Accept-Ranges"[..],
-                                    &b"bytes"[..],
-                                )
-                                .unwrap(),
-                            );
-                            let _ = req.respond(resp);
-                            continue;
-                        }
+                    if let Some(range) = range_header.as_deref()
+                        && let Some((start, end)) = parse_byte_range(range, total)
+                    {
+                        let body = &bytes[start as usize..=end as usize];
+                        let content_range = format!("bytes {}-{}/{}", start, end, total);
+                        let mut resp = tiny_http::Response::from_data(body.to_vec()).with_status_code(206);
+                        resp.add_header(
+                            tiny_http::Header::from_bytes(&b"Content-Range"[..], content_range.as_bytes()).unwrap(),
+                        );
+                        resp.add_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
+                        let _ = req.respond(resp);
+                        continue;
                     }
 
                     // No (or invalid) Range → return whole file.
                     let mut resp = tiny_http::Response::from_data(bytes.clone());
-                    resp.add_header(
-                        tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..])
-                            .unwrap(),
-                    );
+                    resp.add_header(tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
                     let _ = req.respond(resp);
                 }
                 Ok(None) => continue,
@@ -202,11 +187,7 @@ fn parse_byte_range(value: &str, total: u64) -> Option<(u64, u64)> {
     let rest = v.strip_prefix("bytes=")?;
     let (s, e) = rest.split_once('-')?;
     let start: u64 = s.parse().ok()?;
-    let end: u64 = if e.is_empty() {
-        total - 1
-    } else {
-        e.parse().ok()?
-    };
+    let end: u64 = if e.is_empty() { total - 1 } else { e.parse().ok()? };
     if start >= total {
         return None;
     }
@@ -236,11 +217,7 @@ fn cloud_index_round_trips_within_budget() -> Result<(), MdfError> {
     assert_eq!(index.channel_groups.len(), GROUPS, "group count");
     for (i, g) in index.channel_groups.iter().enumerate() {
         assert_eq!(g.channels.len(), CHANNELS_PER_GROUP, "group {i} channels");
-        assert_eq!(
-            g.name.as_deref(),
-            Some(format!("Group {i}").as_str()),
-            "group {i} name"
-        );
+        assert_eq!(g.name.as_deref(), Some(format!("Group {i}").as_str()), "group {i} name");
         assert_eq!(
             g.comment.as_deref(),
             Some(format!("Comment for group {i}").as_str()),
@@ -275,14 +252,14 @@ fn cloud_index_round_trips_within_budget() -> Result<(), MdfError> {
     ];
 
     for (gn, cn) in targets {
-        let vals = data.read(cn, &mf4_rs::ReadOptions::new().group(*gn)).map(|s| s.values)?;
+        let vals = data
+            .read(cn, &mf4_rs::ReadOptions::new().group(*gn))
+            .map(|s| s.values)?;
         assert_eq!(vals.len(), RECORDS, "{gn}/{cn} record count");
 
         if *gn == "Group 0" && *cn == "ch_0_9" {
             // The value-to-text conversion should yield strings.
-            let any_string = vals
-                .iter()
-                .any(|v| matches!(v, Some(DecodedValue::String(_))));
+            let any_string = vals.iter().any(|v| matches!(v, Some(DecodedValue::String(_))));
             assert!(any_string, "expected at least one String value via V2T");
         }
     }
@@ -327,7 +304,7 @@ fn cloud_index_handles_scattered_metadata() -> Result<(), MdfError> {
     //   - both the metric and wall-time stay within a documented budget.
     const SCATTER_GROUPS: usize = 5;
     const SCATTER_CHANNELS_PER_GROUP: usize = 5; // 1 master + 4 data, all f64
-    const SCATTER_RECORDS: usize = 30_000;       // 30k * 40 B = 1.2 MiB per DT
+    const SCATTER_RECORDS: usize = 30_000; // 30k * 40 B = 1.2 MiB per DT
 
     let tmp = tempfile::tempdir().map_err(MdfError::IOError)?;
     let mf4 = tmp.path().join("scattered.mf4");
@@ -365,8 +342,7 @@ fn cloud_index_handles_scattered_metadata() -> Result<(), MdfError> {
             // Write data BEFORE creating the next CG.
             writer.start_data_block_for_cg(&cg_id, 0)?;
             for r in 0..SCATTER_RECORDS {
-                let mut record: Vec<DecodedValue> =
-                    Vec::with_capacity(SCATTER_CHANNELS_PER_GROUP);
+                let mut record: Vec<DecodedValue> = Vec::with_capacity(SCATTER_CHANNELS_PER_GROUP);
                 record.push(DecodedValue::Float(r as f64 * 0.001));
                 for j in 1..SCATTER_CHANNELS_PER_GROUP {
                     record.push(DecodedValue::Float((g * 1_000_000 + r * j) as f64));
@@ -399,10 +375,7 @@ fn cloud_index_handles_scattered_metadata() -> Result<(), MdfError> {
     for (i, g) in index.channel_groups.iter().enumerate() {
         assert_eq!(g.channels.len(), SCATTER_CHANNELS_PER_GROUP);
         assert_eq!(g.name.as_deref(), Some(format!("Group {i}").as_str()));
-        assert_eq!(
-            g.comment.as_deref(),
-            Some(format!("Comment for group {i}").as_str())
-        );
+        assert_eq!(g.comment.as_deref(), Some(format!("Comment for group {i}").as_str()));
         assert_eq!(g.record_count, SCATTER_RECORDS as u64);
         assert_eq!(g.channels[0].name.as_deref(), Some(format!("t_{i}").as_str()));
         for (j, ch) in g.channels.iter().enumerate().skip(1) {
@@ -439,23 +412,18 @@ fn cloud_index_handles_scattered_metadata() -> Result<(), MdfError> {
         ("Group 4", "ch_4_3"),
     ];
     for (gn, cn) in targets {
-        let vals = data.read(cn, &mf4_rs::ReadOptions::new().group(*gn)).map(|s| s.values)?;
+        let vals = data
+            .read(cn, &mf4_rs::ReadOptions::new().group(*gn))
+            .map(|s| s.values)?;
         assert_eq!(vals.len(), SCATTER_RECORDS, "{gn}/{cn}");
         // Spot-check decoded value matches what was written.
-        let group_idx: usize = gn
-            .strip_prefix("Group ")
-            .and_then(|s| s.parse().ok())
-            .unwrap();
+        let group_idx: usize = gn.strip_prefix("Group ").and_then(|s| s.parse().ok()).unwrap();
         if let Some(DecodedValue::Float(actual)) = vals[10].as_ref() {
             // master = r * 0.001; data = (group * 1_000_000 + r * j) as f64
             if cn.starts_with("t_") {
                 assert!((actual - 10.0 * 0.001).abs() < 1e-9);
             } else {
-                let j: usize = cn
-                    .rsplit('_')
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap();
+                let j: usize = cn.rsplit('_').next().and_then(|s| s.parse().ok()).unwrap();
                 let expected = (group_idx * 1_000_000 + 10 * j) as f64;
                 assert!(
                     (actual - expected).abs() < 1e-3,
@@ -533,5 +501,47 @@ fn caching_range_reader_collapses_small_reads() -> Result<(), MdfError> {
     let _ = cached.read_range((1 << 20) - 5, 20)?;
     assert!(cached.underlying_requests() <= 2);
 
+    Ok(())
+}
+
+/// Every gap of a read is found in one pass, however many blocks the signal
+/// data is spread over. One round per block failed above 1,000 blocks.
+#[test]
+fn a_whole_vlsd_read_over_http_does_not_take_a_round_per_block() -> Result<(), MdfError> {
+    const N: usize = 1500;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("texts.mf4");
+    let mut writer = MdfWriter::new(path.to_str().unwrap())?;
+    writer.init_mdf_file()?;
+    let group = writer.add_channel_group(Some("G"))?;
+    writer.add_time_channel(&group, "Time")?;
+    writer.add_string_channel(&group, "Text")?;
+    writer.start_data_block(&group)?;
+    for i in 0..N {
+        let text = DecodedValue::String(format!("text {i:04}"));
+        writer.write_record(&group, &[DecodedValue::Float(i as f64), text])?;
+    }
+    writer.finish_data_block(&group)?;
+    writer.finalize()?;
+
+    let (url, _server) = spawn_range_server(path.clone())?;
+    let mut index = MdfIndex::from_url(&url)?;
+    // The same stream, as one fragment per entry.
+    let blocks = &mut index.channel_groups[0].channels[1].vlsd_data_blocks;
+    let whole = blocks[0].clone();
+    let entry = (whole.size - 24) / N as u64;
+    *blocks = (0..N as u64)
+        .map(|i| {
+            let mut block = whole.clone();
+            block.file_offset += i * entry;
+            block.size = 24 + entry;
+            block
+        })
+        .collect();
+    let read = index.read("Text", None)?;
+    let expected = mf4_rs::Mdf::from_file(path.to_str().unwrap())?.read("Text", None)?;
+    assert_eq!(read.values.len(), N);
+    assert_eq!(read.values, expected.values);
+    assert_eq!(read.timestamps, expected.timestamps);
     Ok(())
 }

@@ -75,18 +75,20 @@
 //! remote master has a different record count is written without a time
 //! axis (noted in [`ColumnReport::skipped_channels`]).
 
+use crate::blocks::limits::CopyBudget;
+use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
-use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
-use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
-use crate::blocks::metadata_block::MetadataBlock;
+use crate::blocks::common::{BlockHeader, BlockParse, check_stored_lengths, read_string_block_via_reader};
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::dz_block::{DzBlock, DzInfo, DZ_HEADER_LEN};
-use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::dz_block::{DZ_HEADER_LEN, DzBlock, DzInfo};
+use crate::blocks::file_history_block::{FileHistoryBlock, file_history_comment, now_ns};
 use crate::blocks::identification_block::IdentificationBlock;
+use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::metadata_block::MetadataBlock;
 use crate::error::MdfError;
-use crate::index::ByteRangeReader;
+use crate::io::{BorrowedSliceReader, ByteRangeReader};
 
 /// Default payload size of one data block (4 MiB).
 pub const DEFAULT_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
@@ -149,6 +151,7 @@ impl Default for ColumnOptions {
 
 /// Summary of a column-oriented conversion.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct ColumnReport {
     /// Channel groups found in the source (excluding VLSD storage groups).
     pub source_groups: usize,
@@ -191,7 +194,7 @@ pub trait ColumnSink {
 impl ColumnSink for Vec<u8> {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), MdfError> {
         let start = usize::try_from(offset)
-            .map_err(|_| err("output offset exceeds the address space"))?;
+            .map_err(|_| MdfError::InvalidArgument("output offset exceeds the address space".into()))?;
         let end = start + bytes.len();
         if self.len() < end {
             self.resize(end, 0);
@@ -201,7 +204,8 @@ impl ColumnSink for Vec<u8> {
     }
 
     fn set_size(&mut self, size: u64) -> Result<(), MdfError> {
-        let size = usize::try_from(size).map_err(|_| err("output exceeds the address space"))?;
+        let size =
+            usize::try_from(size).map_err(|_| MdfError::InvalidArgument("output exceeds the address space".into()))?;
         self.clear();
         self.resize(size, 0);
         Ok(())
@@ -216,7 +220,16 @@ pub struct SeekSink<W: std::io::Write + std::io::Seek> {
     pos: Option<u64>,
 }
 
+impl<W: std::io::Write + std::io::Seek> std::fmt::Debug for SeekSink<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeekSink")
+            .field("pos", &self.pos)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W: std::io::Write + std::io::Seek> SeekSink<W> {
+    /// A sink writing to `inner`, from its start.
     pub fn new(inner: W) -> Self {
         Self { inner, pos: None }
     }
@@ -254,7 +267,10 @@ impl<W: std::io::Write + std::io::Seek> ColumnSink for SeekSink<W> {
 /// The source is streamed once with positional reads (after a pre-pass over
 /// the data groups that may share a time axis or carry invalidation bits);
 /// memory use is bounded by
-/// [`ColumnOptions::memory_budget`]. Not available on `wasm32`; use
+/// [`ColumnOptions::memory_budget`]. The output is written to a temporary file
+/// in its directory and renamed when it is complete, so `output` may be the
+/// input itself, and a failed conversion leaves an existing output file as it
+/// was. Not available on `wasm32`; use
 /// [`to_column_oriented_with`] there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn to_column_oriented(
@@ -262,42 +278,24 @@ pub fn to_column_oriented(
     output: impl AsRef<std::path::Path>,
     options: &ColumnOptions,
 ) -> Result<ColumnReport, MdfError> {
-    let input = input.as_ref();
-    let output = output.as_ref();
-    if same_file(input, output) {
-        return Err(err("input and output must be different files"));
-    }
     let path = input
+        .as_ref()
         .to_str()
-        .ok_or_else(|| err("input path is not valid UTF-8"))?;
-    // Plain positional reads rather than a memory map: the data is copied out
-    // in chunks either way, and this keeps the resident set small.
-    let mut reader = crate::index::FileRangeReader::new(path)?;
-    let file = std::fs::File::create(output)?;
-    let mut sink = SeekSink::new(std::io::BufWriter::with_capacity(1 << 20, file));
-    let result = to_column_oriented_with(&mut reader, &mut sink, options)
-        .and_then(|report| sink.into_inner().map(|_| report));
-    if result.is_err() {
-        // Best effort: do not leave a partial output file behind.
-        let _ = std::fs::remove_file(output);
-    }
-    result
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+        .ok_or_else(|| MdfError::InvalidArgument("input path is not valid UTF-8".into()))?;
+    crate::output_file::replace_file(output.as_ref(), &[input.as_ref()], |file| {
+        // Plain positional reads rather than a memory map: the data is copied
+        // out in chunks either way, and this keeps the resident set small.
+        let mut reader = crate::io::FileRangeReader::new(path)?;
+        let mut sink = SeekSink::new(std::io::BufWriter::with_capacity(1 << 20, file));
+        let report = to_column_oriented_with(&mut reader, &mut sink, options)?;
+        sink.into_inner()?;
+        Ok(report)
+    })
 }
 
 /// Convert an in-memory MDF file into an in-memory column-oriented file.
-pub fn to_column_oriented_bytes(
-    input: &[u8],
-    options: &ColumnOptions,
-) -> Result<(Vec<u8>, ColumnReport), MdfError> {
-    let mut reader = SliceReader { data: input };
+pub fn to_column_oriented_bytes(input: &[u8], options: &ColumnOptions) -> Result<(Vec<u8>, ColumnReport), MdfError> {
+    let mut reader = BorrowedSliceReader { data: input };
     let mut out = Vec::new();
     let report = to_column_oriented_with(&mut reader, &mut out, options)?;
     Ok((out, report))
@@ -321,7 +319,7 @@ where
     S: ColumnSink + ?Sized,
 {
     if options.block_size == 0 {
-        return Err(err("block_size must be greater than zero"));
+        return Err(MdfError::InvalidArgument("block_size must be greater than zero".into()));
     }
     let chunk = options.read_chunk_size.clamp(64 * 1024, 1 << 30) as usize;
 
@@ -329,6 +327,7 @@ where
     for dg in 0..src.dgs.len() {
         count_records(reader, &mut src, dg, chunk)?;
     }
+    count_unstored_records(&mut src);
     let mut report = ColumnReport {
         source_groups: src.groups.iter().filter(|g| !g.is_vlsd_storage()).count(),
         ..Default::default()
@@ -348,7 +347,9 @@ where
     report.data_blocks = layout
         .groups
         .iter()
-        .map(|g| (g.values.n_blocks + g.inval.as_ref().map_or(0, |i| i.n_blocks)) as usize + usize::from(g.sd_len.is_some()))
+        .map(|g| {
+            (g.values.n_blocks + g.inval.as_ref().map_or(0, |i| i.n_blocks)) as usize + usize::from(g.sd_len.is_some())
+        })
         .sum();
     report.metadata_size = layout.metadata_end;
     report.file_size = layout.file_size;
@@ -360,7 +361,7 @@ where
 // ---------------------------------------------------------------------------
 
 fn err(msg: impl Into<String>) -> MdfError {
-    MdfError::BlockSerializationError(msg.into())
+    MdfError::InvalidFile(msg.into())
 }
 
 fn align8(v: u64) -> u64 {
@@ -377,28 +378,6 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 
 fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
-/// Borrowing in-memory reader.
-struct SliceReader<'a> {
-    data: &'a [u8],
-}
-
-impl ByteRangeReader for SliceReader<'_> {
-    type Error = MdfError;
-
-    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
-        let end = offset
-            .checked_add(length)
-            .filter(|&e| e <= self.data.len() as u64)
-            .ok_or(MdfError::TooShortBuffer {
-                actual: self.data.len(),
-                expected: offset.saturating_add(length).min(usize::MAX as u64) as usize,
-                file: file!(),
-                line: line!(),
-            })?;
-        Ok(self.data[offset as usize..end as usize].to_vec())
-    }
 }
 
 /// A raw block split into its parts.
@@ -435,8 +414,14 @@ where
     let bytes = reader.read_range(addr, header.block_len)?;
     let mut id = [0u8; 4];
     id.copy_from_slice(&bytes[0..4]);
-    let links = (0..header.links_nr as usize).map(|i| u64_at(&bytes, 24 + i * 8)).collect();
-    Ok(RawBlock { id, links, data: bytes[links_len as usize..].to_vec() })
+    let links = (0..header.links_nr as usize)
+        .map(|i| u64_at(&bytes, 24 + i * 8))
+        .collect();
+    Ok(RawBlock {
+        id,
+        links,
+        data: bytes[links_len as usize..].to_vec(),
+    })
 }
 
 fn assemble(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
@@ -484,6 +469,11 @@ struct SrcBlock {
 }
 
 impl SrcBlock {
+    /// The block's position in the file: `(start, length)`.
+    fn stored(&self) -> (u64, u64) {
+        self.zip.unwrap_or((self.data_offset - HDR, self.len + HDR))
+    }
+
     /// The data block at `addr` with header `header`: uncompressed, or a
     /// `##DZ` block (whose fixed fields are read) replacing a block that
     /// `leaf` accepts.
@@ -500,14 +490,14 @@ impl SrcBlock {
             let info = DzInfo::from_bytes(&reader.read_range(addr, DZ_HEADER_LEN)?)?;
             let org = info.org_block_id();
             return Ok(leaf(org.as_bytes()).map(|kind| SrcBlock {
-                data_offset: addr + DZ_HEADER_LEN,
+                data_offset: addr.saturating_add(DZ_HEADER_LEN),
                 len: info.org_data_length,
                 kind,
                 zip: Some((addr, header.block_len)),
             }));
         }
         Ok(leaf(header.id.as_bytes()).map(|kind| SrcBlock {
-            data_offset: addr + HDR,
+            data_offset: addr.saturating_add(HDR),
             len: header.block_len.saturating_sub(HDR),
             kind,
             zip: None,
@@ -536,7 +526,9 @@ where
         let raw = reader.read_range(addr, block_len)?;
         let data = DzBlock::from_bytes(&raw)?.decompress()?;
         if data.len() as u64 != blk.len {
-            return Err(err(format!("compressed block at {addr:#x} inflates to an unexpected size")));
+            return Err(err(format!(
+                "compressed block at {addr:#x} inflates to an unexpected size"
+            )));
         }
         *cache = Inflated { addr, data };
     }
@@ -580,6 +572,16 @@ impl SrcChannel {
         }
     }
 
+    /// Bytes its column stores per record (see [`OutGroup::data_bytes`]), for
+    /// a channel that [`fits`](Self::fits) in a record.
+    fn stored_len(&self) -> u32 {
+        if self.is_virtual() {
+            0
+        } else {
+            (self.byte_len() as u32).max(1)
+        }
+    }
+
     /// Whether the channel's bytes lie inside a record of `samples` data bytes.
     fn fits(&self, samples: u32) -> bool {
         self.bit_offset <= 7 && self.byte_offset as u64 + self.byte_len() <= samples as u64
@@ -597,8 +599,13 @@ struct SrcGroup {
     inval_bytes: u32,
     name: Option<String>,
     channels: Vec<SrcChannel>,
-    /// Records actually present in the data (filled by `count_records`).
+    /// `cg_cycle_count`: what the group says it has.
+    cycles: u64,
+    /// Records actually present in the data (filled by `count_records`, and
+    /// by `count_unstored_records` for a group whose records have no bytes).
     records: u64,
+    /// Whether stored data confirms `records`.
+    backed: bool,
 }
 
 impl SrcGroup {
@@ -615,7 +622,9 @@ impl SrcGroup {
     }
 
     fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| format!("group@{:#x}", self.cg_addr))
+        self.name
+            .clone()
+            .unwrap_or_else(|| format!("group@{:#x}", self.cg_addr))
     }
 }
 
@@ -672,7 +681,10 @@ where
             groups: Vec::new(),
         };
         if !matches!(src_dg.rec_id_len, 0 | 1 | 2 | 4 | 8) {
-            return Err(err(format!("invalid record id size {} at {dg_addr:#x}", src_dg.rec_id_len)));
+            return Err(err(format!(
+                "invalid record id size {} at {dg_addr:#x}",
+                src_dg.rec_id_len
+            )));
         }
 
         let mut cg_addr = dg.links[1];
@@ -712,7 +724,11 @@ where
             }
             // An ##LD list without ##DI blocks stores no invalidation bytes:
             // every value is valid.
-            let stored_inval = if src_dg.list_data && src_dg.inval_blocks.is_empty() { 0 } else { u32_at(&cg.data, 28) };
+            let stored_inval = if src_dg.list_data && src_dg.inval_blocks.is_empty() {
+                0
+            } else {
+                u32_at(&cg.data, 28)
+            };
             src_dg.groups.push(groups.len());
             groups.push(SrcGroup {
                 dg: dg_index,
@@ -725,15 +741,21 @@ where
                 links: cg.links,
                 name,
                 channels,
+                cycles: u64_at(&cg.data, 8),
                 records: 0,
+                backed: true,
             });
             cg_addr = next_cg;
         }
         if src_dg.list_data && src_dg.rec_id_len != 0 {
-            return Err(err(format!("##LD data at {dg_addr:#x} in a data group with record ids is not supported")));
+            return Err(MdfError::Unsupported(format!(
+                "##LD data at {dg_addr:#x} in a data group with record ids is not supported"
+            )));
         }
         if src_dg.list_data && src_dg.groups.len() != 1 {
-            return Err(err(format!("##LD data at {dg_addr:#x} must belong to exactly one channel group")));
+            return Err(err(format!(
+                "##LD data at {dg_addr:#x} must belong to exactly one channel group"
+            )));
         }
         if src_dg.list_data && !src_dg.inval_blocks.is_empty() {
             // ##DI block i holds the invalidation bytes of ##DV block i.
@@ -742,15 +764,32 @@ where
             let paired = data > 0
                 && inval > 0
                 && src_dg.blocks.len() == src_dg.inval_blocks.len()
-                && src_dg.blocks.iter().zip(&src_dg.inval_blocks).all(|(v, i)| {
-                    v.len % data == 0 && i.len % inval == 0 && v.len / data == i.len / inval
-                });
+                && src_dg
+                    .blocks
+                    .iter()
+                    .zip(&src_dg.inval_blocks)
+                    .all(|(v, i)| v.len % data == 0 && i.len % inval == 0 && v.len / data == i.len / inval);
             if !paired {
-                return Err(err(format!("##LD at {dg_addr:#x}: ##DV and ##DI blocks do not hold the same records")));
+                return Err(err(format!(
+                    "##LD at {dg_addr:#x}: ##DV and ##DI blocks do not hold the same records"
+                )));
             }
         }
         dgs.push(src_dg);
         dg_addr = dg.links[0];
+    }
+    // Groups that share data blocks each get a copy: limit what a small file
+    // can grow to.
+    let blocks = || {
+        dgs.iter()
+            .flat_map(|d| d.blocks.iter().chain(&d.inval_blocks))
+            .map(SrcBlock::stored)
+    };
+    let end = blocks().map(|(at, len)| at.saturating_add(len)).max().unwrap_or(0);
+    if !CopyBudget::new(end).take(blocks().fold(0, |n, (_, len)| n.saturating_add(len))) {
+        return Err(MdfError::Unsupported(
+            "the channel groups share more data blocks than can be copied for each".into(),
+        ));
     }
     Ok(Source { hd, dgs, groups })
 }
@@ -792,7 +831,9 @@ where
             ] {
                 for &l in links {
                     if l == 0 {
-                        return Err(err("##LD with a NIL data or ##DI link is not supported"));
+                        return Err(MdfError::Unsupported(
+                            "##LD with a NIL data or ##DI link is not supported".into(),
+                        ));
                     }
                     let h = read_header(reader, l)?;
                     let leaf = |found: &[u8]| (found == id.as_bytes()).then_some(BlockKind::Dv);
@@ -804,6 +845,8 @@ where
             }
             next = list.next;
         }
+        check_blocks(reader, &out.blocks)?;
+        check_blocks(reader, &out.inval_blocks)?;
         return Ok(out);
     }
     collect_chain(reader, addr, &mut out.blocks, |id| match id {
@@ -811,6 +854,7 @@ where
         b"##DV" => Some(BlockKind::Dv),
         _ => None,
     })?;
+    check_blocks(reader, &out.blocks)?;
     Ok(out)
 }
 
@@ -821,6 +865,7 @@ where
 {
     let mut out = Vec::new();
     collect_chain(reader, addr, &mut out, |id| (id == b"##SD").then_some(BlockKind::Dt))?;
+    check_blocks(reader, &out)?;
     Ok(out)
 }
 
@@ -869,8 +914,31 @@ where
     Ok(())
 }
 
+/// Refuse blocks that lie outside the file or are listed repeatedly: the
+/// output is laid out (and, in memory, allocated) from these lengths before
+/// any data is read. The file's length is not known here, so the last byte the
+/// blocks claim is read instead.
+fn check_blocks<R>(reader: &mut R, blocks: &[SrcBlock]) -> Result<(), MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let end = blocks
+        .iter()
+        .map(|b| b.stored())
+        .map(|(at, len)| at.saturating_add(len))
+        .max();
+    let Some(end) = end.filter(|&e| e > 0) else {
+        return Ok(());
+    };
+    reader.read_range(end - 1, 1)?;
+    check_stored_lengths(blocks.iter().map(|b| b.stored().1), end)
+}
+
 fn unsupported_block(id: &str, addr: u64) -> MdfError {
-    MdfError::BlockIDError { actual: format!("{id} at {addr:#x}"), expected: "a data block".into() }
+    MdfError::BlockIDError {
+        actual: format!("{id} at {addr:#x}"),
+        expected: "a data block".into(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -893,8 +961,15 @@ impl Framing {
         for (pos, &g) in d.groups.iter().enumerate() {
             let grp = &src.groups[g];
             let size = grp.samples as usize + grp.inval_bytes as usize;
-            if !sorted && by_id.insert(grp.record_id, (pos, size, grp.is_vlsd_storage())).is_some() {
-                return Err(err(format!("duplicate record id {} in an unsorted data group", grp.record_id)));
+            if !sorted
+                && by_id
+                    .insert(grp.record_id, (pos, size, grp.is_vlsd_storage()))
+                    .is_some()
+            {
+                return Err(err(format!(
+                    "duplicate record id {} in an unsorted data group",
+                    grp.record_id
+                )));
             }
             if sorted {
                 by_id.insert(0, (pos, size, grp.is_vlsd_storage()));
@@ -903,7 +978,11 @@ impl Framing {
         if !sorted && d.rec_id_len == 0 {
             return Err(err("data group with several channel groups but no record ids"));
         }
-        Ok(Self { id_len: d.rec_id_len as usize, by_id, sorted })
+        Ok(Self {
+            id_len: d.rec_id_len as usize,
+            by_id,
+            sorted,
+        })
     }
 
     /// Length of the record at the start of `buf` and its group position, or
@@ -963,13 +1042,7 @@ impl Framing {
 /// record_without_id)` for each fixed-length record (VLSD storage records are
 /// skipped). Records may straddle data-block boundaries. Returns the record
 /// count per group position.
-fn stream_records<R, F>(
-    reader: &mut R,
-    src: &Source,
-    dg: usize,
-    chunk: usize,
-    mut f: F,
-) -> Result<Vec<u64>, MdfError>
+fn stream_records<R, F>(reader: &mut R, src: &Source, dg: usize, chunk: usize, mut f: F) -> Result<Vec<u64>, MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
     F: FnMut(usize, &[u8]) -> Result<(), MdfError>,
@@ -987,8 +1060,8 @@ where
     let dv_size = first.samples as usize;
     if d.blocks.iter().any(|b| b.kind == BlockKind::Dv) {
         if !framing.sorted || first.inval_bytes != 0 {
-            return Err(err(
-                "##DV data blocks are only supported for sorted groups without invalidation bytes",
+            return Err(MdfError::Unsupported(
+                "##DV data blocks are only supported for sorted groups without invalidation bytes".into(),
             ));
         }
         if dv_size == 0 {
@@ -1067,7 +1140,13 @@ where
     while first < records {
         let n = per_chunk.min(records - first);
         let data = read_stream(reader, &d.blocks, first * data_size, n * data_size, &mut data_cache)?;
-        let bits = read_stream(reader, &d.inval_blocks, first * inval_size, n * inval_size, &mut bits_cache)?;
+        let bits = read_stream(
+            reader,
+            &d.inval_blocks,
+            first * inval_size,
+            n * inval_size,
+            &mut bits_cache,
+        )?;
         for r in 0..n as usize {
             record.clear();
             record.extend_from_slice(&data[r * data_size as usize..(r + 1) * data_size as usize]);
@@ -1160,6 +1239,31 @@ where
     Ok(())
 }
 
+/// Whether the records of group `g` have any bytes.
+fn stores_records(src: &Source, g: &SrcGroup) -> bool {
+    src.dgs[g.dg].rec_id_len > 0 || g.samples > 0 || g.inval_bytes > 0
+}
+
+/// Set the number of records of the groups that store no bytes per record:
+/// their cycle count, by the rule of `RawDataGroup::records`.
+fn count_unstored_records(src: &mut Source) {
+    for i in 0..src.groups.len() {
+        let g = &src.groups[i];
+        if g.is_vlsd_storage() || stores_records(src, g) {
+            continue;
+        }
+        let user = src
+            .groups
+            .iter()
+            .filter(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
+            .map(|u| u.records)
+            .max();
+        let g = &mut src.groups[i];
+        g.records = user.map_or(g.cycles, |records| g.cycles.min(records));
+        g.backed = user.is_some();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Planning
 // ---------------------------------------------------------------------------
@@ -1171,7 +1275,9 @@ struct OutGroup {
     is_time: bool,
     /// Index (into the output groups) of the time group, for signal groups.
     master: Option<usize>,
-    /// Bytes copied from each source record.
+    /// Bytes stored for each record: those of the channel, or one zero byte
+    /// for a channel without any that is not virtual. Its number of records
+    /// is only known from the data.
     data_bytes: u32,
     /// Whether the column keeps an invalidation byte per record (stored in
     /// `##DI` blocks next to the `##DV` values, listed by an `##LD`). Only
@@ -1182,7 +1288,6 @@ struct OutGroup {
     sd_blocks: Vec<SrcBlock>,
     vlsd: bool,
 }
-
 
 /// Decide which output groups to write and which time group each signal uses.
 fn plan_output<R>(
@@ -1212,13 +1317,13 @@ where
     // one pass over the data groups that need either.
     let mut rep: Vec<usize> = (0..src.groups.len()).collect();
     let invalid = prescan(reader, src, &master_of, options.share_identical_time, chunk, &mut rep)?;
-    report.shared_time_groups =
-        (0..src.groups.len()).filter(|&g| master_of[g].is_some() && rep[g] != g).count();
+    report.shared_time_groups = (0..src.groups.len())
+        .filter(|&g| master_of[g].is_some() && rep[g] != g)
+        .count();
 
     let mut out: Vec<OutGroup> = Vec::new();
     let mut time_out: HashMap<usize, usize> = HashMap::new();
-    let addr_to_group: HashMap<u64, usize> =
-        src.groups.iter().enumerate().map(|(i, g)| (g.cg_addr, i)).collect();
+    let addr_to_group: HashMap<u64, usize> = src.groups.iter().enumerate().map(|(i, g)| (g.cg_addr, i)).collect();
 
     for (gi, g) in src.groups.iter().enumerate() {
         if g.is_vlsd_storage() {
@@ -1229,7 +1334,10 @@ where
         let time_src = match master_of[gi] {
             Some(_) => Some(rep[gi]),
             None => {
-                let remote = addr_to_group.get(&g.remote_master_link()).copied().filter(|&m| master_of[m].is_some());
+                let remote = addr_to_group
+                    .get(&g.remote_master_link())
+                    .copied()
+                    .filter(|&m| master_of[m].is_some());
                 match remote {
                     Some(m) if src.groups[m].records == g.records => Some(rep[m]),
                     Some(m) => {
@@ -1255,9 +1363,9 @@ where
                     channel: master_of[t].unwrap(),
                     is_time: true,
                     master: None,
-                    data_bytes: ch.byte_len() as u32, // fits in the u32 record
-                    // A byte-less (virtual) channel has no ##DV stream to pair a ##DI with.
-                    inval: ch.byte_len() > 0 && invalid.contains(&(t, master_of[t].unwrap())),
+                    data_bytes: ch.stored_len(),
+                    // A virtual channel has no ##DV stream to pair a ##DI with.
+                    inval: !ch.is_virtual() && invalid.contains(&(t, master_of[t].unwrap())),
                     records: tg.records,
                     sd_blocks: Vec::new(),
                     vlsd: false,
@@ -1272,23 +1380,35 @@ where
             }
             let label = || format!("{}/{}", g.label(), ch.name.as_deref().unwrap_or("<unnamed>"));
             if !ch.fits(g.samples) {
-                report.skipped_channels.push(format!("{}: lies outside the record", label()));
+                report
+                    .skipped_channels
+                    .push(format!("{}: lies outside the record", label()));
                 continue;
             }
             if ch.is_master() {
-                report.skipped_channels.push(format!("{}: additional master channel", label()));
+                report
+                    .skipped_channels
+                    .push(format!("{}: additional master channel", label()));
                 continue;
             }
             if ch.channel_type == 4 {
                 // Its cn_data link (attachment/stream reference) is not carried over.
-                report.skipped_channels.push(format!("{}: synchronization channels are not supported", label()));
+                report
+                    .skipped_channels
+                    .push(format!("{}: synchronization channels are not supported", label()));
                 continue;
             }
             if ch.links[1] != 0 {
                 let id = read_header(reader, ch.links[1])?.id;
                 if id == "##CA" || id == "##CN" {
-                    let kind = if id == "##CA" { "array (##CA)" } else { "structure (##CN composition)" };
-                    report.skipped_channels.push(format!("{}: {kind} channels are not supported", label()));
+                    let kind = if id == "##CA" {
+                        "array (##CA)"
+                    } else {
+                        "structure (##CN composition)"
+                    };
+                    report
+                        .skipped_channels
+                        .push(format!("{}: {kind} channels are not supported", label()));
                     continue;
                 }
             }
@@ -1311,13 +1431,24 @@ where
                 channel: ci,
                 is_time: false,
                 master,
-                data_bytes: ch.byte_len() as u32,
-                inval: ch.byte_len() > 0 && invalid.contains(&(gi, ci)),
+                data_bytes: ch.stored_len(),
+                inval: !ch.is_virtual() && invalid.contains(&(gi, ci)),
                 records: g.records,
                 sd_blocks,
                 vlsd,
             });
         }
+    }
+    // Their padding is written although no source data confirms the count.
+    let unbacked = out
+        .iter()
+        .filter(|o| o.data_bytes > 0 && !src.groups[o.src_group].backed)
+        .fold(0u64, |n, o| n.saturating_add(o.records));
+    if unbacked > MAX_UNBACKED_RECORDS {
+        return Err(MdfError::InvalidArgument(format!(
+            "refusing to write {unbacked} records without data: the file stores no data that confirms this \
+             count, and at most {MAX_UNBACKED_RECORDS} are written without"
+        )));
     }
     report.time_groups = out.iter().filter(|o| o.is_time).count();
     report.signal_groups = out.len() - report.time_groups;
@@ -1325,9 +1456,7 @@ where
 }
 
 fn has_inval(g: &SrcGroup, ch: &SrcChannel) -> bool {
-    ch.flags & CN_FLAG_ALL_INVALID == 0
-        && ch.flags & CN_FLAG_INVAL_BIT_VALID != 0
-        && (ch.inval_pos / 8) < g.inval_bytes
+    ch.flags & CN_FLAG_ALL_INVALID == 0 && ch.flags & CN_FLAG_INVAL_BIT_VALID != 0 && (ch.inval_pos / 8) < g.inval_bytes
 }
 
 /// `(byte index in the record after the id, bit mask)` of the channel's
@@ -1376,7 +1505,7 @@ where
                 ch.bit_count,
                 ch.byte_len(),
                 ch.flags,
-                ch.links[4], // same conversion block
+                ch.links[4],                                        // same conversion block
                 read_string_block_via_reader(reader, ch.links[6])?, // same unit
                 has_inval(grp, ch),
                 ch.data[..2].to_vec(),
@@ -1418,8 +1547,10 @@ where
         if targets.is_empty() && watch.iter().all(Vec::is_empty) {
             continue;
         }
-        let mut hashers: HashMap<usize, ChunkedHasher> =
-            targets.iter().map(|&(pos, _)| (pos, ChunkedHasher::default())).collect();
+        let mut hashers: HashMap<usize, ChunkedHasher> = targets
+            .iter()
+            .map(|&(pos, _)| (pos, ChunkedHasher::default()))
+            .collect();
         // (byte offset, byte length, invalidation bit) of each master.
         type Span = (usize, usize, Option<(usize, u8)>);
         let spans: HashMap<usize, Span> = targets
@@ -1427,7 +1558,10 @@ where
             .map(|&(pos, g)| {
                 let grp = &src.groups[g];
                 let ch = &grp.channels[master_of[g].unwrap()];
-                (pos, (ch.byte_offset as usize, ch.byte_len() as usize, inval_bit(grp, ch)))
+                (
+                    pos,
+                    (ch.byte_offset as usize, ch.byte_len() as usize, inval_bit(grp, ch)),
+                )
             })
             .collect();
         let mut found: Vec<Vec<usize>> = vec![Vec::new(); d.groups.len()];
@@ -1564,6 +1698,9 @@ fn insert_missing_cc_range(data: &mut Vec<u8>) {
 #[derive(Default)]
 struct Copier {
     memo: HashMap<u64, u64>,
+    /// Bytes copied so far, and the end of the last block copied (in the source).
+    copied: u64,
+    end: u64,
     visiting: HashSet<u64>,
 }
 
@@ -1601,6 +1738,7 @@ impl Copier {
             _ => return Ok(0),
         }
         self.visiting.insert(addr);
+        self.count(addr, HDR + blk.links.len() as u64 * 8 + blk.data.len() as u64)?;
         for l in blk.links.iter_mut() {
             *l = self.copy_inner(reader, buf, *l, depth + 1)?;
         }
@@ -1611,6 +1749,17 @@ impl Copier {
         let out = buf.alloc(&assemble(&blk.id, &blk.links, &blk.data));
         self.memo.insert(addr, out);
         Ok(out)
+    }
+
+    /// Count a copied source block. Blocks do not overlap, so the copies
+    /// cannot exceed the file's length unless block lengths are forged.
+    fn count(&mut self, addr: u64, len: u64) -> Result<(), MdfError> {
+        self.copied = self.copied.saturating_add(len);
+        self.end = self.end.max(addr.saturating_add(len));
+        if self.copied > self.end {
+            return Err(err(format!("block at {addr:#x} overlaps another one")));
+        }
+        Ok(())
     }
 
     /// Copy a `next`-linked `##FH` chain; returns the first and last
@@ -1660,7 +1809,13 @@ impl Geometry {
             t if t <= payload => (t, 1),
             t => (payload, t.div_ceil(payload)),
         };
-        Geometry { block_id: *block_id, block_payload, n_blocks, total_bytes: total, data_addr: 0 }
+        Geometry {
+            block_id: *block_id,
+            block_payload,
+            n_blocks,
+            total_bytes: total,
+            data_addr: 0,
+        }
     }
 
     fn block_addr(&self, i: u64) -> u64 {
@@ -1747,7 +1902,11 @@ where
         ))
         .to_bytes()?,
     );
-    let fh = FileHistoryBlock { comment_addr: fh_md, time_ns: now_ns(), ..Default::default() };
+    let fh = FileHistoryBlock {
+        comment_addr: fh_md,
+        time_ns: now_ns(),
+        ..Default::default()
+    };
     let our_fh = meta.alloc(&fh.to_bytes()?);
     if fh_last != 0 {
         meta.put(fh_last + HDR, &our_fh.to_le_bytes());
@@ -1770,7 +1929,10 @@ where
             *slot = copier.copy(reader, &mut meta, l)?;
         }
         let mut cn_links = [0u64; 5];
-        for (slot, &l) in cn_links.iter_mut().zip(&[ch.links[2], ch.links[3], ch.links[4], ch.links[6], ch.links[7]]) {
+        for (slot, &l) in cn_links
+            .iter_mut()
+            .zip(&[ch.links[2], ch.links[3], ch.links[4], ch.links[6], ch.links[7]])
+        {
             *slot = copier.copy(reader, &mut meta, l)?;
         }
         metas.push(GroupMeta {
@@ -1793,7 +1955,14 @@ where
             let per_block = ((options.block_size / rs.max(1)) / step * step).max(step);
             let values = Geometry::new(b"##DV", rs, out.records, per_block);
             let inval = out.inval.then(|| Geometry::new(b"##DI", 1, out.records, per_block));
-            PlacedGroup { out, per_block, values, inval, sd_addr: 0, sd_len: None }
+            PlacedGroup {
+                out,
+                per_block,
+                values,
+                inval,
+                sd_addr: 0,
+                sd_len: None,
+            }
         })
         .collect();
 
@@ -1853,7 +2022,10 @@ where
 
         let mut dg_data = [0u8; 8];
         dg_data[0] = 0; // record id size
-        meta.put(a.dg, &assemble(b"##DG", &[next_dg, a.cg, data_link, m.dg_comment], &dg_data));
+        meta.put(
+            a.dg,
+            &assemble(b"##DG", &[next_dg, a.cg, data_link, m.dg_comment], &dg_data),
+        );
 
         let mut cg_links = vec![0, a.cn, m.cg_links[0], m.cg_links[1], 0, m.cg_links[2]];
         let mut flags = g.flags & !(CG_FLAG_VLSD | CG_FLAG_REMOTE_MASTER | CG_FLAG_BUS_EVENTS);
@@ -1886,12 +2058,23 @@ where
         cn_data[16..20].copy_from_slice(&0u32.to_le_bytes()); // invalidation bit position
         cn_data[22..24].copy_from_slice(&0u16.to_le_bytes()); // attachment count
         let sd_link = if p.sd_len.is_some() { p.sd_addr } else { 0 };
-        let cn_links = [0, 0, m.cn_links[0], m.cn_links[1], m.cn_links[2], sd_link, m.cn_links[3], m.cn_links[4]];
+        let cn_links = [
+            0,
+            0,
+            m.cn_links[0],
+            m.cn_links[1],
+            m.cn_links[2],
+            sd_link,
+            m.cn_links[3],
+            m.cn_links[4],
+        ];
         meta.put(a.cn, &assemble(b"##CN", &cn_links, &cn_data));
 
         if a.dl != 0 {
             let bytes = match &p.inval {
-                Some(inval) => ListDataBlock::new_equal(p.values.links(), Some(inval.links()), p.per_block).to_bytes()?,
+                Some(inval) => {
+                    ListDataBlock::new_equal(p.values.links(), Some(inval.links()), p.per_block).to_bytes()?
+                }
                 None => DataListBlock::new_equal(p.values.links(), p.values.block_payload).to_bytes()?,
             };
             meta.put(a.dl, &bytes);
@@ -1915,7 +2098,13 @@ where
     let MetaBuf { base, buf } = meta;
     fixed_writes.push((base, buf));
     fixed_writes.extend(tail);
-    Ok(Layout { groups: placed, fixed_writes, copies, metadata_end, file_size })
+    Ok(Layout {
+        groups: placed,
+        fixed_writes,
+        copies,
+        metadata_end,
+        file_size,
+    })
 }
 
 /// Size of the fixed part of an `##AT` data section (flags, creator index,
@@ -1956,6 +2145,9 @@ where
             .ok_or_else(|| err(format!("##AT block at {addr:#x} has an inconsistent link count")))?;
         let fixed_len = header.block_len.min(links_len + AT_FIXED_DATA);
         let mut fixed = reader.read_range(addr, fixed_len)?;
+        // The output is sized before the payload is read: check that it exists.
+        reader.read_range(addr.saturating_add(header.block_len - 1), 1)?;
+        copier.count(addr, header.block_len)?;
         let next = u64_at(&fixed, HDR as usize);
 
         // Referenced metadata (file name, MIME type, comment) first.
@@ -1980,7 +2172,11 @@ where
         prev = Some(writes.len());
         writes.push((out, fixed));
         if header.block_len > fixed_len {
-            copies.push(StreamCopy { from: addr + fixed_len, to: out + fixed_len, len: header.block_len - fixed_len });
+            copies.push(StreamCopy {
+                from: addr + fixed_len,
+                to: out + fixed_len,
+                len: header.block_len - fixed_len,
+            });
         }
         cursor = align8(out + header.block_len);
         addr = next;
@@ -2044,6 +2240,7 @@ struct Extract {
     /// Stream of the values (`None` for a byte-less column).
     stream: Option<usize>,
     offset: usize,
+    /// Bytes in the source record; 0 stands for a column of zero bytes.
     len: usize,
     /// Stream of the invalidation bytes, and the `(byte index in the record
     /// after the id, bit mask)` of the source invalidation bit.
@@ -2071,30 +2268,44 @@ where
     for (dgi, d) in src.dgs.iter().enumerate() {
         let mut streams: Vec<ColumnStream> = Vec::new();
         let mut extracts: Vec<Vec<Extract>> = (0..d.groups.len()).map(|_| Vec::new()).collect();
-        for (pos, &p) in d.groups.iter().enumerate().flat_map(|(pos, &g)| by_src[g].iter().map(move |p| (pos, p))) {
+        for (pos, &p) in d
+            .groups
+            .iter()
+            .enumerate()
+            .flat_map(|(pos, &g)| by_src[g].iter().map(move |p| (pos, p)))
+        {
             let g = &src.groups[p.out.src_group];
             let ch = &g.channels[p.out.channel];
             fn add<'a>(streams: &mut Vec<ColumnStream<'a>>, geom: &'a Geometry) -> usize {
-                streams.push(ColumnStream { geom, written: 0, buf: Vec::new(), cap: 0 });
+                streams.push(ColumnStream {
+                    geom,
+                    written: 0,
+                    buf: Vec::new(),
+                    cap: 0,
+                });
                 streams.len() - 1
             }
             let stream = (p.values.total_bytes > 0).then(|| add(&mut streams, &p.values));
             let inval = match (&p.inval, inval_bit(g, ch)) {
-                (Some(geom), Some((byte, mask))) if geom.total_bytes > 0 => {
-                    Some((add(&mut streams, geom), byte, mask))
-                }
+                (Some(geom), Some((byte, mask))) if geom.total_bytes > 0 => Some((add(&mut streams, geom), byte, mask)),
                 _ => None,
             };
             if stream.is_none() && inval.is_none() {
                 continue;
             }
-            extracts[pos].push(Extract { stream, offset: ch.byte_offset as usize, len: p.out.data_bytes as usize, inval });
+            extracts[pos].push(Extract {
+                stream,
+                offset: ch.byte_offset as usize,
+                len: ch.byte_len() as usize,
+                inval,
+            });
         }
 
         if !streams.is_empty() {
-            let cap = (options.memory_budget / streams.len() as u64)
-                .clamp(MIN_STREAM_BUFFER as u64, (options.block_size.max(MIN_STREAM_BUFFER as u64)).min(1 << 30))
-                as usize;
+            let cap = (options.memory_budget / streams.len() as u64).clamp(
+                MIN_STREAM_BUFFER as u64,
+                (options.block_size.max(MIN_STREAM_BUFFER as u64)).min(1 << 30),
+            ) as usize;
             for s in streams.iter_mut() {
                 s.cap = cap;
                 s.buf.reserve(cap.min(s.geom.total_bytes as usize) + 64);
@@ -2102,7 +2313,12 @@ where
             stream_records(reader, src, dgi, chunk, |pos, rec| {
                 for e in &extracts[pos] {
                     if let Some(s) = e.stream {
-                        streams[s].push(&rec[e.offset..e.offset + e.len], sink)?;
+                        let value = if e.len == 0 {
+                            &[0][..]
+                        } else {
+                            &rec[e.offset..e.offset + e.len]
+                        };
+                        streams[s].push(value, sink)?;
                     }
                     if let Some((s, byte, mask)) = e.inval {
                         streams[s].push(&[u8::from(rec[byte] & mask != 0)], sink)?;
@@ -2110,6 +2326,17 @@ where
                 }
                 Ok(())
             })?;
+            if d.groups.iter().all(|&g| !stores_records(src, &src.groups[g])) {
+                // No record to stream: only the zero bytes of such columns.
+                for s in streams.iter_mut() {
+                    let mut left = s.geom.total_bytes;
+                    while left > 0 {
+                        let n = left.min(MIN_STREAM_BUFFER as u64);
+                        s.push(&[0; MIN_STREAM_BUFFER][..n as usize], sink)?;
+                        left -= n;
+                    }
+                }
+            }
             for s in streams.iter_mut() {
                 s.flush(sink)?;
                 if s.written != s.geom.total_bytes {

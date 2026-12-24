@@ -6,7 +6,7 @@
 //! [`MdfIndex::read`](crate::index::MdfIndex::read),
 //! [`MdfReader::read`](crate::index::MdfReader::read)).
 
-use crate::parsing::decoder::DecodedValue;
+use crate::value::DecodedValue;
 
 /// A channel's samples together with the group's master (time) axis.
 ///
@@ -15,6 +15,7 @@ use crate::parsing::decoder::DecodedValue;
 /// master (a master signal indexes itself). `values` always has one entry per
 /// record (`None` marks an invalid sample), with conversions applied.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Signal {
     /// Channel name.
     pub name: String,

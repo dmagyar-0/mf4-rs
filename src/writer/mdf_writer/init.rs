@@ -2,17 +2,29 @@
 use super::*;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
+use crate::blocks::common::BlockHeader;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
 use crate::blocks::data_group_block::DataGroupBlock;
-use crate::blocks::file_history_block::{file_history_comment, now_ns, FileHistoryBlock};
+use crate::blocks::file_history_block::{FileHistoryBlock, file_history_comment, now_ns};
 use crate::blocks::header_block::HeaderBlock;
-use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::identification_block::IdentificationBlock;
+use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::text_block::TextBlock;
-use crate::blocks::common::BlockHeader;
 
 /// Block id of the writer's own `##FH` entry.
 const FILE_HISTORY_ID: &str = "fh_block";
+
+/// What the writer may choose about a new channel's place in the record.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// The byte offset, when it is 0, and the size, when it is not given.
+    Auto,
+    /// Only the size.
+    OffsetsKept,
+    /// Nothing: the records come from another file.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Copied,
+}
 
 impl MdfWriter {
     /// Initializes a new MDF 4.1 file with identification and header blocks.
@@ -32,10 +44,7 @@ impl MdfWriter {
 
     /// [`MdfWriter::init_mdf_file`], describing the file's creation as
     /// `history_text` in the `##FH` entry's `<TX>` element.
-    pub(crate) fn init_mdf_file_with_history(
-        &mut self,
-        history_text: &str,
-    ) -> Result<(u64, u64), MdfError> {
+    pub(crate) fn init_mdf_file_with_history(&mut self, history_text: &str) -> Result<(u64, u64), MdfError> {
         let id_block = IdentificationBlock::default();
         let id_bytes = id_block.to_bytes()?;
         let id_pos = self.write_block_with_id(&id_bytes, "id_block")?;
@@ -43,12 +52,19 @@ impl MdfWriter {
         // `now_ns` is 0 where no clock is available (wasm32 without the
         // `wasm` feature); set the time with [`MdfWriter::set_start_time`].
         let now = now_ns();
-        let hd_block = HeaderBlock { abs_time: now, ..HeaderBlock::default() };
+        let hd_block = HeaderBlock {
+            abs_time: now,
+            ..HeaderBlock::default()
+        };
         let hd_bytes = hd_block.to_bytes()?;
         let hd_pos = self.write_block_with_id(&hd_bytes, "hd_block")?;
 
         let md_pos = self.write_block(&MetadataBlock::new(&file_history_comment(history_text)).to_bytes()?)?;
-        let fh = FileHistoryBlock { comment_addr: md_pos, time_ns: now, ..Default::default() };
+        let fh = FileHistoryBlock {
+            comment_addr: md_pos,
+            time_ns: now,
+            ..Default::default()
+        };
         self.write_block_with_id(&fh.to_bytes()?, FILE_HISTORY_ID)?;
         // ##HD link 1 (hd_fh_first) is at offset 24 + 1 * 8.
         self.update_block_link("hd_block", 32, FILE_HISTORY_ID)?;
@@ -62,12 +78,12 @@ impl MdfWriter {
         if first == 0 || last == 0 {
             return Ok(());
         }
-        let own = self.get_block_position(FILE_HISTORY_ID).ok_or_else(|| {
-            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
-        })?;
-        let hd = self.get_block_position("hd_block").ok_or_else(|| {
-            MdfError::BlockSerializationError("prepend_file_history: call init_mdf_file first".into())
-        })?;
+        let own = self
+            .get_block_position(FILE_HISTORY_ID)
+            .ok_or_else(|| MdfError::InvalidArgument("prepend_file_history: call init_mdf_file first".into()))?;
+        let hd = self
+            .get_block_position("hd_block")
+            .ok_or_else(|| MdfError::InvalidArgument("prepend_file_history: call init_mdf_file first".into()))?;
         // fh_fh_next of the chain's last entry, then hd_fh_first.
         self.update_link(last + 24, own)?;
         self.update_link(hd + 32, first)
@@ -106,8 +122,7 @@ impl MdfWriter {
 
     /// Adds a data group block to the file and links it from the header block.
     pub fn add_data_group(&mut self, prev_dg_id: Option<&str>) -> Result<String, MdfError> {
-        let dg_count = self.block_positions.keys().filter(|k| k.starts_with("dg_")).count();
-        let dg_id = format!("dg_{}", dg_count);
+        let dg_id = self.next_id("dg");
         let dg_block = DataGroupBlock::default();
         let dg_bytes = dg_block.to_bytes()?;
         let _pos = self.write_block_with_id(&dg_bytes, &dg_id)?;
@@ -135,8 +150,7 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelGroupBlock),
     {
-        let cg_count = self.block_positions.keys().filter(|k| k.starts_with("cg_")).count();
-        let cg_id = format!("cg_{}", cg_count);
+        let cg_id = self.next_id("cg");
 
         let mut cg_block = ChannelGroupBlock::default();
         configure(&mut cg_block);
@@ -163,11 +177,7 @@ impl MdfWriter {
     }
 
     /// Adds a channel group and automatically creates a new data group for it.
-    pub fn add_channel_group_with<F>(
-        &mut self,
-        prev_cg_id: Option<&str>,
-        configure: F,
-    ) -> Result<String, MdfError>
+    pub fn add_channel_group_with<F>(&mut self, prev_cg_id: Option<&str>, configure: F) -> Result<String, MdfError>
     where
         F: FnOnce(&mut ChannelGroupBlock),
     {
@@ -192,8 +202,7 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_value_to_text_conversion")?;
-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
-        let cc_id = format!("cc_{}", cc_count);
+        let cc_id = self.next_id("cc");
 
         let mut refs = Vec::new();
         for (idx, (_, txt)) in mapping.iter().enumerate() {
@@ -212,7 +221,12 @@ impl MdfWriter {
         let vals: Vec<f64> = mapping.iter().map(|(v, _)| *v as f64).collect();
 
         let block = ConversionBlock {
-            header: BlockHeader { id: "##CC".into(), reserved0: 0, block_len: 0, links_nr: 0 },
+            header: BlockHeader {
+                id: "##CC".into(),
+                reserved0: 0,
+                block_len: 0,
+                links_nr: 0,
+            },
             cc_tx_name: None,
             cc_md_unit: None,
             cc_md_comment: None,
@@ -252,10 +266,14 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_linear_conversion")?;
-        let cc_count = self.block_positions.keys().filter(|k| k.starts_with("cc_")).count();
-        let cc_id = format!("cc_{}", cc_count);
+        let cc_id = self.next_id("cc");
         let block = ConversionBlock {
-            header: BlockHeader { id: "##CC".into(), reserved0: 0, block_len: 0, links_nr: 0 },
+            header: BlockHeader {
+                id: "##CC".into(),
+                reserved0: 0,
+                block_len: 0,
+                links_nr: 0,
+            },
             cc_tx_name: None,
             cc_md_unit: None,
             cc_md_comment: None,
@@ -291,7 +309,7 @@ impl MdfWriter {
         if self.open_dts.is_empty() {
             return Ok(());
         }
-        Err(MdfError::BlockSerializationError(format!(
+        Err(MdfError::InvalidArgument(format!(
             "{what} must be called before start_data_block (a data block is open)"
         )))
     }
@@ -301,11 +319,7 @@ impl MdfWriter {
     ///
     /// The MDF 4 specification places the acquisition name link at offset 40
     /// (the third link slot) inside the `##CG` block.
-    pub fn set_channel_group_name(
-        &mut self,
-        cg_id: &str,
-        name: &str,
-    ) -> Result<(), MdfError> {
+    pub fn set_channel_group_name(&mut self, cg_id: &str, name: &str) -> Result<(), MdfError> {
         let tx_id = format!("tx_cg_name_{cg_id}");
         let tx_block = TextBlock::new(name);
         let tx_bytes = tx_block.to_bytes()?;
@@ -318,11 +332,7 @@ impl MdfWriter {
     /// group's `comment_addr`.
     ///
     /// The comment link is at offset 64 inside the `##CG` block.
-    pub fn set_channel_group_comment(
-        &mut self,
-        cg_id: &str,
-        comment: &str,
-    ) -> Result<(), MdfError> {
+    pub fn set_channel_group_comment(&mut self, cg_id: &str, comment: &str) -> Result<(), MdfError> {
         let tx_id = format!("tx_cg_comment_{cg_id}");
         let tx_block = TextBlock::new(comment);
         let tx_bytes = tx_block.to_bytes()?;
@@ -341,7 +351,7 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        self.add_channel_impl(cg_id, prev_cn_id, configure, true)
+        self.add_channel_impl(cg_id, prev_cn_id, configure, Layout::Auto)
     }
 
     /// Like [`add_channel_with`](Self::add_channel_with), but never auto-assigns `byte_offset`: the value
@@ -358,7 +368,20 @@ impl MdfWriter {
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        self.add_channel_impl(cg_id, prev_cn_id, configure, false)
+        self.add_channel_impl(cg_id, prev_cn_id, configure, Layout::OffsetsKept)
+    }
+
+    /// Write `channel` as it is, for records copied from another file: its
+    /// links must point into this file. The signal data link can be patched in
+    /// later.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn add_channel_copy(
+        &mut self,
+        cg_id: &str,
+        prev_cn_id: Option<&str>,
+        channel: ChannelBlock,
+    ) -> Result<String, MdfError> {
+        self.add_channel_impl(cg_id, prev_cn_id, |c| *c = channel, Layout::Copied)
     }
 
     fn add_channel_impl<F>(
@@ -366,22 +389,28 @@ impl MdfWriter {
         cg_id: &str,
         prev_cn_id: Option<&str>,
         configure: F,
-        auto_offset: bool,
+        layout: Layout,
     ) -> Result<String, MdfError>
     where
         F: FnOnce(&mut ChannelBlock),
     {
-        let cn_count = self.block_positions.keys().filter(|k| k.starts_with("cn_")).count();
-        let cn_id = format!("cn_{}", cn_count);
+        let cn_id = self.next_id("cn");
 
         let mut ch = ChannelBlock::default();
         configure(&mut ch);
-        if ch.bit_count == 0 { ch.bit_count = ch.data_type.default_bits(); }
+        let copied = layout == Layout::Copied;
+        if ch.bit_count == 0 && !copied {
+            ch.bit_count = ch.data_type.default_bits();
+        }
         // A VLSD channel's record slot is always a u64 offset into the ##SD
         // stream, regardless of the payload data type.
-        if ch.channel_type == 1 { ch.bit_count = 64; }
+        if ch.channel_type == 1 && !copied {
+            ch.bit_count = 64;
+        }
         if let Some(off) = self.cg_offsets.get_mut(cg_id) {
-            if auto_offset && ch.byte_offset == 0 { ch.byte_offset = *off as u32; }
+            if layout == Layout::Auto && ch.byte_offset == 0 {
+                ch.byte_offset = *off as u32;
+            }
             let used = (ch.bit_offset as usize + ch.bit_count as usize).div_ceil(8);
             // Keep the running offset monotonic so a later auto-placed
             // channel can never overlap an explicitly placed one.
@@ -414,7 +443,10 @@ impl MdfWriter {
         let entry = self.cg_channels.entry(cg_id.to_string()).or_default();
         entry.push(ch.clone());
         let idx = entry.len() - 1;
-        self.cg_channel_ids.entry(cg_id.to_string()).or_default().push(cn_id.clone());
+        self.cg_channel_ids
+            .entry(cg_id.to_string())
+            .or_default()
+            .push(cn_id.clone());
         self.channel_map.insert(cn_id.clone(), (cg_id.to_string(), idx));
 
         match prev_cn_id {
@@ -445,10 +477,11 @@ impl MdfWriter {
 
         if let Some((cg, idx)) = self.channel_map.get(cn_id).cloned()
             && let Some(chs) = self.cg_channels.get_mut(&cg)
-                && let Some(ch) = chs.get_mut(idx) {
-                    ch.channel_type = 2;
-                    ch.sync_type = 1;
-                }
+            && let Some(ch) = chs.get_mut(idx)
+        {
+            ch.channel_type = 2;
+            ch.sync_type = 1;
+        }
         Ok(())
     }
 }

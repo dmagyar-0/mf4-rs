@@ -59,7 +59,8 @@ The codebase is organized into distinct layers:
 - `cut.rs` - Time-based file cutting functionality
 - `merge.rs` - File merging utilities
 - `error.rs` - Centralized error handling
-- `index.rs` - MDF file indexing system for fast metadata-based access
+- `index/` - MDF file indexing system for fast metadata-based access
+- `io/` - Byte-range readers: file, memory map, bytes, cache, HTTP
 - `column.rs` - Streaming conversion to column-oriented MDF 4.20 files optimised for cloud reads
 - `signal.rs` - `Signal` struct pairing channel values with the group's master/time axis
 
@@ -102,7 +103,7 @@ The project includes simplified examples in the `examples/` directory:
 - `cut_file.rs` - Time-based file cutting
 - `visualize_layout.rs` - Dumping the block layout of a file
 - `column_oriented.rs` - Converting a file to the column-oriented MDF 4.20 layout
-- `wasm-smoke/` - Browser smoke test for the WebAssembly bindings
+- `wasm-smoke/` - Early browser smoke test of the WebAssembly build; use the package in `js/` instead
 
 Run them with:
 ```bash
@@ -358,10 +359,8 @@ See [`js/README.md`](js/README.md) for the full API, the writer, remote reads vi
 
 ## Dependencies
 
-- `nom` - Binary parsing combinators
 - `byteorder` - Endianness handling  
 - `memmap2` - Memory-mapped file I/O
-- `meval` - Mathematical expression evaluation for formula conversions
 - `thiserror` - Error handling derive macros
 - `serde` / `serde_json` - JSON serialization for the index system
 

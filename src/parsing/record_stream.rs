@@ -8,13 +8,34 @@
 //! use, so a window only inflates the blocks it touches.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use crate::blocks::common::{BlockHeader, BlockParse};
+use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, check_stored_lengths, data_body};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
+use crate::blocks::dz_block::{DzBlock, HeaderListBlock, InflatedAhead, MAX_DEFLATE_RATIO};
 use crate::error::MdfError;
+
+/// Most records read at once from a group whose count no stored data
+/// confirms: a virtual channel stores nothing, so a file of a few hundred
+/// bytes can claim any number.
+pub(crate) const MAX_UNBACKED_RECORDS: u64 = 1 << 24;
+
+pub(crate) fn unbacked_records_error(count: u64) -> MdfError {
+    MdfError::InvalidArgument(format!(
+        "refusing to read {count} records of a virtual channel at once: the group stores no data \
+         that confirms this count. Read it in record windows of at most {MAX_UNBACKED_RECORDS} records"
+    ))
+}
+
+/// Whether blocks of `stored` bytes in the file confirm that a group has
+/// `records` records. A compressed block's header states its inflated length,
+/// which nothing checks until it is inflated; no more than
+/// [`MAX_DEFLATE_RATIO`] is possible.
+pub(crate) fn confirms_records(records: u64, stored: u64, compressed: bool) -> bool {
+    !compressed || records <= stored.saturating_mul(MAX_DEFLATE_RATIO).max(MAX_UNBACKED_RECORDS)
+}
 
 /// The data section of one data block: a slice of the file, or a `##DZ`
 /// block inflated on first access.
@@ -43,8 +64,8 @@ impl std::ops::Deref for SectionData<'_> {
 }
 
 impl Zipped<'_> {
-    fn error(&self, e: &str) -> MdfError {
-        MdfError::BlockSerializationError(format!("compressed data block at {:#x}: {e}", self.addr))
+    fn error(&self, e: &MdfError) -> MdfError {
+        e.within(format_args!("compressed data block at offset {:#x}", self.addr))
     }
 }
 
@@ -52,31 +73,40 @@ impl Zipped<'_> {
 pub(crate) struct Zipped<'a> {
     block: DzBlock<'a>,
     addr: u64,
-    inflated: OnceLock<Result<Arc<[u8]>, String>>,
+    inflated: OnceLock<Result<Arc<[u8]>, MdfError>>,
 }
 
 impl<'a> Section<'a> {
     /// The data block at `addr`: one with an id in `ids` (`"##DT"`, …), or a
     /// `##DZ` block replacing one of them.
     pub(crate) fn at(mmap: &'a [u8], addr: u64, ids: &[&str]) -> Result<Self, MdfError> {
-        let bytes = block_at(mmap, addr)?;
+        let bytes = bytes_from(mmap, addr, 24)?;
         let header = BlockHeader::from_bytes(bytes)?;
         if header.id == "##DZ" {
             let block = DzBlock::from_bytes(bytes)?;
             block.info().expect_org(ids)?;
-            return Ok(Section::Zipped(Arc::new(Zipped { block, addr, inflated: OnceLock::new() })));
+            return Ok(Section::Zipped(Arc::new(Zipped {
+                block,
+                addr,
+                inflated: OnceLock::new(),
+            })));
         }
         if !ids.contains(&header.id.as_str()) {
-            return Err(MdfError::BlockIDError { actual: header.id, expected: ids.join(" / ") });
+            return Err(MdfError::BlockIDError {
+                actual: header.id,
+                expected: ids.join(" / "),
+            });
         }
-        let data_len = usize::try_from(header.block_len.saturating_sub(24)).unwrap_or(usize::MAX);
-        let data = bytes.get(24..24usize.saturating_add(data_len)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: 24usize.saturating_add(data_len),
-            file: file!(),
-            line: line!(),
-        })?;
+        let data = data_body(&header, bytes)?;
         Ok(Section::Plain(DataBlock { header, data }))
+    }
+
+    /// Length of the block in the file.
+    pub(crate) fn stored_len(&self) -> u64 {
+        match self {
+            Section::Plain(block) => block.header.block_len,
+            Section::Zipped(z) => z.block.header.block_len,
+        }
     }
 
     /// Length of the (original) data section, known without inflating.
@@ -93,9 +123,7 @@ impl<'a> Section<'a> {
     pub(crate) fn bytes(&self) -> Result<&[u8], MdfError> {
         match self {
             Section::Plain(block) => Ok(block.data),
-            Section::Zipped(z) => match z.inflated.get_or_init(|| {
-                z.block.decompress_shared().map_err(|e| e.to_string())
-            }) {
+            Section::Zipped(z) => match z.inflated.get_or_init(|| z.block.decompress_shared()) {
                 Ok(data) => Ok(data),
                 Err(e) => Err(z.error(e)),
             },
@@ -121,9 +149,17 @@ impl<'a> Section<'a> {
                         .block
                         .decompress_shared()
                         .map(SectionData::Inflated)
-                        .map_err(|e| z.error(&e.to_string())),
+                        .map_err(|e| z.error(&e)),
                 }
             }
+        }
+    }
+
+    /// The `##DZ` block of a section that does not keep its inflated data.
+    fn uninflated(&self) -> Option<&Zipped<'a>> {
+        match self {
+            Section::Zipped(z) if z.inflated.get().is_none() => Some(z),
+            _ => None,
         }
     }
 
@@ -134,6 +170,25 @@ impl<'a> Section<'a> {
             Section::Zipped(_) => None,
         }
     }
+}
+
+/// Bytes of records with separate invalidation bytes that are joined at once.
+const JOINED_AT_ONCE: usize = 1 << 18;
+
+/// What copying `sections` takes from the budget for a file: their size in the
+/// file, which all blocks together cannot exceed, or their inflated size when
+/// `copied` has the block already.
+fn copy_cost(sections: &[Section<'_>], copied: &mut HashSet<u64>) -> u64 {
+    sections.iter().fold(0u64, |cost, section| {
+        let address = match section {
+            Section::Plain(block) => block.data.as_ptr() as u64,
+            Section::Zipped(z) => z.block.data.as_ptr() as u64,
+        };
+        cost.saturating_add(match copied.insert(address) {
+            true => section.stored_len(),
+            false => section.len(),
+        })
+    })
 }
 
 /// The data sections of a channel group's data blocks, read as one
@@ -171,8 +226,18 @@ impl<'a> RecordSections<'a> {
             total = total.saturating_add(block.len());
             sections.push(block);
         }
-        let records = if record_size == 0 { 0 } else { total / record_size as u64 };
-        RecordSections { sections, starts, record_size, records, invalidation: None }
+        let records = if record_size == 0 {
+            0
+        } else {
+            total / record_size as u64
+        };
+        RecordSections {
+            sections,
+            starts,
+            record_size,
+            records,
+            invalidation: None,
+        }
     }
 
     /// Records whose data bytes come from `self` and whose invalidation
@@ -199,28 +264,49 @@ impl<'a> RecordSections<'a> {
         }
     }
 
-    /// Inflate every compressed section now and keep it inflated, for
-    /// callers that pass over the stream several times (one pass per
-    /// channel) and would otherwise inflate each block once per pass.
-    pub(crate) fn keep_inflated(&self) -> Result<(), MdfError> {
-        for section in &self.sections {
-            section.bytes()?;
-        }
-        if let Some(inval) = &self.invalidation {
-            inval.keep_inflated()?;
-        }
-        Ok(())
-    }
-
     /// Number of whole records in the stream.
     pub(crate) fn record_count(&self) -> u64 {
         self.records
+    }
+
+    /// Whether the stored blocks confirm that there are `records` records.
+    pub(crate) fn confirms(&self, records: u64) -> bool {
+        let stored = self.sections.iter().fold(0u64, |n, s| n.saturating_add(s.stored_len()));
+        confirms_records(
+            records,
+            stored,
+            self.sections.iter().any(|s| matches!(s, Section::Zipped(_))),
+        )
     }
 
     /// Call `f` with every record of `[start, end)` (clamped to the record
     /// count), in order. Records inside one block are passed as slices of
     /// the file; a record split across blocks is passed reassembled.
     pub(crate) fn for_each(
+        &self,
+        start: u64,
+        end: u64,
+        mut f: impl FnMut(&[u8]) -> Result<(), MdfError>,
+    ) -> Result<(), MdfError> {
+        self.for_each_run(start, end, |run| {
+            run.chunks_exact(self.record_length()).try_for_each(&mut f)
+        })
+    }
+
+    /// Bytes of each record passed on (0 when there are none).
+    pub(crate) fn record_length(&self) -> usize {
+        self.record_size + self.invalidation.as_ref().map_or(0, |i| i.record_size)
+    }
+
+    /// See [`copy_cost`].
+    pub(crate) fn copy_cost(&self, copied: &mut HashSet<u64>) -> u64 {
+        let own = copy_cost(&self.sections, copied);
+        own.saturating_add(self.invalidation.as_ref().map_or(0, |i| i.copy_cost(copied)))
+    }
+
+    /// [`for_each`](Self::for_each), but `f` gets as many whole records at
+    /// once as lie next to each other, at least one.
+    pub(crate) fn for_each_run(
         &self,
         start: u64,
         end: u64,
@@ -233,12 +319,14 @@ impl<'a> RecordSections<'a> {
         if let Some(inval) = &self.invalidation {
             let mut data = RecordCursor::at(self.plain(), start);
             let mut bits = RecordCursor::at(inval.plain(), start);
-            let mut record = Vec::with_capacity(self.record_size + inval.record_size);
-            for _ in start..end {
-                record.clear();
-                data.plain_next(|d| record.extend_from_slice(d)).transpose()?;
-                bits.plain_next(|b| record.extend_from_slice(b)).transpose()?;
-                f(&record)?;
+            let mut joined = Vec::new();
+            for i in start..end {
+                data.plain_next(|d| joined.extend_from_slice(d)).transpose()?;
+                bits.plain_next(|b| joined.extend_from_slice(b)).transpose()?;
+                if joined.len() >= JOINED_AT_ONCE || i + 1 == end {
+                    f(&joined)?;
+                    joined.clear();
+                }
             }
             return Ok(());
         }
@@ -252,10 +340,24 @@ impl<'a> RecordSections<'a> {
         // inflated (a pass over a large group holds one block at a time);
         // one read in part (a window edge, a single-record probe) is.
         let mut current: Option<(usize, SectionData<'a>)> = None;
+        let mut inflated = InflatedAhead::new();
         while pos < end_pos {
             if current.as_ref().is_none_or(|(at, _)| *at != i) {
                 let whole = pos == self.starts[i] && end_pos - pos >= self.sections[i].len();
-                current = Some((i, self.sections[i].data(!whole)?));
+                let data = match (whole, self.sections[i].uninflated()) {
+                    (true, Some(z)) => {
+                        let following = || {
+                            let covered = |&k: &usize| end_pos - self.starts[k] >= self.sections[k].len();
+                            (i + 1..self.starts.partition_point(|&s| s < end_pos))
+                                .take_while(covered)
+                                .map_while(|k| Some(self.sections[k].uninflated()?.block.clone()))
+                        };
+                        let data = inflated.next(&z.block, following);
+                        SectionData::Inflated(data.map_err(|e| z.error(&e))?)
+                    }
+                    _ => self.sections[i].data(!whole)?,
+                };
+                current = Some((i, data));
             }
             let section: &[u8] = &current.as_ref().expect("set above").1;
             let offset = (pos - self.starts[i]) as usize;
@@ -266,8 +368,8 @@ impl<'a> RecordSections<'a> {
                 let wanted = usize::try_from(end_pos - pos).unwrap_or(usize::MAX);
                 let span = available.min(wanted);
                 let whole = span / rs * rs;
-                for record in section[offset..offset + whole].chunks_exact(rs) {
-                    f(record)?;
+                if whole > 0 {
+                    f(&section[offset..offset + whole])?;
                 }
                 carry.extend_from_slice(&section[offset + whole..offset + span]);
                 pos += span as u64;
@@ -315,7 +417,15 @@ impl<'a> RecordCursor<'a> {
         let invalidation = stream.invalidation.take().map(|i| Box::new(Self::at(*i, start)));
         let pos = start.saturating_mul(stream.record_size as u64);
         let section = stream.starts.partition_point(|&s| s <= pos).saturating_sub(1);
-        RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new(), current: None }
+        RecordCursor {
+            stream,
+            next: start,
+            section,
+            buf: Vec::new(),
+            invalidation,
+            joined: Vec::new(),
+            current: None,
+        }
     }
 
     /// `f` applied to the next record, `None` past the last one, or an
@@ -391,7 +501,10 @@ pub(crate) struct RecordCarry {
 
 impl RecordCarry {
     pub(crate) fn new(record_size: usize) -> Self {
-        RecordCarry { record_size, carry: Vec::new() }
+        RecordCarry {
+            record_size,
+            carry: Vec::new(),
+        }
     }
 
     /// Feed the next section; `f` receives whole records only (each slice a
@@ -438,8 +551,12 @@ pub(crate) struct VlsdStream<'a> {
 impl<'a> VlsdStream<'a> {
     /// Locate the signal data a VLSD channel's `data` link points at.
     pub(crate) fn new(mmap: &'a [u8], data_addr: u64) -> Result<Self, MdfError> {
-        let mut stream = VlsdStream { fragments: Vec::new(), starts: Vec::new(), len: 0 };
-        let mut visited = std::collections::HashSet::new();
+        let mut stream = VlsdStream {
+            fragments: Vec::new(),
+            starts: Vec::new(),
+            len: 0,
+        };
+        let mut visited = HashSet::new();
         let mut next = data_addr;
         while next != 0 {
             if !visited.insert(next) {
@@ -447,7 +564,7 @@ impl<'a> VlsdStream<'a> {
                     "cycle detected in VLSD data chain at address {next:#x}"
                 )));
             }
-            let at = block_at(mmap, next)?;
+            let at = bytes_from(mmap, next, 24)?;
             match BlockHeader::from_bytes(at)?.id.as_str() {
                 "##SD" | "##DZ" => {
                     stream.push(Section::at(mmap, next, &["##SD"])?);
@@ -471,7 +588,18 @@ impl<'a> VlsdStream<'a> {
                 }
             }
         }
+        check_stored_lengths(stream.fragments.iter().map(Section::stored_len), mmap.len() as u64)?;
         Ok(stream)
+    }
+
+    /// Length of the stream.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// See [`copy_cost`].
+    pub(crate) fn copy_cost(&self, copied: &mut HashSet<u64>) -> u64 {
+        copy_cost(&self.fragments, copied)
     }
 
     fn push(&mut self, data: Section<'a>) {
@@ -490,7 +618,7 @@ impl<'a> VlsdStream<'a> {
     pub(crate) fn entry_in_file(&self, offset: u64) -> Result<&'a [u8], MdfError> {
         let (index, pos) = self.locate(offset)?;
         let Some(block) = self.fragments[index].as_block() else {
-            return Err(MdfError::BlockSerializationError(
+            return Err(MdfError::Unsupported(
                 "the signal data is compressed (##DZ); read it through Channel / Mdf".to_string(),
             ));
         };
@@ -500,7 +628,7 @@ impl<'a> VlsdStream<'a> {
     /// Fragment index and position in it of virtual `offset`.
     fn locate(&self, offset: u64) -> Result<(usize, usize), MdfError> {
         if offset >= self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD inline offset {offset} is past the end of the {}-byte signal-data stream",
                 self.len
             )));
@@ -520,7 +648,7 @@ impl<'a> VlsdStream<'a> {
         let prefix = self.read(offset, 4)?;
         let len = u32::from_le_bytes(prefix[..].try_into().unwrap()) as u64;
         if offset + 4 + len > self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which runs past the \
                  end of the {}-byte signal-data stream",
                 self.len
@@ -533,7 +661,7 @@ impl<'a> VlsdStream<'a> {
     fn read(&self, from: u64, len: u64) -> Result<Vec<u8>, MdfError> {
         let to = from + len;
         if to > self.len {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {from} is truncated: the {}-byte signal-data stream \
                  ends inside it",
                 self.len
@@ -553,14 +681,14 @@ impl<'a> VlsdStream<'a> {
 
     fn payload(fragment: &[u8], offset: u64, index: usize, pos: usize) -> Result<&[u8], MdfError> {
         let Some(prefix) = fragment.get(pos..pos + 4) else {
-            return Err(MdfError::BlockSerializationError(format!(
+            return Err(MdfError::InvalidFile(format!(
                 "VLSD entry at virtual offset {offset} is truncated: no room for its length \
                  prefix in fragment {index}"
             )));
         };
         let len = u32::from_le_bytes(prefix.try_into().unwrap()) as usize;
         fragment.get(pos + 4..).and_then(|rest| rest.get(..len)).ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
+            MdfError::Unsupported(format!(
                 "VLSD entry at virtual offset {offset} declares length {len} which exceeds \
                  fragment {index} (size {}); RawChannel::records cannot return an entry split \
                  between fragments as one slice — read it through Channel / Mdf",
@@ -568,16 +696,4 @@ impl<'a> VlsdStream<'a> {
             ))
         })
     }
-}
-
-/// The file bytes from `addr` on, or an error when `addr` is past the end.
-fn block_at(mmap: &[u8], addr: u64) -> Result<&[u8], MdfError> {
-    usize::try_from(addr).ok().and_then(|a| mmap.get(a..)).filter(|b| b.len() >= 24).ok_or(
-        MdfError::TooShortBuffer {
-            actual: mmap.len(),
-            expected: (addr as usize).saturating_add(24),
-            file: file!(),
-            line: line!(),
-        },
-    )
 }

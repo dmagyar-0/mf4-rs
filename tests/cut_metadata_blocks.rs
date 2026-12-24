@@ -17,15 +17,15 @@
 
 use std::collections::BTreeMap;
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
 use mf4_rs::blocks::common::{BlockHeader, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::blocks::text_block::TextBlock;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// Hand-serialise a minimal `##SI` source block (3 links, type/bus/flags).
 /// Layout: 24 B header + 3*8 B links + 1+1+1+5 B data/padding = 56 B.
@@ -53,13 +53,7 @@ fn write_tx(w: &mut MdfWriter, id: &str, text: &str) -> Result<u64, MdfError> {
     w.write_block_with_id(&bytes, id)
 }
 
-fn write_si(
-    w: &mut MdfWriter,
-    id: &str,
-    name: &str,
-    path: &str,
-    comment: &str,
-) -> Result<u64, MdfError> {
+fn write_si(w: &mut MdfWriter, id: &str, name: &str, path: &str, comment: &str) -> Result<u64, MdfError> {
     let name_pos = write_tx(w, &format!("{}_name", id), name)?;
     let path_pos = write_tx(w, &format!("{}_path", id), path)?;
     let cmt_pos = write_tx(w, &format!("{}_cmt", id), comment)?;
@@ -69,7 +63,12 @@ fn write_si(
 
 fn write_linear_cc(w: &mut MdfWriter, id: &str, p0: f64, p1: f64) -> Result<u64, MdfError> {
     let cc = ConversionBlock {
-        header: BlockHeader { id: "##CC".into(), reserved0: 0, block_len: 0, links_nr: 0 },
+        header: BlockHeader {
+            id: "##CC".into(),
+            reserved0: 0,
+            block_len: 0,
+            links_nr: 0,
+        },
         cc_tx_name: None,
         cc_md_unit: None,
         cc_md_comment: None,
@@ -149,10 +148,7 @@ fn build_decorated_source(path: &str) -> Result<(), MdfError> {
     for i in 0..10u64 {
         w.write_record(
             &cg0,
-            &[
-                DecodedValue::Float(i as f64 * 0.1),
-                DecodedValue::UnsignedInteger(i),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
         )?;
     }
     w.finish_data_block(&cg0)?;
@@ -189,11 +185,7 @@ fn build_decorated_source(path: &str) -> Result<(), MdfError> {
 
     // Attach a value-to-text conversion via the writer's helper. This
     // produces one ##CC and (mapping.len() + 1) ##TX blocks.
-    w.write_value_to_text_conversion(
-        &[(0, "OFF"), (1, "ON"), (2, "ERROR")],
-        "UNKNOWN",
-        Some(&s1),
-    )?;
+    w.write_value_to_text_conversion(&[(0, "OFF"), (1, "ON"), (2, "ERROR")], "UNKNOWN", Some(&s1))?;
 
     w.start_data_block_for_cg(&cg1, 0)?;
     for i in 0..10u64 {
@@ -285,23 +277,26 @@ fn cut_preserves_all_metadata_blocks() -> Result<(), MdfError> {
     }
     // ##MD: the source's only one is its ##FH comment; the cut keeps that
     // entry and adds its own (one ##FH + ##MD each).
-    assert_eq!(in_hist.get("##MD").copied().unwrap_or(0), 1, "source ##MD = its history comment");
+    assert_eq!(
+        in_hist.get("##MD").copied().unwrap_or(0),
+        1,
+        "source ##MD = its history comment"
+    );
     assert_eq!(in_hist.get("##FH").copied().unwrap_or(0), 1, "source history entries");
-    assert_eq!(out_hist.get("##FH").copied().unwrap_or(0), 2, "cut keeps the history and adds an entry");
+    assert_eq!(
+        out_hist.get("##FH").copied().unwrap_or(0),
+        2,
+        "cut keeps the history and adds an entry"
+    );
     assert_eq!(out_hist.get("##MD").copied().unwrap_or(0), 2);
 
     // No surprise block types: every block type in the output must already
     // be a known MDF block (or have existed in the source).
     let known = [
-        "##ID", "##HD", "##FH", "##DG", "##CG", "##CN", "##DT", "##DL", "##TX", "##MD", "##SI",
-        "##CC", "##SD", "##DV",
+        "##ID", "##HD", "##FH", "##DG", "##CG", "##CN", "##DT", "##DL", "##TX", "##MD", "##SI", "##CC", "##SD", "##DV",
     ];
     for k in out_hist.keys() {
-        assert!(
-            known.contains(&k.as_str()),
-            "unknown block type in cut output: {}",
-            k
-        );
+        assert!(known.contains(&k.as_str()), "unknown block type in cut output: {}", k);
     }
 
     // -------- Semantic round-trip via the parser API --------
@@ -323,10 +318,7 @@ fn cut_preserves_all_metadata_blocks() -> Result<(), MdfError> {
     let val_a = &chs0[1];
     assert_eq!(val_a.name()?.as_deref(), Some("ValA"));
     assert_eq!(val_a.unit()?.as_deref(), Some("degC"));
-    assert_eq!(
-        val_a.comment()?.as_deref(),
-        Some("Engine coolant temperature")
-    );
+    assert_eq!(val_a.comment()?.as_deref(), Some("Engine coolant temperature"));
     let val_a_src = val_a.source()?.expect("ValA source survived");
     assert_eq!(val_a_src.name.as_deref(), Some("TempSensor"));
     assert_eq!(val_a_src.path.as_deref(), Some("/sensor/temp"));

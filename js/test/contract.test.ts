@@ -476,6 +476,25 @@ test("golden dump matches the other languages", async () => {
   }
 });
 
+// The stored records count, not the group's cycle count, which is 0 in a
+// recording that was never finished: only `recordCount` differs.
+test("golden reads match without cycle counts", async () => {
+  const bytes = buildScenarioFile();
+  for (let at = 0; at < bytes.length - 104; at += 8) {
+    if (String.fromCharCode(...bytes.subarray(at, at + 4)) === "##CG") bytes.fill(0, at + 80, at + 88);
+  }
+  const expected = golden as Record<string, Record<string, Record<string, Json>>>;
+  const lazy = await MdfIndex.fromRangeSource(new BytesRangeSource(bytes));
+  for (const reader of [Mdf.fromBytes(bytes), MdfIndex.fromBytes(bytes), lazy]) {
+    const actual = (await dump(reader)) as typeof expected;
+    for (const part of ["reads", "read_many"]) assert.deepEqual(actual[part], expected[part], part);
+    for (const [name, answers] of Object.entries(expected["channels"]!)) {
+      assert.deepEqual(actual["channels"]![name]!["time_range"], answers["time_range"], name);
+    }
+    reader.dispose();
+  }
+});
+
 test("group takes a name or a position in groups()", async () => {
   const bytes = buildScenarioFile();
   for (const reader of [Mdf.fromBytes(bytes), MdfIndex.fromBytes(bytes)]) {

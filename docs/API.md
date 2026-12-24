@@ -22,7 +22,10 @@ fails when a binding and the contract disagree (see [Keeping it in sync](#keepin
    `float64` numbers** (invalid or non-numeric samples are `NaN`).
 5. **One error rule.** Metadata lookups (`group`, `channel`) return *nothing*
    for an unknown name. Data operations (`read`, `values`, `time_range`,
-   `conversion`, `byte_ranges`) fail with a *channel not found* error.
+   `conversion`, `byte_ranges`) fail with a *channel not found* error. In Rust
+   the other failures have kinds too: `MdfError::InvalidFile`, `InvalidIndex`,
+   `Unsupported`, `InvalidArgument`, `Http` (with the status), `Json` and
+   `IOError`; Python and TypeScript report them as one error with the same text.
 
 The only differences between languages are the ones the language forces:
 
@@ -105,7 +108,7 @@ const lazySpeed = await index.read("Speed");               // range requests hap
 
 | Contract | `Mdf` | `MdfIndex` | Notes |
 |---|---|---|---|
-| `from_file(path)` | ✓ | ✓ | TypeScript: Node only. For `MdfIndex` the file becomes the source. |
+| `from_file(path)` | ✓ | ✓ | TypeScript: Node only. For `MdfIndex` the file becomes the source. Rust and Python map the file into memory: it must not be modified or truncated while the `Mdf` is open or an index reads it (values can change, and a truncation can terminate the process). Replacing it by a rename is safe. |
 | `from_bytes(data)` | ✓ | ✓ | Python and Rust `MdfIndex`: no source is attached; TypeScript binds the bytes as the source. |
 | `from_url(url)` | ✓ downloads the whole file | ✓ fetches **only metadata**; the URL becomes the source | Rust needs the `http` feature. |
 | `from_json(json)` | | ✓ | Reload a serialised index. The source is not part of the JSON. |
@@ -325,7 +328,7 @@ and `finalize()` closes it. TypeScript runs in wasm without a filesystem:
 | | `add_linear_conversion(channel, offset, factor)` | `physical = offset + factor * raw`. |
 | | `add_value_to_text_conversion(channel, mapping, default_text)` | `mapping` is a list of `(raw integer, text)` pairs. |
 | | `add_attachment(file_name, data, mime_type?, comment?, compress?)` → index | Embed a file (with its MD5 checksum; zlib-compressed when `compress`, default `false`). Any time after `init_mdf_file` while no data block is open. Returns its index in `attachments`. Rust takes every argument explicitly (`mime_type` / `comment` as `Option<&str>`, `compress` as `bool`); TypeScript takes `{ mimeType, comment, compress }` as a third argument. |
-| 4 | `start_data_block(group)` | After all channels and conversions of the group. |
+| 4 | `start_data_block(group)` | After all channels and conversions of the group. Several groups may be open and written in turn; write batches then, because each switch starts a new block in the file. |
 | | `write_record(group, values)` | One value per channel, in the order the channels were added. |
 | | `write_columns(group, columns)` | Many records at once: one typed array per channel. The fast path. |
 | | `finish_data_block(group)` | |
@@ -369,9 +372,9 @@ w.finalize()
 | Contract | Rust | Python | TypeScript | |
 |---|---|---|---|---|
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
-| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose time lies in `[start, end]` seconds. Attachments are kept whole. |
+| `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. |
 | `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). |
-| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined. Both files' attachments are kept, an identical one once. |
+| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
 `to_column_oriented` options are `block_size`, `memory_budget`,
@@ -382,6 +385,10 @@ axes); the report has
 takes and returns bytes (`toColumnOriented(bytes, options)` →
 `{ bytes, report }`), with `toColumnOrientedFile` (Node) and
 `toColumnOrientedStream` for files too large to hold in memory.
+
+The path-based tools write a temporary file next to the output and rename it
+when it is complete, so the output may be one of the inputs, and a failed call
+leaves an existing output file as it was.
 
 The cut, merge and layout tools are path-based and not part of the TypeScript
 package.
@@ -433,8 +440,8 @@ Two things are checked, by one test file per language:
 To change the API:
 
 1. Edit `api-contract.json` and this page.
-2. Implement the change in Rust (`src/api/mdf.rs`, `src/index.rs`, `src/writer/mdf_writer/simple.rs`, `src/types.rs`).
-3. Mirror it in `src/python.rs` (then regenerate the stubs: `cargo run --features pyo3 --bin stub_gen`) and in `src/wasm.rs` + `js/src/`.
+2. Implement the change in Rust (`src/api/mdf.rs`, `src/index/`, `src/writer/mdf_writer/simple.rs`, `src/types.rs`).
+3. Mirror it in `src/python.rs` (then regenerate the stubs: `cargo run --features stubs --bin stub_gen`) and in `src/wasm.rs` + `js/src/`.
 4. Run the three tests. A name that exists in only one language must be listed under that language's `extra`, or the tests fail.
 5. If answers change on purpose, regenerate the golden file with `UPDATE_GOLDEN=1 cargo test --test api_contract` — the Python and TypeScript tests must then match it without further changes. New behaviour deserves a new case in `scenario.json`.
 

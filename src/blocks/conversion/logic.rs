@@ -1,8 +1,8 @@
+use super::{bitfield, linear, table_lookup, text};
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::blocks::conversion::types::ConversionType;
 use crate::error::MdfError;
-use crate::parsing::decoder::DecodedValue;
-use super::{linear, table_lookup, text, bitfield};
+use crate::value::DecodedValue;
 
 impl ConversionBlock {
     /// Applies the conversion formula to a decoded channel value.
@@ -17,12 +17,7 @@ impl ConversionBlock {
     ///
     /// # Returns
     /// A DecodedValue where numeric conversion types yield a Float and string conversion types yield a String.
-    pub fn apply_decoded(
-        &self,
-        value: DecodedValue,
-        file_data: &[u8],
-    ) -> Result<DecodedValue, MdfError> {
-        
+    pub fn apply_decoded(&self, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
         match self.cc_type {
             ConversionType::Identity => Ok(value),
             ConversionType::Linear => linear::apply_linear(self, value),
@@ -39,5 +34,4 @@ impl ConversionBlock {
             ConversionType::Unknown(_) => Ok(value),
         }
     }
-
 }

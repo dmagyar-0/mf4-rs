@@ -1,8 +1,8 @@
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 
 /// Build an MDF file containing a VLSD ("signal-based") byte channel using
 /// the lower-level writer APIs, then cut a sub-window and verify the kept
@@ -41,9 +41,7 @@ fn cut_preserves_vlsd_byte_channel() -> Result<(), MdfError> {
     // records: time + the VLSD slot (offset of the entry) and one
     // variable-length payload per record.
     writer.start_data_block_for_cg_raw(
-        &cg_id,
-        /* record_id_len */ 0,
-        /* data_bytes */ 16, // 8 (time) + 8 (vlsd slot)
+        &cg_id, /* record_id_len */ 0, /* data_bytes */ 16, // 8 (time) + 8 (vlsd slot)
         /* invalidation_bytes */ 0,
     )?;
     writer.start_signal_data_block(&vlsd_id)?;
@@ -81,12 +79,7 @@ fn cut_preserves_vlsd_byte_channel() -> Result<(), MdfError> {
     }
 
     // Cut [0.2, 0.6] — should keep records 2..=6 with their VLSD entries.
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.2,
-        0.6,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.2, 0.6)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let groups = mdf.channel_groups();
@@ -189,12 +182,7 @@ fn cut_rewrites_vlsd_inline_offsets() -> Result<(), MdfError> {
     writer.finalize()?;
 
     // Cut [0.2, 0.5] -> keep records 2..=5.
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.2,
-        0.5,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.2, 0.5)?;
 
     // Sanity: mf4-rs still reads the cut file correctly.
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
@@ -238,16 +226,14 @@ fn cut_rewrites_vlsd_inline_offsets() -> Result<(), MdfError> {
     assert_eq!(dt_data.len() / 16, 4, "expected 4 kept records");
 
     let mut expected_offset: u64 = 0;
-    for (i, rec) in dt_data.chunks_exact(16).enumerate() {
+    for (i, rec) in dt_data.as_chunks::<16>().0.iter().enumerate() {
         let slot = u64::from_le_bytes(rec[8..16].try_into().unwrap());
         assert_eq!(
             slot, expected_offset,
             "kept record {}: inline VLSD slot = 0x{:x}, expected 0x{:x}",
             i, slot, expected_offset
         );
-        expected_offset = expected_offset
-            .checked_add(4 + expected[i].len() as u64)
-            .unwrap();
+        expected_offset = expected_offset.checked_add(4 + expected[i].len() as u64).unwrap();
     }
 
     std::fs::remove_file(input)?;
@@ -287,7 +273,13 @@ fn cut_preserves_empty_vlsd_payloads() -> Result<(), MdfError> {
 
     // Record indices 1, 3 carry empty payloads; the rest carry data.
     let payloads: Vec<Vec<u8>> = (0..6u64)
-        .map(|i| if i == 1 || i == 3 { Vec::new() } else { vec![i as u8; (i + 1) as usize] })
+        .map(|i| {
+            if i == 1 || i == 3 {
+                Vec::new()
+            } else {
+                vec![i as u8; (i + 1) as usize]
+            }
+        })
         .collect();
     let mut offset = 0u64;
     for i in 0..6u64 {
@@ -303,12 +295,7 @@ fn cut_preserves_empty_vlsd_payloads() -> Result<(), MdfError> {
     writer.finalize()?;
 
     // Cut [0.1, 0.4] — kept indices 1..=4 = empty, full, empty, full.
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.1,
-        0.4,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.1, 0.4)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let chs = mdf.channel_groups()[0].channels();

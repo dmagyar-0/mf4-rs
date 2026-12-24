@@ -2,18 +2,21 @@
 //! and the index, output layout, streaming under a tiny memory budget, shared
 //! time channels, unsorted input, and range-request counts for cloud reads.
 
+mod common;
+
+use common::{cn_data, raw_block};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::column::{to_column_oriented, to_column_oriented_bytes, ColumnOptions, ColumnReport};
-use mf4_rs::error::MdfError;
+use mf4_rs::column::{ColumnOptions, ColumnReport, to_column_oriented, to_column_oriented_bytes};
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::signal::Signal;
-use mf4_rs::writer::MdfWriter;
 
 const FAST: usize = 20_000;
 const SLOW: usize = 1_000;
@@ -193,7 +196,10 @@ fn signals_via_mdf(path: &Path) -> Result<BTreeMap<String, Signal>, MdfError> {
 fn signals_via_index(index: &MdfIndex) -> Result<BTreeMap<String, Signal>, MdfError> {
     let mut out = BTreeMap::new();
     for (g, c) in CHANNELS {
-        out.insert(format!("{g}/{c}"), index.read(c, &mf4_rs::ReadOptions::new().group(*g))?);
+        out.insert(
+            format!("{g}/{c}"),
+            index.read(c, &mf4_rs::ReadOptions::new().group(*g))?,
+        );
     }
     Ok(out)
 }
@@ -238,11 +244,19 @@ fn fixture(options: &ColumnOptions) -> Result<Fixture, MdfError> {
     let column = dir.path().join("column.mf4");
     build_source(&source)?;
     let report = to_column_oriented(&source, &column, options)?;
-    Ok(Fixture { _dir: dir, source, column, report })
+    Ok(Fixture {
+        _dir: dir,
+        source,
+        column,
+        report,
+    })
 }
 
 fn small_blocks() -> ColumnOptions {
-    ColumnOptions { block_size: 16 * 1024, ..Default::default() }
+    ColumnOptions {
+        block_size: 16 * 1024,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -254,15 +268,25 @@ fn column_file_reads_back_identically() -> Result<(), MdfError> {
     let flag = &expected["Engine/Flag"].values;
     assert_eq!(flag[0], Some(DecodedValue::UnsignedInteger(1)));
     assert_eq!(flag[1], Some(DecodedValue::UnsignedInteger(0)));
-    assert_eq!(expected["Engine/Gear"].values[2], Some(DecodedValue::String("R".into())));
+    assert_eq!(
+        expected["Engine/Gear"].values[2],
+        Some(DecodedValue::String("R".into()))
+    );
     assert_eq!(expected["Body/Temp"].values[3], None, "invalid sample");
-    assert_eq!(expected["Body/Name"].values[2], Some(DecodedValue::String("name-26".into())));
+    assert_eq!(
+        expected["Body/Name"].values[2],
+        Some(DecodedValue::String("name-26".into()))
+    );
     assert!(expected["Untimed/Counter"].timestamps.is_empty());
 
     // Normal (mmap) reader.
     assert_same(&expected, &signals_via_mdf(&f.column)?, "MDF reader");
     // Index built from the local file.
-    assert_same(&expected, &signals_via_index(&MdfIndex::from_file(f.column.to_str().unwrap())?)?, "index");
+    assert_same(
+        &expected,
+        &signals_via_index(&MdfIndex::from_file(f.column.to_str().unwrap())?)?,
+        "index",
+    );
     // Index built with range reads only (the cloud path), read through the file.
     let size = std::fs::metadata(&f.column)?.len();
     let mut reader = mf4_rs::index::FileRangeReader::new(f.column.to_str().unwrap())?;
@@ -276,14 +300,26 @@ fn column_file_reads_back_identically() -> Result<(), MdfError> {
 
     // read_many gives the same signals, through every reader.
     let mdf = Mdf::from_file(f.column.to_str().unwrap())?;
-    assert_same(&expected, &signals_via_read_many(|n, o| mdf.read_many(n, o))?, "Mdf::read_many");
-    assert_same(&expected, &signals_via_read_many(|n, o| reloaded.read_many(n, o))?, "MdfIndex::read_many");
+    assert_same(
+        &expected,
+        &signals_via_read_many(|n, o| mdf.read_many(n, o))?,
+        "Mdf::read_many",
+    );
+    assert_same(
+        &expected,
+        &signals_via_read_many(|n, o| reloaded.read_many(n, o))?,
+        "MdfIndex::read_many",
+    );
     let window = mf4_rs::ReadOptions::new().group("Engine").time(Some(10.0), Some(20.5));
     let names = ["Speed", "Time", "Gear", "Speed"];
     let many = reloaded.read_many(&names, &window)?;
     for (name, sig) in names.iter().zip(&many) {
         let one = mdf.read(name, &window)?;
-        assert_eq!((&sig.values, &sig.timestamps), (&one.values, &one.timestamps), "windowed read_many {name}");
+        assert_eq!(
+            (&sig.values, &sig.timestamps),
+            (&one.values, &one.timestamps),
+            "windowed read_many {name}"
+        );
     }
     assert_eq!(many[0].values.len(), 1051);
     Ok(())
@@ -303,7 +339,10 @@ fn untimed_column_groups_match_the_source_group() -> Result<(), MdfError> {
         w.add_int_channel(&g, &format!("{name}2"))?;
         w.start_data_block(&g)?;
         for i in 0..50u64 {
-            w.write_record(&g, &[DecodedValue::UnsignedInteger(i), DecodedValue::UnsignedInteger(2 * i)])?;
+            w.write_record(
+                &g,
+                &[DecodedValue::UnsignedInteger(i), DecodedValue::UnsignedInteger(2 * i)],
+            )?;
         }
         w.finish_data_block(&g)?;
     }
@@ -320,7 +359,10 @@ fn untimed_column_groups_match_the_source_group() -> Result<(), MdfError> {
         assert_eq!(index.group(name)?.as_ref(), Some(&expected), "index group {name}");
     }
     let values = |m: &Mdf| -> Result<Vec<Vec<f64>>, MdfError> {
-        Ok(m.read_many(&["U1", "V2"], None)?.iter().map(|s| s.values_f64()).collect())
+        Ok(m.read_many(&["U1", "V2"], None)?
+            .iter()
+            .map(|s| s.values_f64())
+            .collect())
     };
     assert_eq!(values(&col)?, values(&src)?);
     Ok(())
@@ -331,14 +373,25 @@ fn untimed_column_groups_match_the_source_group() -> Result<(), MdfError> {
 #[test]
 fn column_groups_match_the_source_groups() -> Result<(), MdfError> {
     for sharing in [true, false] {
-        let f = fixture(&ColumnOptions { share_identical_time: sharing, ..small_blocks() })?;
+        let f = fixture(&ColumnOptions {
+            share_identical_time: sharing,
+            ..small_blocks()
+        })?;
         let source = Mdf::from_file(f.source.to_str().unwrap())?;
         let column = Mdf::from_file(f.column.to_str().unwrap())?;
         let index = MdfIndex::from_file(f.column.to_str().unwrap())?;
         for name in ["Engine", "Body", "Slow", "Untimed"] {
             let expected = source.group(name)?.expect(name);
-            assert_eq!(column.group(name)?.as_ref(), Some(&expected), "Mdf group {name} (sharing {sharing})");
-            assert_eq!(index.group(name)?.as_ref(), Some(&expected), "index group {name} (sharing {sharing})");
+            assert_eq!(
+                column.group(name)?.as_ref(),
+                Some(&expected),
+                "Mdf group {name} (sharing {sharing})"
+            );
+            assert_eq!(
+                index.group(name)?.as_ref(),
+                Some(&expected),
+                "index group {name} (sharing {sharing})"
+            );
             for channel in &expected.channel_names {
                 let want = source.channel(channel, Some(name))?;
                 assert_eq!(column.channel(channel, Some(name))?, want, "{name}/{channel}");
@@ -380,16 +433,28 @@ fn column_file_structure_and_sharing() -> Result<(), MdfError> {
             assert_eq!(raw.block.master_cg_addr, 0);
         } else {
             assert_ne!(raw.block.flags & mf4_rs::column::CG_FLAG_REMOTE_MASTER, 0);
-            assert!(time_cg_addrs.contains(&raw.block.master_cg_addr), "master link points at a time group");
+            assert!(
+                time_cg_addrs.contains(&raw.block.master_cg_addr),
+                "master link points at a time group"
+            );
         }
         // Single-column records: just the channel's bytes (its invalidation
         // byte, if any, lives in a separate ##DI block).
         assert_eq!(ch.block().byte_offset, 0);
     }
     // Body's signals reference Engine's time group.
-    let body_temp = groups.iter().find(|g| g.channels()[0].name().ok().flatten().as_deref() == Some("Temp")).unwrap();
-    let engine_time = groups.iter().find(|g| g.name().ok().flatten().as_deref() == Some("Engine") && g.channels()[0].block().channel_type == 2).unwrap();
-    assert_eq!(body_temp.raw_channel_group().block.master_cg_addr, engine_time.raw_channel_group().addr);
+    let body_temp = groups
+        .iter()
+        .find(|g| g.channels()[0].name().ok().flatten().as_deref() == Some("Temp"))
+        .unwrap();
+    let engine_time = groups
+        .iter()
+        .find(|g| g.name().ok().flatten().as_deref() == Some("Engine") && g.channels()[0].block().channel_type == 2)
+        .unwrap();
+    assert_eq!(
+        body_temp.raw_channel_group().block.master_cg_addr,
+        engine_time.raw_channel_group().addr
+    );
     assert_eq!(body_temp.raw_channel_group().block.invalidation_bytes_nr, 1);
 
     // Version 4.20.
@@ -402,22 +467,41 @@ fn column_file_structure_and_sharing() -> Result<(), MdfError> {
     let layout = FileLayout::from_file(f.column.to_str().unwrap())?;
     // Remote-master groups show their 7th link.
     assert_eq!(
-        layout.blocks.iter().filter(|b| b.links.iter().any(|l| l.name == "master_cg_addr" && l.target != 0)).count(),
+        layout
+            .blocks
+            .iter()
+            .filter(|b| b.links.iter().any(|l| l.name == "master_cg_addr" && l.target != 0))
+            .count(),
         r.signal_groups - 1, // all but Untimed/Counter
     );
     let data_ids = ["##DV", "##DI", "##DT", "##SD"];
     for b in &layout.blocks {
         if data_ids.contains(&b.block_type.as_str()) {
-            assert!(b.offset >= r.metadata_size, "{} at {} inside metadata", b.block_type, b.offset);
+            assert!(
+                b.offset >= r.metadata_size,
+                "{} at {} inside metadata",
+                b.block_type,
+                b.offset
+            );
         } else {
-            assert!(b.end_offset <= r.metadata_size, "{} at {} after metadata end {}", b.block_type, b.offset, r.metadata_size);
+            assert!(
+                b.end_offset <= r.metadata_size,
+                "{} at {} after metadata end {}",
+                b.block_type,
+                b.offset,
+                r.metadata_size
+            );
         }
     }
     let index = MdfIndex::from_file(f.column.to_str().unwrap())?;
     let mut multi_block = 0;
     for g in &index.channel_groups {
         for pair in g.data_blocks.windows(2) {
-            assert_eq!(pair[1].file_offset, pair[0].file_offset + pair[0].size, "blocks of one signal are contiguous");
+            assert_eq!(
+                pair[1].file_offset,
+                pair[0].file_offset + pair[0].size,
+                "blocks of one signal are contiguous"
+            );
         }
         if g.data_blocks.len() > 1 {
             multi_block += 1;
@@ -435,20 +519,27 @@ fn column_file_structure_and_sharing() -> Result<(), MdfError> {
 fn streaming_with_tiny_budget_and_chunks_matches() -> Result<(), MdfError> {
     let options = ColumnOptions {
         block_size: 1000, // not a multiple of any record size
-        memory_budget: 1,  // forces the 4 KiB minimum per-channel buffer
+        memory_budget: 1, // forces the 4 KiB minimum per-channel buffer
         read_chunk_size: 1,
         share_identical_time: true,
     };
     let f = fixture(&options)?;
     let expected = signals_via_mdf(&f.source)?;
     assert_same(&expected, &signals_via_mdf(&f.column)?, "tiny budget");
-    assert_same(&expected, &signals_via_index(&MdfIndex::from_file(f.column.to_str().unwrap())?)?, "tiny budget index");
+    assert_same(
+        &expected,
+        &signals_via_index(&MdfIndex::from_file(f.column.to_str().unwrap())?)?,
+        "tiny budget index",
+    );
     Ok(())
 }
 
 #[test]
 fn sharing_can_be_disabled() -> Result<(), MdfError> {
-    let options = ColumnOptions { share_identical_time: false, ..Default::default() };
+    let options = ColumnOptions {
+        share_identical_time: false,
+        ..Default::default()
+    };
     let f = fixture(&options)?;
     assert_eq!(f.report.time_groups, 3);
     assert_eq!(f.report.shared_time_groups, 0);
@@ -482,9 +573,13 @@ fn in_memory_conversion_matches_file_conversion() -> Result<(), MdfError> {
 }
 
 #[test]
-fn rejects_same_input_and_output() -> Result<(), MdfError> {
+fn the_output_may_be_the_input() -> Result<(), MdfError> {
     let f = fixture(&ColumnOptions::default())?;
-    assert!(to_column_oriented(&f.source, &f.source, &ColumnOptions::default()).is_err());
+    to_column_oriented(&f.source, &f.source, &ColumnOptions::default())?;
+    // Identical apart from the file-history timestamp.
+    let (own, other) = (std::fs::read(&f.source)?, std::fs::read(&f.column)?);
+    assert_eq!(own.len(), other.len());
+    assert!(own.iter().zip(&other).filter(|(a, b)| a != b).count() <= 8);
     Ok(())
 }
 
@@ -509,9 +604,21 @@ fn wrong_block_sizes_use_the_header_and_wrong_offsets_error() -> Result<(), MdfE
         b.size = (b.size as i64 + delta) as u64;
         for mut reloaded in [wrong.clone(), MdfIndex::from_json(&wrong.to_json()?)?] {
             reloaded.set_source(path);
-            assert_eq!(reloaded.read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?.values, expected.values, "size {delta:+}");
+            assert_eq!(
+                reloaded
+                    .read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?
+                    .values,
+                expected.values,
+                "size {delta:+}"
+            );
             let mut bound = reloaded.open(mf4_rs::index::FileRangeReader::new(path)?);
-            assert_eq!(bound.read("Speed", &mf4_rs::ReadOptions::new().group("Engine")).map(|s| s.values)?, expected.values, "size {delta:+} (range reader)");
+            assert_eq!(
+                bound
+                    .read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))
+                    .map(|s| s.values)?,
+                expected.values,
+                "size {delta:+} (range reader)"
+            );
         }
     }
 
@@ -519,10 +626,17 @@ fn wrong_block_sizes_use_the_header_and_wrong_offsets_error() -> Result<(), MdfE
     let mut wrong = index.clone();
     wrong.channel_groups[g].data_blocks[1].file_offset += 8;
     wrong.set_source(path);
-    let err = wrong.read("Speed", &mf4_rs::ReadOptions::new().group("Engine")).unwrap_err();
+    let err = wrong
+        .read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))
+        .unwrap_err();
     assert!(err.to_string().contains("rebuild the index"), "{err}");
     let mut bound = wrong.open(mf4_rs::index::FileRangeReader::new(path)?);
-    assert!(bound.read("Speed", &mf4_rs::ReadOptions::new().group("Engine")).map(|s| s.values).is_err());
+    assert!(
+        bound
+            .read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))
+            .map(|s| s.values)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -604,13 +718,22 @@ fn single_signal_cloud_read_needs_few_requests() -> Result<(), MdfError> {
         })?;
     }
     w.start_data_block_for_cg(&cg, 0)?;
-    let cols: Vec<Vec<f64>> = (0..9).map(|k| (0..n).map(|i| i as f64 * 0.001 + k as f64).collect()).collect();
+    let cols: Vec<Vec<f64>> = (0..9)
+        .map(|k| (0..n).map(|i| i as f64 * 0.001 + k as f64).collect())
+        .collect();
     let refs: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
     w.write_columns_f64(&cg, &refs)?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
-    let report = to_column_oriented(&source, &column, &ColumnOptions { block_size: 512 * 1024, ..Default::default() })?;
+    let report = to_column_oriented(
+        &source,
+        &column,
+        &ColumnOptions {
+            block_size: 512 * 1024,
+            ..Default::default()
+        },
+    )?;
     assert!(report.metadata_size < 64 * 1024, "{report:?}");
 
     let (row, row_sig) = cloud_requests(&source, "G", "S5")?;
@@ -642,33 +765,6 @@ fn single_signal_cloud_read_needs_few_requests() -> Result<(), MdfError> {
 // Unsorted input (hand-built: the writer only produces sorted files)
 // ---------------------------------------------------------------------------
 
-fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
-    let len = 24 + links.len() * 8 + data.len();
-    let mut b = Vec::new();
-    b.extend_from_slice(id);
-    b.extend_from_slice(&[0; 4]);
-    b.extend_from_slice(&(len as u64).to_le_bytes());
-    b.extend_from_slice(&(links.len() as u64).to_le_bytes());
-    for l in links {
-        b.extend_from_slice(&l.to_le_bytes());
-    }
-    b.extend_from_slice(data);
-    while b.len() % 8 != 0 {
-        b.push(0);
-    }
-    b
-}
-
-fn cn_data(channel_type: u8, sync: u8, data_type: u8, byte_offset: u32, bits: u32) -> Vec<u8> {
-    let mut d = vec![channel_type, sync, data_type, 0];
-    d.extend_from_slice(&byte_offset.to_le_bytes());
-    d.extend_from_slice(&bits.to_le_bytes());
-    d.extend_from_slice(&[0; 8]); // flags, invalidation bit position
-    d.extend_from_slice(&[0; 4]); // precision, reserved, attachment count
-    d.extend_from_slice(&[0; 48]); // ranges / limits
-    d
-}
-
 fn cg_data(record_id: u64, cycles: u64, samples: u32) -> Vec<u8> {
     let mut d = Vec::new();
     d.extend_from_slice(&record_id.to_le_bytes());
@@ -697,7 +793,14 @@ struct Unsorted {
 
 impl Default for Unsorted {
     fn default() -> Self {
-        Self { fast_time_offset: 0, a_bits: 8, trailing: Vec::new(), vlsd_group: false, attachment: None, history: false }
+        Self {
+            fast_time_offset: 0,
+            a_bits: 8,
+            trailing: Vec::new(),
+            vlsd_group: false,
+            attachment: None,
+            history: false,
+        }
     }
 }
 
@@ -713,7 +816,7 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
     f[8..16].copy_from_slice(b"4.10    ");
     f[16..24].copy_from_slice(b"handmade");
     f[28..30].copy_from_slice(&410u16.to_le_bytes());
-    let mut push = |f: &mut Vec<u8>, b: Vec<u8>| -> u64 {
+    let push = |f: &mut Vec<u8>, b: Vec<u8>| -> u64 {
         let at = f.len() as u64;
         f.extend_from_slice(&b);
         at
@@ -723,14 +826,42 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
         d.push(0);
         raw_block(b"##TX", &[], &d)
     };
-    let names: Vec<u64> = ["Fast", "Rare", "Time", "A", "B"].iter().map(|s| push(&mut f, txt(s))).collect();
-    let fast_a = push(&mut f, raw_block(b"##CN", &[0, 0, names[3], 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 8, opts.a_bits)));
+    let names: Vec<u64> = ["Fast", "Rare", "Time", "A", "B"]
+        .iter()
+        .map(|s| push(&mut f, txt(s)))
+        .collect();
+    let fast_a = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[0, 0, names[3], 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 8, opts.a_bits, 0, 0),
+        ),
+    );
     let fast_t = push(
         &mut f,
-        raw_block(b"##CN", &[fast_a, 0, names[2], 0, 0, 0, 0, 0], &cn_data(2, 1, 4, opts.fast_time_offset, 64)),
+        raw_block(
+            b"##CN",
+            &[fast_a, 0, names[2], 0, 0, 0, 0, 0],
+            &cn_data(2, 1, 4, opts.fast_time_offset, 64, 0, 0),
+        ),
     );
-    let rare_b = push(&mut f, raw_block(b"##CN", &[0, 0, names[4], 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 8, 32)));
-    let rare_t = push(&mut f, raw_block(b"##CN", &[rare_b, 0, names[2], 0, 0, 0, 0, 0], &cn_data(2, 1, 4, 0, 64)));
+    let rare_b = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[0, 0, names[4], 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 8, 32, 0, 0),
+        ),
+    );
+    let rare_t = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[rare_b, 0, names[2], 0, 0, 0, 0, 0],
+            &cn_data(2, 1, 4, 0, 64, 0, 0),
+        ),
+    );
 
     let mut records = Vec::new();
     let (mut fast, mut rare) = (0u64, 0u64);
@@ -756,8 +887,14 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
     } else {
         0
     };
-    let rare_cg = push(&mut f, raw_block(b"##CG", &[vlsd_cg, rare_t, names[1], 0, 0, 0], &cg_data(2, rare, 12)));
-    let fast_cg = push(&mut f, raw_block(b"##CG", &[rare_cg, fast_t, names[0], 0, 0, 0], &cg_data(1, fast, 9)));
+    let rare_cg = push(
+        &mut f,
+        raw_block(b"##CG", &[vlsd_cg, rare_t, names[1], 0, 0, 0], &cg_data(2, rare, 12)),
+    );
+    let fast_cg = push(
+        &mut f,
+        raw_block(b"##CG", &[rare_cg, fast_t, names[0], 0, 0, 0], &cg_data(1, fast, 9)),
+    );
     let dt = push(&mut f, raw_block(b"##DT", &[], &records));
     let mut dg_data = vec![1u8];
     dg_data.extend_from_slice(&[0; 7]);
@@ -798,10 +935,28 @@ fn unsorted_input_is_sorted_into_columns() -> Result<(), MdfError> {
     let b = mdf.read("B", &mf4_rs::ReadOptions::new().group("Rare"))?;
     let fast_idx: Vec<u64> = (0..30).filter(|i| i % 3 != 2).collect();
     let rare_idx: Vec<u64> = (0..30).filter(|i| i % 3 == 2).collect();
-    assert_eq!(a.values, fast_idx.iter().map(|&i| Some(DecodedValue::UnsignedInteger(i))).collect::<Vec<_>>());
-    assert_eq!(a.timestamps, fast_idx.iter().map(|&i| i as f64 * 0.5).collect::<Vec<_>>());
-    assert_eq!(b.values, rare_idx.iter().map(|&i| Some(DecodedValue::UnsignedInteger(1000 + i))).collect::<Vec<_>>());
-    assert_eq!(b.timestamps, rare_idx.iter().map(|&i| i as f64 * 0.5).collect::<Vec<_>>());
+    assert_eq!(
+        a.values,
+        fast_idx
+            .iter()
+            .map(|&i| Some(DecodedValue::UnsignedInteger(i)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        a.timestamps,
+        fast_idx.iter().map(|&i| i as f64 * 0.5).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        b.values,
+        rare_idx
+            .iter()
+            .map(|&i| Some(DecodedValue::UnsignedInteger(1000 + i)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        b.timestamps,
+        rare_idx.iter().map(|&i| i as f64 * 0.5).collect::<Vec<_>>()
+    );
     assert_eq!(mdf.start_time_ns(), Some(1_700_000_000_000_000_000));
     Ok(())
 }
@@ -820,20 +975,30 @@ fn corrupt_compressed_input_is_refused_cleanly() {
 #[test]
 fn malformed_channel_offsets_are_skipped_not_panicking() -> Result<(), MdfError> {
     // Byte offset / bit count near u32::MAX used to overflow the range check.
-    let bytes = build_unsorted_with(&Unsorted { fast_time_offset: 0xFFFF_FFF8, a_bits: u32::MAX, ..Default::default() });
+    let bytes = build_unsorted_with(&Unsorted {
+        fast_time_offset: 0xFFFF_FFF8,
+        a_bits: u32::MAX,
+        ..Default::default()
+    });
     let (out, report) = to_column_oriented_bytes(&bytes, &ColumnOptions::default())?;
     let skipped = report.skipped_channels.join("\n");
     assert!(skipped.contains("Fast/Time: lies outside the record"), "{skipped}");
     assert!(skipped.contains("Fast/A: lies outside the record"), "{skipped}");
     let mdf = Mdf::from_bytes(out)?;
-    assert_eq!(mdf.read("B", &mf4_rs::ReadOptions::new().group("Rare"))?.values.len(), 10);
+    assert_eq!(
+        mdf.read("B", &mf4_rs::ReadOptions::new().group("Rare"))?.values.len(),
+        10
+    );
     Ok(())
 }
 
 #[test]
 fn truncated_records_and_corrupt_vlsd_lengths_error() {
     // A partial record at the end of the data.
-    let bytes = build_unsorted_with(&Unsorted { trailing: vec![1, 0, 0], ..Default::default() });
+    let bytes = build_unsorted_with(&Unsorted {
+        trailing: vec![1, 0, 0],
+        ..Default::default()
+    });
     let err = to_column_oriented_bytes(&bytes, &ColumnOptions::default()).unwrap_err();
     assert!(err.to_string().contains("inside a record"), "{err}");
     // A VLSD record claiming ~4 GiB: an error, not an attempt to buffer it.
@@ -851,11 +1016,18 @@ fn attachments_and_history_are_copied_and_file_size_is_exact() -> Result<(), Mdf
     // Odd-sized payload larger than one read chunk, so the file ends unaligned
     // and the payload is streamed in several pieces.
     let payload: Vec<u8> = (0..200_003u32).map(|i| (i % 251) as u8).collect();
-    let source = build_unsorted_with(&Unsorted { attachment: Some(payload.clone()), history: true, ..Default::default() });
+    let source = build_unsorted_with(&Unsorted {
+        attachment: Some(payload.clone()),
+        history: true,
+        ..Default::default()
+    });
     let dir = tempfile::tempdir()?;
     let (input, output) = (dir.path().join("in.mf4"), dir.path().join("out.mf4"));
     std::fs::write(&input, &source)?;
-    let options = ColumnOptions { read_chunk_size: 64 * 1024, ..Default::default() };
+    let options = ColumnOptions {
+        read_chunk_size: 64 * 1024,
+        ..Default::default()
+    };
     let report = to_column_oriented(&input, &output, &options)?;
     let out = std::fs::read(&output)?;
     assert_eq!(out.len() as u64, report.file_size, "on-disk size matches the report");
@@ -891,7 +1063,13 @@ fn attachments_and_history_are_copied_and_file_size_is_exact() -> Result<(), Mdf
 fn failed_conversion_removes_the_partial_output() -> Result<(), MdfError> {
     let dir = tempfile::tempdir()?;
     let (input, output) = (dir.path().join("in.mf4"), dir.path().join("out.mf4"));
-    std::fs::write(&input, build_unsorted_with(&Unsorted { trailing: vec![1], ..Default::default() }))?;
+    std::fs::write(
+        &input,
+        build_unsorted_with(&Unsorted {
+            trailing: vec![1],
+            ..Default::default()
+        }),
+    )?;
     assert!(to_column_oriented(&input, &output, &ColumnOptions::default()).is_err());
     assert!(!output.exists());
     Ok(())
@@ -927,23 +1105,34 @@ fn build_remote(u_unit: &str, s_records: u64) -> Vec<u8> {
         .collect();
     let cn = |links: [u64; 8], d: Vec<u8>| raw_block(b"##CN", &links, &d);
 
-    let t_time = push(&mut f, cn([0, 0, tx[3], 0, 0, 0, tx[4], 0], cn_data(2, 1, 4, 0, 64)));
+    let t_time = push(
+        &mut f,
+        cn([0, 0, tx[3], 0, 0, 0, tx[4], 0], cn_data(2, 1, 4, 0, 64, 0, 0)),
+    );
     let mut d = cg_data(0, N, 8);
     d[16] = 0b10; // bus event group
     let cg_t = push(&mut f, raw_block(b"##CG", &[0, t_time, tx[0], 0, 0, 0], &d));
     let times: Vec<u8> = (0..N).flat_map(|i| (i as f64 * 0.1).to_le_bytes()).collect();
     let dt_t = push(&mut f, raw_block(b"##DT", &[], &times));
 
-    let u_v = push(&mut f, cn([0, 0, tx[6], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 8, 8)));
-    let u_time = push(&mut f, cn([u_v, 0, tx[3], 0, 0, 0, tx[5], 0], cn_data(2, 1, 4, 0, 64)));
-    let cg_u = push(&mut f, raw_block(b"##CG", &[0, u_time, tx[1], 0, 0, 0], &cg_data(0, N, 9)));
-    let recs: Vec<u8> = (0..N).flat_map(|i| [(i as f64 * 0.1).to_le_bytes().to_vec(), vec![i as u8]].concat()).collect();
+    let u_v = push(&mut f, cn([0, 0, tx[6], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 8, 8, 0, 0)));
+    let u_time = push(
+        &mut f,
+        cn([u_v, 0, tx[3], 0, 0, 0, tx[5], 0], cn_data(2, 1, 4, 0, 64, 0, 0)),
+    );
+    let cg_u = push(
+        &mut f,
+        raw_block(b"##CG", &[0, u_time, tx[1], 0, 0, 0], &cg_data(0, N, 9)),
+    );
+    let recs: Vec<u8> = (0..N)
+        .flat_map(|i| [(i as f64 * 0.1).to_le_bytes().to_vec(), vec![i as u8]].concat())
+        .collect();
     let dt_u = push(&mut f, raw_block(b"##DT", &[], &recs));
 
-    let zc = push(&mut f, cn([0, 0, tx[10], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 8)));
-    let s_z = push(&mut f, cn([0, zc, tx[9], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 16)));
-    let s_y = push(&mut f, cn([s_z, 0, tx[8], 0, 0, 0, 0, 0], cn_data(4, 1, 0, 1, 8)));
-    let s_x = push(&mut f, cn([s_y, 0, tx[7], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 0, 8)));
+    let zc = push(&mut f, cn([0, 0, tx[10], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 8, 0, 0)));
+    let s_z = push(&mut f, cn([0, zc, tx[9], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 16, 0, 0)));
+    let s_y = push(&mut f, cn([s_z, 0, tx[8], 0, 0, 0, 0, 0], cn_data(4, 1, 0, 1, 8, 0, 0)));
+    let s_x = push(&mut f, cn([s_y, 0, tx[7], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 0, 8, 0, 0)));
     let mut d = cg_data(0, s_records, 4);
     d[16] = 0b1000; // remote master
     let cg_s = push(&mut f, raw_block(b"##CG", &[0, s_x, tx[2], 0, 0, 0, cg_t], &d));
@@ -977,7 +1166,12 @@ fn remote_master_structure_and_sync_channels() -> Result<(), MdfError> {
     let mdf = Mdf::from_bytes(out)?;
     assert_eq!(mdf.start_time_ns(), Some(1_700_000_000_000_000_000));
     let x = mdf.read("X", &mf4_rs::ReadOptions::new().group("S"))?;
-    assert_eq!(x.values, (0..10u64).map(|i| Some(DecodedValue::UnsignedInteger(100 + i))).collect::<Vec<_>>());
+    assert_eq!(
+        x.values,
+        (0..10u64)
+            .map(|i| Some(DecodedValue::UnsignedInteger(100 + i)))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(x.timestamps, (0..10).map(|i| i as f64 * 0.1).collect::<Vec<_>>());
     for g in mdf.channel_groups() {
         assert_eq!(g.raw_channel_group().block.flags & 0b110, 0, "bus-event flags masked");
@@ -990,7 +1184,13 @@ fn remote_master_structure_and_sync_channels() -> Result<(), MdfError> {
 
     // Remote master with a different record count: written without a master.
     let (out, report) = to_column_oriented_bytes(&build_remote("s", 5), &ColumnOptions::default())?;
-    assert!(report.skipped_channels.iter().any(|s| s.contains("S: remote master dropped")), "{report:?}");
+    assert!(
+        report
+            .skipped_channels
+            .iter()
+            .any(|s| s.contains("S: remote master dropped")),
+        "{report:?}"
+    );
     let mdf = Mdf::from_bytes(out)?;
     let x = mdf.read("X", &mf4_rs::ReadOptions::new().group("S"))?;
     assert_eq!(x.values.len(), 5);
@@ -1001,7 +1201,8 @@ fn remote_master_structure_and_sync_channels() -> Result<(), MdfError> {
 #[test]
 fn stale_cycle_count_still_reads_correctly_via_range_reader() -> Result<(), MdfError> {
     let f = fixture(&small_blocks())?;
-    let expected = MdfIndex::from_file(f.column.to_str().unwrap())?.read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?;
+    let expected =
+        MdfIndex::from_file(f.column.to_str().unwrap())?.read("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?;
     let cg_addr = {
         let mdf = Mdf::from_file(f.column.to_str().unwrap())?;
         let groups = mdf.channel_groups();
@@ -1036,7 +1237,12 @@ fn channel_in_searches_every_same_named_group() -> Result<(), MdfError> {
     let f = fixture(&small_blocks())?;
     let index = MdfIndex::from_file(f.column.to_str().unwrap())?;
     // The first "Engine" group is the time group; Speed lives in a later one.
-    assert_eq!(index.indexed_channel("Speed", Some("Engine")).and_then(|c| c.name.as_deref()), Some("Speed"));
+    assert_eq!(
+        index
+            .indexed_channel("Speed", Some("Engine"))
+            .and_then(|c| c.name.as_deref()),
+        Some("Speed")
+    );
     assert!(index.indexed_channel("Pressure", Some("Engine")).is_none());
     Ok(())
 }
@@ -1065,8 +1271,8 @@ fn cut_and_merge_reject_remote_master_files() -> Result<(), MdfError> {
 #[cfg(feature = "http")]
 mod http {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     struct Server {
@@ -1129,10 +1335,10 @@ mod http {
                                 break;
                             }
                             saw_request = true;
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.trim().eq_ignore_ascii_case("range") {
-                                    range = Some(v.trim().to_string());
-                                }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("range")
+                            {
+                                range = Some(v.trim().to_string());
                             }
                         }
                         if !saw_request {
@@ -1148,23 +1354,42 @@ mod http {
                         });
                         range_log.lock().unwrap().extend(range);
                         let (head, body): (String, &[u8]) = match range {
-                            Some((s, _)) if s >= total => {
-                                (format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n"), &[])
-                            }
+                            Some((s, _)) if s >= total => (
+                                format!(
+                                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n"
+                                ),
+                                &[],
+                            ),
                             Some((s, e)) => (
-                                format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{total}\r\nContent-Length: {}\r\n\r\n", e - s + 1),
+                                format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{total}\r\nContent-Length: {}\r\n\r\n",
+                                    e - s + 1
+                                ),
                                 &bytes[s as usize..=e as usize],
                             ),
-                            None => (format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n"), &bytes[..]),
+                            None => (
+                                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n"),
+                                &bytes[..],
+                            ),
                         };
-                        if stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body)).is_err() {
+                        if stream
+                            .write_all(head.as_bytes())
+                            .and_then(|_| stream.write_all(body))
+                            .is_err()
+                        {
                             return;
                         }
                     }
                 });
             }
         });
-        Server { url, requests, ranges, stop, handle: Some(handle) }
+        Server {
+            url,
+            requests,
+            ranges,
+            stop,
+            handle: Some(handle),
+        }
     }
 
     #[test]
@@ -1177,7 +1402,13 @@ mod http {
         let build = server.requests.load(Ordering::SeqCst);
 
         let mut per_read = Vec::new();
-        for (g, c) in [("Engine", "Speed"), ("Engine", "Gear"), ("Body", "Temp"), ("Body", "Name"), ("Untimed", "Counter")] {
+        for (g, c) in [
+            ("Engine", "Speed"),
+            ("Engine", "Gear"),
+            ("Body", "Temp"),
+            ("Body", "Name"),
+            ("Untimed", "Counter"),
+        ] {
             let before = server.requests.load(Ordering::SeqCst);
             let sig = index.read(c, &mf4_rs::ReadOptions::new().group(g))?;
             per_read.push((format!("{g}/{c}"), server.requests.load(Ordering::SeqCst) - before));
@@ -1212,13 +1443,34 @@ mod http {
         let mut index = MdfIndex::from_file(f.column.to_str().unwrap())?;
         index.set_source(server.url.as_str());
 
-        let time_group = index.channel_groups.iter().find(|g| g.name.as_deref() == Some("Engine")).unwrap();
-        assert!(time_group.master_channel().is_some(), "the first Engine group is the time group");
+        let time_group = index
+            .channel_groups
+            .iter()
+            .find(|g| g.name.as_deref() == Some("Engine"))
+            .unwrap();
+        assert!(
+            time_group.master_channel().is_some(),
+            "the first Engine group is the time group"
+        );
         let time_start = time_group.data_blocks[0].file_offset;
         let time_fetches = || {
-            server.ranges.lock().unwrap().iter().filter(|&&(a, b)| a <= time_start && time_start <= b).count()
+            server
+                .ranges
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|&&(a, b)| a <= time_start && time_start <= b)
+                .count()
         };
-        let fetched_bytes = || server.ranges.lock().unwrap().iter().map(|(a, b)| b - a + 1).sum::<u64>();
+        let fetched_bytes = || {
+            server
+                .ranges
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(a, b)| b - a + 1)
+                .sum::<u64>()
+        };
 
         // Engine and Body share the time axis: one batch, one fetch of it.
         let (requests, bytes) = (server.requests.load(Ordering::SeqCst), fetched_bytes());
@@ -1227,12 +1479,19 @@ mod http {
         let used = server.requests.load(Ordering::SeqCst) - requests;
         let many_bytes = fetched_bytes() - bytes;
         for (name, sig) in names.iter().zip(&many) {
-            let group = if matches!(*name, "Temp" | "Name") { "Body" } else { "Engine" };
+            let group = if matches!(*name, "Temp" | "Name") {
+                "Body"
+            } else {
+                "Engine"
+            };
             let e = &expected[&format!("{group}/{name}")];
             assert_eq!((&sig.values, &sig.timestamps), (&e.values, &e.timestamps), "{name}");
         }
         assert_eq!(time_fetches(), 1, "time axis fetched once");
-        eprintln!("read_many of {} signals: {used} requests, {many_bytes} bytes", names.len());
+        eprintln!(
+            "read_many of {} signals: {used} requests, {many_bytes} bytes",
+            names.len()
+        );
         // Conversion block, one round of data (+ the VLSD stream of Name).
         assert!(used <= 6, "read_many took {used} requests");
 
@@ -1249,11 +1508,22 @@ mod http {
         let windowed = index.read_many(&names, &window)?;
         let mdf = Mdf::from_file(f.source.to_str().unwrap())?;
         for (name, sig) in names.iter().zip(&windowed) {
-            let group = if matches!(*name, "Temp" | "Name") { "Body" } else { "Engine" };
+            let group = if matches!(*name, "Temp" | "Name") {
+                "Body"
+            } else {
+                "Engine"
+            };
             let e = mdf.read(name, &window.clone().group(group))?;
-            assert_eq!((&sig.values, &sig.timestamps), (&e.values, &e.timestamps), "window {name}");
+            assert_eq!(
+                (&sig.values, &sig.timestamps),
+                (&e.values, &e.timestamps),
+                "window {name}"
+            );
         }
-        assert!(matches!(index.read_many(&["Speed", "Nope"], None), Err(MdfError::ChannelNotFound { .. })));
+        assert!(matches!(
+            index.read_many(&["Speed", "Nope"], None),
+            Err(MdfError::ChannelNotFound { .. })
+        ));
         Ok(())
     }
 
@@ -1271,11 +1541,21 @@ mod http {
         w.add_float_channel(&cg, "X")?;
         w.start_data_block(&cg)?;
         for i in 0..100_000u64 {
-            w.write_record(&cg, &[DecodedValue::Float(i as f64 * 1e-3), DecodedValue::Float(i as f64)])?;
+            w.write_record(
+                &cg,
+                &[DecodedValue::Float(i as f64 * 1e-3), DecodedValue::Float(i as f64)],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;
-        to_column_oriented(&source, &column, &ColumnOptions { block_size: 64 * 1024, ..Default::default() })?;
+        to_column_oriented(
+            &source,
+            &column,
+            &ColumnOptions {
+                block_size: 64 * 1024,
+                ..Default::default()
+            },
+        )?;
 
         let mdf = Mdf::from_file(source.to_str().unwrap())?;
         let server = serve(&column);
@@ -1362,7 +1642,11 @@ mod http {
             if read {
                 let got = index.read(name, options)?;
                 let want = mdf.read(name, options)?;
-                assert_eq!((&got.timestamps, got.values_f64()), (&want.timestamps, want.values_f64()), "{options:?}");
+                assert_eq!(
+                    (&got.timestamps, got.values_f64()),
+                    (&want.timestamps, want.values_f64()),
+                    "{options:?}"
+                );
             } else {
                 assert_eq!(index.values(name, options)?, mdf.values(name, options)?, "{options:?}");
             }
@@ -1395,7 +1679,10 @@ mod http {
     #[test]
     fn url_source_that_does_not_match_the_index_is_refused() -> Result<(), MdfError> {
         let f = fixture(&small_blocks())?;
-        let other = fixture(&ColumnOptions { block_size: 4 * 1024, ..Default::default() })?;
+        let other = fixture(&ColumnOptions {
+            block_size: 4 * 1024,
+            ..Default::default()
+        })?;
         let mut index = MdfIndex::from_file(f.column.to_str().unwrap())?;
         let original = std::fs::metadata(&f.column)?.len();
         let replaced = std::fs::metadata(&other.source)?.len();

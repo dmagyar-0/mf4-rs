@@ -6,44 +6,17 @@
 //! check that `to_column_oriented` writes `##LD` + `##DI` exactly for the
 //! channels with invalid samples and drops the invalidation bits elsewhere.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::column::{to_column_oriented, to_column_oriented_bytes, ColumnOptions};
+mod common;
+
+use common::{cn_data, raw_block};
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfWriter;
+use mf4_rs::column::{ColumnOptions, to_column_oriented, to_column_oriented_bytes};
 use mf4_rs::index::{ByteRangeReader, SliceRangeReader};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 use mf4_rs::{FileLayout, Mdf, MdfError, MdfIndex, ReadOptions, Signal};
 
 const N: u64 = 10;
-
-fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
-    let len = 24 + links.len() * 8 + data.len();
-    let mut b = Vec::new();
-    b.extend_from_slice(id);
-    b.extend_from_slice(&[0; 4]);
-    b.extend_from_slice(&(len as u64).to_le_bytes());
-    b.extend_from_slice(&(links.len() as u64).to_le_bytes());
-    for l in links {
-        b.extend_from_slice(&l.to_le_bytes());
-    }
-    b.extend_from_slice(data);
-    while b.len() % 8 != 0 {
-        b.push(0);
-    }
-    b
-}
-
-/// `##CN` data section: type, sync, data type, byte offset, bits, flags and
-/// invalidation bit position.
-fn cn_data(channel_type: u8, sync: u8, data_type: u8, byte_offset: u32, bits: u32, flags: u32, inval_bit: u32) -> Vec<u8> {
-    let mut d = vec![channel_type, sync, data_type, 0];
-    d.extend_from_slice(&byte_offset.to_le_bytes());
-    d.extend_from_slice(&bits.to_le_bytes());
-    d.extend_from_slice(&flags.to_le_bytes());
-    d.extend_from_slice(&inval_bit.to_le_bytes());
-    d.extend_from_slice(&[0; 4]); // precision, reserved, attachment count
-    d.extend_from_slice(&[0; 48]); // ranges / limits
-    d
-}
 
 /// How the hand-built file lists its blocks.
 #[derive(Clone, Copy, Debug)]
@@ -93,9 +66,30 @@ fn build(lists: Lists, with_di: bool) -> Vec<u8> {
         raw_block(b"##TX", &[], &d)
     };
     let names: Vec<u64> = ["G", "Time", "A", "B"].iter().map(|s| push(&mut f, txt(s))).collect();
-    let b = push(&mut f, raw_block(b"##CN", &[0, 0, names[3], 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 10, 8, 2, 1)));
-    let a = push(&mut f, raw_block(b"##CN", &[b, 0, names[2], 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 8, 16, 2, 0)));
-    let t = push(&mut f, raw_block(b"##CN", &[a, 0, names[1], 0, 0, 0, 0, 0], &cn_data(2, 1, 4, 0, 64, 0, 0)));
+    let b = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[0, 0, names[3], 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 10, 8, 2, 1),
+        ),
+    );
+    let a = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[b, 0, names[2], 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 8, 16, 2, 0),
+        ),
+    );
+    let t = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[a, 0, names[1], 0, 0, 0, 0, 0],
+            &cn_data(2, 1, 4, 0, 64, 0, 0),
+        ),
+    );
     let mut cg = Vec::new();
     cg.extend_from_slice(&0u64.to_le_bytes()); // record id
     cg.extend_from_slice(&N.to_le_bytes());
@@ -119,7 +113,11 @@ fn build(lists: Lists, with_di: bool) -> Vec<u8> {
         let dv: Vec<u8> = (first..first + n).flat_map(record).collect();
         let dv = push(&mut f, raw_block(b"##DV", &[], &dv));
         let di: Vec<u8> = (di_first..di_first + m).map(inval).collect();
-        let di = if with_di { push(&mut f, raw_block(b"##DI", &[], &di)) } else { 0 };
+        let di = if with_di {
+            push(&mut f, raw_block(b"##DI", &[], &di))
+        } else {
+            0
+        };
         blocks.push((dv, di, first));
         first += n;
         di_first += m;
@@ -197,7 +195,11 @@ fn list_data_reads_identically_through_every_reader() -> Result<(), MdfError> {
             let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64)?;
             let json = MdfIndex::from_json(&local.to_json()?)?;
             assert!(local.channel_groups[0].list_data, "{what}");
-            assert_eq!(local.channel_groups[0].invalidation_blocks.len(), if with_di { 2 } else { 0 }, "{what}");
+            assert_eq!(
+                local.channel_groups[0].invalidation_blocks.len(),
+                if with_di { 2 } else { 0 },
+                "{what}"
+            );
 
             for name in ["A", "B"] {
                 let whole = mdf.read(name, None)?;
@@ -234,14 +236,22 @@ fn list_data_layout_raw_records_and_cut() -> Result<(), MdfError> {
         let layout = FileLayout::from_bytes(&bytes)?;
         let kinds: Vec<&str> = layout.blocks.iter().map(|b| b.block_type.as_str()).collect();
         assert!(kinds.contains(&"##LD"), "{kinds:?}");
-        assert_eq!(kinds.iter().filter(|k| **k == "##DI").count(), if with_di { 2 } else { 0 }, "{kinds:?}");
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "##DI").count(),
+            if with_di { 2 } else { 0 },
+            "{kinds:?}"
+        );
         assert_eq!(kinds.iter().filter(|k| **k == "##DV").count(), 2, "{kinds:?}");
 
         // RawChannel::records hands out slices of the file: impossible when
         // the invalidation bytes live in ##DI blocks, fine without them.
         let mdf = Mdf::from_bytes(bytes.clone())?;
         let group = &mdf.channel_groups()[0];
-        let raw = group.raw_channel_group().raw_channels[1].records(group.raw_data_group(), group.raw_channel_group(), group.mmap());
+        let raw = group.raw_channel_group().raw_channels[1].records(
+            group.raw_data_group(),
+            group.raw_channel_group(),
+            group.mmap(),
+        );
         match with_di {
             true => assert!(raw.is_err(), "separate ##DI bytes cannot be returned as file slices"),
             false => assert_eq!(raw?.count() as u64, N),
@@ -255,7 +265,11 @@ fn list_data_layout_raw_records_and_cut() -> Result<(), MdfError> {
         let cut = Mdf::from_file(out.to_str().unwrap())?;
         for name in ["A", "B"] {
             let values = cut.read(name, None)?.values;
-            assert_eq!(values, expected(name, with_di)[3..8].to_vec(), "cut {name} (##DI {with_di})");
+            assert_eq!(
+                values,
+                expected(name, with_di)[3..8].to_vec(),
+                "cut {name} (##DI {with_di})"
+            );
         }
     }
     Ok(())
@@ -276,14 +290,20 @@ fn corrupt_list_data_errors_cleanly() {
 /// Every reader and the converter must refuse the same unsupported `##LD`
 /// layouts instead of reading them differently.
 fn refused_everywhere(bytes: Vec<u8>, what: &str) {
-    assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf: {what}");
+    assert!(
+        Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(),
+        "Mdf: {what}"
+    );
     assert!(MdfIndex::from_bytes(bytes.clone()).is_err(), "local index: {what}");
     let len = bytes.len() as u64;
     assert!(
         MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), len).is_err(),
         "range-reader index: {what}"
     );
-    assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter: {what}");
+    assert!(
+        to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(),
+        "converter: {what}"
+    );
 }
 
 #[test]
@@ -308,7 +328,9 @@ fn unsupported_list_data_layouts_are_refused_consistently() {
 fn list_data_fields_must_lie_inside_the_block() {
     use mf4_rs::blocks::common::BlockParse;
     use mf4_rs::blocks::list_data_block::ListDataBlock;
-    let ld = ListDataBlock::new_equal(vec![100, 200], Some(vec![300, 400]), 7).to_bytes().unwrap();
+    let ld = ListDataBlock::new_equal(vec![100, 200], Some(vec![300, 400]), 7)
+        .to_bytes()
+        .unwrap();
     assert!(ListDataBlock::from_bytes(&ld).is_ok());
     // block_len too short for the sample count: the bytes after the block
     // (here: more zeros) must not be read in its place.
@@ -338,20 +360,38 @@ fn list_data_blocks_must_have_the_right_ids_and_sizes() {
         }
     };
     let rename = |mut bytes: Vec<u8>, nth: usize, from: &[u8; 4], to: &[u8; 4]| {
-        let at = bytes.windows(4).enumerate().filter(|(_, w)| w == from).nth(nth).unwrap().0;
+        let at = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == from)
+            .nth(nth)
+            .unwrap()
+            .0;
         bytes[at..at + 4].copy_from_slice(to);
         bytes
     };
     let ok = build(Lists::Equal, true);
     // Windows touching the first block (records 0..6).
-    let first = [ReadOptions::new(), ReadOptions::new().records(2, 3), ReadOptions::new().records(5, 3)];
+    let first = [
+        ReadOptions::new(),
+        ReadOptions::new().records(2, 3),
+        ReadOptions::new().records(5, 3),
+    ];
     refused(rename(ok.clone(), 0, b"##DV", b"##DT"), &first, "##DT in a ##DV slot");
     refused(rename(ok.clone(), 0, b"##DI", b"##DV"), &first, "##DV in a ##DI slot");
     // ##DI blocks split differently from what the ##LD claims: any read
     // touching a mis-sized ##DI block, including a single record of the
     // second one.
-    let any = [ReadOptions::new(), ReadOptions::new().records(5, 3), ReadOptions::new().records(9, 1)];
-    refused(build(Lists::BadDi, true), &any, "##DI split differs from the ##LD sample count");
+    let any = [
+        ReadOptions::new(),
+        ReadOptions::new().records(5, 3),
+        ReadOptions::new().records(9, 1),
+    ];
+    refused(
+        build(Lists::BadDi, true),
+        &any,
+        "##DI split differs from the ##LD sample count",
+    );
 }
 
 #[test]
@@ -362,7 +402,11 @@ fn an_ld_chain_continues_with_ld_blocks_only() {
         let mut bytes = build(Lists::Equal, false);
         let ld = bytes.windows(4).rposition(|w| w == b"##LD").unwrap();
         let dt_at = bytes.len() as u64;
-        let dt = raw_block(b"##DT", &[], &(0..2).flat_map(|i| [record(i), vec![0]].concat()).collect::<Vec<u8>>());
+        let dt = raw_block(
+            b"##DT",
+            &[],
+            &(0..2).flat_map(|i| [record(i), vec![0]].concat()).collect::<Vec<u8>>(),
+        );
         bytes.extend_from_slice(&dt);
         let next = if target == b"##DL" {
             let dl_at = bytes.len() as u64;
@@ -375,14 +419,23 @@ fn an_ld_chain_continues_with_ld_blocks_only() {
         };
         bytes[ld + 24..ld + 32].copy_from_slice(&next.to_le_bytes());
         let what = String::from_utf8_lossy(target).into_owned();
-        assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf: ##LD -> {what}");
-        assert!(MdfIndex::from_bytes(bytes.clone()).is_err(), "local index: ##LD -> {what}");
+        assert!(
+            Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(),
+            "Mdf: ##LD -> {what}"
+        );
+        assert!(
+            MdfIndex::from_bytes(bytes.clone()).is_err(),
+            "local index: ##LD -> {what}"
+        );
         let len = bytes.len() as u64;
         assert!(
             MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), len).is_err(),
             "range-reader index: ##LD -> {what}"
         );
-        assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter: ##LD -> {what}");
+        assert!(
+            to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(),
+            "converter: ##LD -> {what}"
+        );
     }
 }
 
@@ -391,7 +444,13 @@ fn list_data_columns_read_in_one_request_per_stream() -> Result<(), MdfError> {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("src.mf4");
     build_source(&src)?;
-    let (bytes, _) = to_column_oriented_bytes(&std::fs::read(&src)?, &ColumnOptions { block_size: 256, ..Default::default() })?;
+    let (bytes, _) = to_column_oriented_bytes(
+        &std::fs::read(&src)?,
+        &ColumnOptions {
+            block_size: 256,
+            ..Default::default()
+        },
+    )?;
     let index = MdfIndex::from_bytes(bytes.clone())?;
     let (g, _) = index
         .channel_groups
@@ -400,14 +459,21 @@ fn list_data_columns_read_in_one_request_per_stream() -> Result<(), MdfError> {
         .find(|(_, g)| g.channels[0].name.as_deref() == Some("Temp"))
         .unwrap();
     assert!(index.channel_groups[g].data_blocks.len() > 10, "many ##DV blocks");
-    assert!(index.channel_groups[g].invalidation_blocks.len() > 10, "many ##DI blocks");
+    assert!(
+        index.channel_groups[g].invalidation_blocks.len() > 10,
+        "many ##DI blocks"
+    );
     for (options, max) in [
         // The ##DV run and the ##DI run: one request each.
         (ReadOptions::new(), 2),
         // A window starting inside a block also reads that block's headers.
         (ReadOptions::new().records(1234, 2000), 4),
     ] {
-        let mut reader = index.open(CountingReader { inner: SliceRangeReader::new(bytes.clone()), max_end: 0, requests: 0 });
+        let mut reader = index.open(CountingReader {
+            inner: SliceRangeReader::new(bytes.clone()),
+            max_end: 0,
+            requests: 0,
+        });
         let values = reader.values("Temp", &options)?;
         assert!(!values.is_empty());
         let requests = reader.reader_mut().requests;
@@ -478,7 +544,11 @@ fn storage_of(mdf: &Mdf, name: &str) -> (String, u32, u32) {
         .unwrap_or_else(|| panic!("no column for {name}"));
     let addr = g.raw_data_group().block.data_block_addr as usize;
     let id = String::from_utf8_lossy(&g.mmap()[addr..addr + 4]).into_owned();
-    (id, g.raw_channel_group().block.invalidation_bytes_nr, g.channels()[0].block().flags)
+    (
+        id,
+        g.raw_channel_group().block.invalidation_bytes_nr,
+        g.channels()[0].block().flags,
+    )
 }
 
 #[test]
@@ -488,7 +558,10 @@ fn columns_keep_invalidation_only_where_a_sample_is_invalid() -> Result<(), MdfE
     build_source(&src)?;
     let source = Mdf::from_file(src.to_str().unwrap())?;
     // Small blocks: several ##DV / ##DI blocks per column.
-    let options = ColumnOptions { block_size: 1024, ..Default::default() };
+    let options = ColumnOptions {
+        block_size: 1024,
+        ..Default::default()
+    };
     for col in [dir.path().join("col.mf4")] {
         let report = to_column_oriented(&src, &col, &options)?;
         let mdf = Mdf::from_file(col.to_str().unwrap())?;
@@ -510,13 +583,23 @@ fn columns_keep_invalidation_only_where_a_sample_is_invalid() -> Result<(), MdfE
         assert!(count("##DI") >= 4, "several ##DI blocks per column");
         for b in &layout.blocks {
             let is_data = matches!(b.block_type.as_str(), "##DV" | "##DI" | "##DT" | "##SD");
-            assert_eq!(b.offset >= report.metadata_size, is_data, "{} at {}", b.block_type, b.offset);
+            assert_eq!(
+                b.offset >= report.metadata_size,
+                is_data,
+                "{} at {}",
+                b.block_type,
+                b.offset
+            );
         }
 
         // Every reader reads what the source holds, windows included.
         let index = MdfIndex::from_file(col.to_str().unwrap())?;
         let bytes = std::fs::read(&col)?;
-        let counted = CountingReader { inner: SliceRangeReader::new(bytes.clone()), max_end: 0, requests: 0 };
+        let counted = CountingReader {
+            inner: SliceRangeReader::new(bytes.clone()),
+            max_end: 0,
+            requests: 0,
+        };
         let mut counted = counted;
         let remote = MdfIndex::from_range_reader(&mut counted, bytes.len() as u64)?;
         assert!(
@@ -532,21 +615,37 @@ fn columns_keep_invalidation_only_where_a_sample_is_invalid() -> Result<(), MdfE
                 ReadOptions::new().time(Some(3.333), Some(17.0)),
             ] {
                 let reference = source.read(name, &options)?;
-                same(&reference, &mdf.read(name, &options)?, &format!("Mdf {name} {options:?}"));
+                same(
+                    &reference,
+                    &mdf.read(name, &options)?,
+                    &format!("Mdf {name} {options:?}"),
+                );
                 for (label, index) in [("local", &index), ("remote", &remote)] {
                     let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
-                    same(&reference, &reader.read(name, &options)?, &format!("{label} {name} {options:?}"));
+                    same(
+                        &reference,
+                        &reader.read(name, &options)?,
+                        &format!("{label} {name} {options:?}"),
+                    );
                 }
             }
         }
         let invalid = source.read("Temp", None)?.values.iter().filter(|v| v.is_none()).count();
-        assert_eq!(invalid as u64, ROWS.div_ceil(7) - u64::from(ROWS % 7 <= 3), "Temp invalid samples");
+        assert_eq!(
+            invalid as u64,
+            ROWS.div_ceil(7) - u64::from(ROWS % 7 <= 3),
+            "Temp invalid samples"
+        );
 
         // Re-converting the column file (##LD input) is stable.
         let (again, _) = to_column_oriented_bytes(&bytes, &ColumnOptions::default())?;
         let again = Mdf::from_bytes(again)?;
         for name in ["Temp", "Clean", "Flag", "Plain"] {
-            same(&source.read(name, None)?, &again.read(name, None)?, &format!("re-converted {name}"));
+            same(
+                &source.read(name, None)?,
+                &again.read(name, None)?,
+                &format!("re-converted {name}"),
+            );
         }
         assert_eq!(storage_of(&again, "Temp").0, "##LD");
     }
@@ -604,7 +703,11 @@ fn readers_agree_on_how_an_ld_chain_may_start() -> Result<(), MdfError> {
         let reference = mdf.read(name, None)?;
         assert_eq!(reference.values, expected(name, true), "{name}");
         for (label, index) in [("local", &local), ("remote", &remote)] {
-            same(&reference, &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?, &format!("{label} {name}"));
+            same(
+                &reference,
+                &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?,
+                &format!("{label} {name}"),
+            );
         }
         same(&reference, &converted.read(name, None)?, &format!("converted {name}"));
     }
@@ -620,10 +723,21 @@ fn readers_agree_on_di_blocks_outside_ld_and_empty_di_lists() -> Result<(), MdfE
     dl.extend_from_slice(&1u32.to_le_bytes());
     dl.extend_from_slice(&0u64.to_le_bytes());
     let bytes = with_head(bytes, |_| raw_block(b"##DL", &[0, di], &dl));
-    assert!(Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(), "Mdf");
+    assert!(
+        Mdf::from_bytes(bytes.clone()).and_then(|m| m.read("A", None)).is_err(),
+        "Mdf"
+    );
     let index = MdfIndex::from_bytes(bytes.clone());
-    assert!(index.and_then(|i| i.open(SliceRangeReader::new(bytes.clone())).read("A", None)).is_err(), "index");
-    assert!(to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(), "converter");
+    assert!(
+        index
+            .and_then(|i| i.open(SliceRangeReader::new(bytes.clone())).read("A", None))
+            .is_err(),
+        "index"
+    );
+    assert!(
+        to_column_oriented_bytes(&bytes, &ColumnOptions::default()).is_err(),
+        "converter"
+    );
 
     // An empty ##LD flagged "invalidation present" before an ##LD without
     // ##DI: every reader reads all values as valid.
@@ -637,7 +751,11 @@ fn readers_agree_on_di_blocks_outside_ld_and_empty_di_lists() -> Result<(), MdfE
     for name in ["A", "B"] {
         let reference = mdf.read(name, None)?;
         assert_eq!(reference.values, expected(name, false), "{name}");
-        same(&reference, &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?, &format!("index {name}"));
+        same(
+            &reference,
+            &index.open(SliceRangeReader::new(bytes.clone())).read(name, None)?,
+            &format!("index {name}"),
+        );
         same(&reference, &converted.read(name, None)?, &format!("converted {name}"));
     }
     Ok(())

@@ -1,6 +1,6 @@
 # Code audit, December 2026
 
-34 findings on safety, best practices, duplication, architecture and speed, written so that a later session can turn them into tasks. **Nothing here has been fixed yet.**
+34 findings on safety, best practices, duplication, architecture and speed, written so that a later session can turn them into tasks. The Status column says what has been fixed since; the text and line numbers describe the code as audited.
 
 - **Audited:** v5.2.0, commit `3546d3f`, on 2026-12-22. Line numbers refer to that commit. `b70b9cd` (docs only) changed no Rust source, test, dependency or workflow, so they were still valid when this file was written.
 - **How:** five reviewers, one per question, worked from the code and from scratch copies. The most serious claims were then run a second time, separately.
@@ -44,44 +44,67 @@ Effort: S is small, M is medium, L is large.
 | `scripts/` | Python scans for panicking calls, unused `pub` items and the module graph. Run from the repo root |
 | `speed-prototype.patch` | Proof of concept behind the SPEED numbers. Applies to `3546d3f` with `git apply` |
 
+## Outcome
+
+All findings are resolved. The text below describes the code as it was audited. Measured on the same machine, the audited code and the fixed one in turn (minimum, ms):
+
+| Case | Before | After |
+|---|---|---|
+| `Mdf::values`, 1M f64 / integer with linear conversion | 5.9 / 10.0 | 1.2 / 1.1 |
+| `Mdf::read`, 1M f64 | 25.6 | 6.4 |
+| `Mdf::read_many`, 4 channels of 1M | 133 | 8.2 |
+| `Mdf::values`, 1M samples in transposed `##DZ` blocks | 235 | 55 |
+| `MdfIndex::values`, each of 2,000 small channels | 54 | 5.8 |
+| Cut 10% of 40 MB | 24.9 | 9.1 |
+| Merge two 40 MB files | 871 | 64 |
+| Write 8,000 channels / 2,000 groups | 259 / 648 | 20 / 19 |
+
+What stays as it was, on purpose:
+
+- A small file whose conversion or shared signal data really decodes to a huge result still needs that much memory.
+- Truncating a mapped file from outside can still end the process. It is documented wherever a file is mapped.
+- The metadata walkers (DUP-5) stay separate: they read in different ways, and `file_layout` is lenient by design.
+- Cut and merge drop structure members, the header comment and the links of synchronisation channels (`cn_type` 4 and 5), as before.
+- Cut and merge refuse more than 16,777,216 records that no stored data confirms, and shared metadata of more than 1 GiB (or the file's size, if larger).
+
 ## All findings
 
 | ID | Severity | Effort | Evidence | Finding | Status |
 |---|---|---|---|---|---|
-| SAFE-1 | high | S | confirmed | `cut` onto its own input destroys the file | open |
-| SAFE-2 | high | S | confirmed | A self-referencing conversion overflows the stack | open |
-| SAFE-3 | high | S | confirmed | Corrupt addresses panic the parser | open |
-| SAFE-4 | high | M | confirmed in part | Tiny files exhaust memory | open |
-| SAFE-5 | high | S | confirmed | Safe functions hide the memory-map hazard | open |
-| SAFE-6 | low | S | reproduced | Cut and merge trust the declared record size | open |
-| PRAC-1 | high | S | read | Releases do not wait for the Rust tests | open |
-| PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | open |
-| PRAC-3 | medium | S | confirmed | No lint or format checks in CI | open |
-| PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | open |
-| PRAC-5 | low | M | measured | Thin docs and package metadata | open |
-| DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | open |
-| DUP-2 | high | M | confirmed | Merge loses data that cut keeps | open |
-| DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | open |
-| DUP-4 | medium | M | confirmed | Cut ignores some master channels | open |
-| DUP-5 | medium | L | read | Two decode engines, four file walkers | open |
-| DUP-6 | medium | M | read | Batch write functions are copy-pasted | open |
-| DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | open |
-| DUP-8 | low | S | reproduced | Leftover file, field and public items | open |
-| DUP-9 | low | S | read | Out-of-date documents | open |
-| ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | open |
-| ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | open |
-| ARCH-3 | medium | M | read | Too many internals are public | open |
-| ARCH-4 | medium | M | measured | Long functions with literal link offsets | open |
-| ARCH-5 | medium | M | measured | One error variant covers too many failures | open |
-| ARCH-6 | low | S | read | Some logic sits in the bindings | open |
-| SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | open |
-| SPEED-2 | high | M | confirmed | Writing is quadratic in channels and groups | open |
-| SPEED-3 | high | M | confirmed | Numeric reads repeat checks per value | open |
-| SPEED-4 | medium | S | confirmed | Cut handles records one at a time | open |
-| SPEED-5 | medium | M | measured | `read_many` uses one core | open |
-| SPEED-6 | medium | M | measured | Compressed blocks unpack slowly | open |
-| SPEED-7 | medium | S | measured | `write_record` repeats lookups per record | open |
-| SPEED-8 | low | M | measured | Small index reads carry a fixed cost | open |
+| SAFE-1 | high | S | confirmed | `cut` onto its own input destroys the file | done |
+| SAFE-2 | high | S | confirmed | A self-referencing conversion overflows the stack | done |
+| SAFE-3 | high | S | confirmed | Corrupt addresses panic the parser | done |
+| SAFE-4 | high | M | confirmed in part | Tiny files exhaust memory | done |
+| SAFE-5 | high | S | confirmed | Safe functions hide the memory-map hazard | done |
+| SAFE-6 | low | S | reproduced | Cut and merge trust the declared record size | done |
+| PRAC-1 | high | S | read | Releases do not wait for the Rust tests | done |
+| PRAC-2 | medium | M | confirmed | Six vulnerabilities in locked packages | done |
+| PRAC-3 | medium | S | confirmed | No lint or format checks in CI | done |
+| PRAC-4 | medium | M | confirmed | `nom` is unused, `meval` is outdated | done |
+| PRAC-5 | low | M | measured | Thin docs and package metadata | done |
+| DUP-1 | high | S | confirmed | `file_layout()` panics where `Mdf` returns an error | done |
+| DUP-2 | high | M | confirmed | Merge loses data that cut keeps | done |
+| DUP-3 | medium | M | confirmed | `Mdf` and `MdfIndex` disagree on a wrong record count | done |
+| DUP-4 | medium | M | confirmed | Cut ignores some master channels | done |
+| DUP-5 | medium | L | read | Two decode engines, four file walkers | done (decoder and small copies; the walkers differ on purpose) |
+| DUP-6 | medium | M | read | Batch write functions are copy-pasted | done |
+| DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | done |
+| DUP-8 | low | S | reproduced | Leftover file, field and public items | done |
+| DUP-9 | low | S | read | Out-of-date documents | done |
+| ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | done |
+| ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | done |
+| ARCH-3 | medium | M | read | Too many internals are public | done |
+| ARCH-4 | medium | M | measured | Long functions with literal link offsets | done (cut, merge and the offsets; 16 other functions stay over 100 lines) |
+| ARCH-5 | medium | M | measured | One error variant covers too many failures | done |
+| ARCH-6 | low | S | read | Some logic sits in the bindings | done |
+| SPEED-1 | high | M | confirmed | Merge decodes and re-encodes every value | done |
+| SPEED-2 | high | M | confirmed | Writing is quadratic in channels and groups | done |
+| SPEED-3 | high | M | confirmed | Numeric reads repeat checks per value | done |
+| SPEED-4 | medium | S | confirmed | Cut handles records one at a time | done |
+| SPEED-5 | medium | M | measured | `read_many` uses one core | done |
+| SPEED-6 | medium | M | measured | Compressed blocks unpack slowly | done |
+| SPEED-7 | medium | S | measured | `write_record` repeats lookups per record | done |
+| SPEED-8 | low | M | measured | Small index reads carry a fixed cost | done |
 
 ---
 

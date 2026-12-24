@@ -1,8 +1,8 @@
-use mf4_rs::api::mdf::Mdf;
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 
 /// Cut should preserve `invalidation_bytes_nr` on the new channel group and
 /// copy each kept record's invalidation byte verbatim, so invalid samples
@@ -41,10 +41,7 @@ fn cut_preserves_invalidation_bits() -> Result<(), MdfError> {
     // Write 10 records manually: record = 8 bytes time (f64) + 4 bytes value
     // (u32) + 1 byte invalidation. Mark records 2 and 4 as invalid.
     writer.start_data_block_for_cg_raw(
-        &cg_id,
-        /* record_id_len */ 0,
-        /* data_bytes */ 12,
-        /* invalidation_bytes */ 1,
+        &cg_id, /* record_id_len */ 0, /* data_bytes */ 12, /* invalidation_bytes */ 1,
     )?;
     for i in 0..10u64 {
         let mut record = Vec::with_capacity(13);
@@ -58,12 +55,7 @@ fn cut_preserves_invalidation_bits() -> Result<(), MdfError> {
     writer.finalize()?;
 
     // Cut [0.1, 0.5] — kept records: 1,2,3,4,5 (where 2 and 4 are invalid).
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.1,
-        0.5,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.1, 0.5)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let groups = mdf.channel_groups();

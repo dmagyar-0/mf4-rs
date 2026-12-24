@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use mf4_rs::{
-    AttachmentInfo, ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, GroupRef, Mdf, MdfError, MdfIndex, MdfWriter,
-    ReadOptions, Signal, TimeRange,
+    AttachmentInfo, ChannelInfo, ConversionInfo, DataType, DecodedValue, GroupInfo, GroupRef, Mdf, MdfError, MdfIndex,
+    MdfWriter, ReadOptions, Signal, TimeRange,
 };
 use serde_json::Value;
 
@@ -34,6 +34,18 @@ fn strings(value: &Value) -> BTreeSet<String> {
         .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
         .unwrap_or_default()
 }
+
+/// Every file of the `index` module that can hold methods of its types.
+const INDEX_FILES: &[&str] = &[
+    "src/index/mod.rs",
+    "src/index/build.rs",
+    "src/index/byte_ranges.rs",
+    "src/index/decode.rs",
+    "src/index/lookup.rs",
+    "src/index/persist.rs",
+    "src/index/read.rs",
+    "src/index/sections.rs",
+];
 
 /// Names of the `pub fn`s in the inherent `impl` blocks of `type_name`.
 fn public_methods(files: &[&str], type_name: &str) -> BTreeSet<String> {
@@ -55,11 +67,9 @@ fn public_methods(files: &[&str], type_name: &str) -> BTreeSet<String> {
             if line == "}" {
                 inside = false;
             }
-            if inside {
-                if let Some(rest) = line.strip_prefix("    pub fn ") {
-                    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    out.insert(name);
-                }
+            if inside && let Some(rest) = line.strip_prefix("    pub fn ") {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                out.insert(name);
             }
         }
     }
@@ -79,10 +89,8 @@ fn public_fields(file: &str, type_name: &str) -> BTreeSet<String> {
         if line == "}" {
             inside = false;
         }
-        if inside {
-            if let Some(rest) = line.strip_prefix("    pub ") {
-                out.insert(rest.split(':').next().unwrap().to_string());
-            }
+        if inside && let Some(rest) = line.strip_prefix("    pub ") {
+            out.insert(rest.split(':').next().unwrap().to_string());
         }
     }
     out
@@ -116,7 +124,7 @@ fn class_methods_match_the_contract() {
     ];
     let cases: [(&str, &[&str]); 3] = [
         ("Mdf", &["src/api/mdf.rs"]),
-        ("MdfIndex", &["src/index.rs"]),
+        ("MdfIndex", INDEX_FILES),
         ("MdfWriter", &writer_files),
     ];
     for (class, files) in cases {
@@ -134,7 +142,7 @@ fn class_methods_match_the_contract() {
 fn reader_mirrors_the_index_read_api() {
     // `MdfReader` (an index bound to a custom byte source) must offer the
     // same data methods as `MdfIndex`.
-    let reader = public_methods(&["src/index.rs"], "MdfReader");
+    let reader = public_methods(INDEX_FILES, "MdfReader");
     for name in ["read", "read_many", "values", "time_range"] {
         assert!(reader.contains(name), "MdfReader is missing `{name}`");
     }
@@ -172,7 +180,9 @@ fn crate_root_exports_match_the_contract() {
     let lib = std::fs::read_to_string(root().join("src/lib.rs")).unwrap();
     let mut actual = BTreeSet::new();
     for line in lib.lines() {
-        let Some(rest) = line.strip_prefix("pub use ") else { continue };
+        let Some(rest) = line.strip_prefix("pub use ") else {
+            continue;
+        };
         let rest = rest.trim_end_matches(';');
         let items = match rest.split_once("::{") {
             Some((_, list)) => list.trim_end_matches('}').to_string(),
@@ -326,23 +336,41 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
     let expected_groups = mdf.groups()?;
     assert_eq!(expected_groups.len(), 2);
     assert_eq!(expected_groups[0].master_channel.as_deref(), Some("Time"));
-    assert_eq!(expected_groups[0].channel_names, ["Time", "Speed", "Gear", "Label", "Raw"]);
+    assert_eq!(
+        expected_groups[0].channel_names,
+        ["Time", "Speed", "Gear", "Label", "Raw"]
+    );
     assert_eq!(expected_groups[0].comment.as_deref(), Some("a comment"));
     let speed = mdf.channel("Speed", Some("Body"))?.expect("Speed");
     assert_eq!((speed.data_type.as_str(), speed.bit_count), ("FloatLE", 64));
     assert!(speed.has_conversion && !speed.is_master && !speed.is_vlsd);
     assert!(mdf.channel("Label", None)?.expect("Label").is_vlsd);
 
-    let readers: [(&str, &mut dyn Reader); 3] =
-        [("MdfIndex", &mut index), ("MdfIndex (from JSON)", &mut reloaded), ("MdfReader", &mut bound)];
+    let readers: [(&str, &mut dyn Reader); 3] = [
+        ("MdfIndex", &mut index),
+        ("MdfIndex (from JSON)", &mut reloaded),
+        ("MdfReader", &mut bound),
+    ];
     for (label, reader) in readers {
         assert_eq!(reader.groups(), expected_groups, "{label}: groups");
         assert_eq!(reader.group("Body"), Reader::group(&mut mdf, "Body"), "{label}: group");
         assert_eq!(reader.group("Nope"), None, "{label}: missing group");
-        assert_eq!(reader.channel_names(), Reader::channel_names(&mut mdf), "{label}: channel_names");
-        assert_eq!(reader.start_time_ns(), Some(1_700_000_000_000_000_000), "{label}: start time");
+        assert_eq!(
+            reader.channel_names(),
+            Reader::channel_names(&mut mdf),
+            "{label}: channel_names"
+        );
+        assert_eq!(
+            reader.start_time_ns(),
+            Some(1_700_000_000_000_000_000),
+            "{label}: start time"
+        );
         assert_eq!(reader.channel("Nope", GroupRef::Any), None, "{label}: missing channel");
-        assert_eq!(reader.attachments(), Reader::attachments(&mut mdf), "{label}: attachments");
+        assert_eq!(
+            reader.attachments(),
+            Reader::attachments(&mut mdf),
+            "{label}: attachments"
+        );
         for i in 0..3 {
             match (reader.attachment_data(i), Reader::attachment_data(&mut mdf, i)) {
                 (Ok(a), Ok(b)) => assert_eq!(a, b, "{label}: attachment_data({i})"),
@@ -372,11 +400,21 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
             for options in &option_sets {
                 let want = Reader::read(&mut mdf, name, options)?;
                 let got = reader.read(name, options)?;
-                assert_eq!((&got.name, &got.unit), (&want.name, &want.unit), "{label}: {name} {options:?}");
+                assert_eq!(
+                    (&got.name, &got.unit),
+                    (&want.name, &want.unit),
+                    "{label}: {name} {options:?}"
+                );
                 assert_eq!(got.values, want.values, "{label}: values of {name} {options:?}");
-                assert!(same_floats(&got.timestamps, &want.timestamps), "{label}: timestamps of {name} {options:?}");
                 assert!(
-                    same_floats(&reader.values(name, options)?, &Reader::values(&mut mdf, name, options)?),
+                    same_floats(&got.timestamps, &want.timestamps),
+                    "{label}: timestamps of {name} {options:?}"
+                );
+                assert!(
+                    same_floats(
+                        &reader.values(name, options)?,
+                        &Reader::values(&mut mdf, name, options)?
+                    ),
                     "{label}: values() of {name} {options:?}"
                 );
             }
@@ -386,11 +424,21 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         let names = ["Speed", "Time", "Label", "Gear", "Speed"];
         for options in &option_sets {
             let many = reader.read_many(&names, options)?;
-            let one_by_one = names.iter().map(|n| Reader::read(&mut mdf, n, options)).collect::<Result<Vec<_>, _>>()?;
+            let one_by_one = names
+                .iter()
+                .map(|n| Reader::read(&mut mdf, n, options))
+                .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(many.len(), names.len(), "{label}: read_many {options:?}");
             for (got, want) in many.iter().zip(&one_by_one) {
-                assert_eq!((&got.name, &got.values), (&want.name, &want.values), "{label}: read_many {options:?}");
-                assert!(same_floats(&got.timestamps, &want.timestamps), "{label}: read_many {options:?}");
+                assert_eq!(
+                    (&got.name, &got.values),
+                    (&want.name, &want.values),
+                    "{label}: read_many {options:?}"
+                );
+                assert!(
+                    same_floats(&got.timestamps, &want.timestamps),
+                    "{label}: read_many {options:?}"
+                );
             }
             assert_eq!(Reader::read_many(&mut mdf, &names, options)?.len(), names.len());
         }
@@ -399,25 +447,60 @@ fn every_reader_gives_the_same_answers() -> Result<(), MdfError> {
         // The one error rule: data operations on a missing channel fail with
         // ChannelNotFound; invalid windows with InvalidArgument.
         assert!(
-            matches!(reader.read_many(&["Speed", "Nope"], &ReadOptions::new()), Err(MdfError::ChannelNotFound { .. })),
+            matches!(
+                reader.read_many(&["Speed", "Nope"], &ReadOptions::new()),
+                Err(MdfError::ChannelNotFound { .. })
+            ),
             "{label}"
         );
         let missing = ReadOptions::new().group("Engine");
-        assert!(matches!(reader.read("Nope", &missing), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        assert!(matches!(reader.values("Nope", &missing), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        assert!(matches!(reader.time_range("Nope", GroupRef::Any), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        assert!(matches!(reader.conversion("Nope", GroupRef::Any), Err(MdfError::ChannelNotFound { .. })), "{label}");
-        let both = ReadOptions { start_time: Some(0.0), start_record: Some(0), ..ReadOptions::default() };
-        assert!(matches!(reader.read("Speed", &both), Err(MdfError::InvalidArgument(_))), "{label}");
+        assert!(
+            matches!(reader.read("Nope", &missing), Err(MdfError::ChannelNotFound { .. })),
+            "{label}"
+        );
+        assert!(
+            matches!(reader.values("Nope", &missing), Err(MdfError::ChannelNotFound { .. })),
+            "{label}"
+        );
+        assert!(
+            matches!(
+                reader.time_range("Nope", GroupRef::Any),
+                Err(MdfError::ChannelNotFound { .. })
+            ),
+            "{label}"
+        );
+        assert!(
+            matches!(
+                reader.conversion("Nope", GroupRef::Any),
+                Err(MdfError::ChannelNotFound { .. })
+            ),
+            "{label}"
+        );
+        let both = ReadOptions {
+            start_time: Some(0.0),
+            start_record: Some(0),
+            ..ReadOptions::default()
+        };
+        assert!(
+            matches!(reader.read("Speed", &both), Err(MdfError::InvalidArgument(_))),
+            "{label}"
+        );
         let past_end = ReadOptions::new().records(15, 10);
-        assert!(matches!(reader.read("Speed", &past_end), Err(MdfError::InvalidArgument(_))), "{label}");
+        assert!(
+            matches!(reader.read("Speed", &past_end), Err(MdfError::InvalidArgument(_))),
+            "{label}"
+        );
     }
 
     // Spot-check the actual numbers once, against the reference reader.
     let window = mdf.read("Speed", &ReadOptions::new().time(Some(2.0), Some(3.0)))?;
     assert_eq!(window.timestamps, [2.0, 2.5, 3.0]);
     assert_eq!(window.values_f64(), [9.0, 11.0, 13.0]); // 1 + 2 * raw
-    assert_eq!(mdf.read("Time", None)?.timestamps, Vec::<f64>::new(), "a master has no separate time axis");
+    assert_eq!(
+        mdf.read("Time", None)?.timestamps,
+        Vec::<f64>::new(),
+        "a master has no separate time axis"
+    );
     assert_eq!(mdf.time_range("Speed", None)?, Some(TimeRange { start: 0.0, end: 9.5 }));
     let gear = mdf.conversion("Gear", None)?.expect("Gear conversion");
     assert_eq!(gear.conversion_type, "ValueToText");
@@ -442,7 +525,13 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
     w.init_mdf_file()?;
     w.set_start_time(1_700_000_000_123_456_789)?;
 
-    w.add_attachment("notes.txt", b"mf4-rs attachment", Some("text/plain"), Some("plain text"), false)?;
+    w.add_attachment(
+        "notes.txt",
+        b"mf4-rs attachment",
+        Some("text/plain"),
+        Some("plain text"),
+        false,
+    )?;
 
     let g = w.add_channel_group(Some("Engine"))?;
     w.set_channel_group_comment(&g, "engine data")?;
@@ -497,7 +586,10 @@ fn build_scenario_file(path: &Path) -> Result<(), MdfError> {
     w.add_float_channel(&g, "Speed")?;
     w.start_data_block(&g)?;
     for i in 0..2u32 {
-        w.write_record(&g, &[DecodedValue::Float(i as f64), DecodedValue::Float(100.0 + i as f64)])?;
+        w.write_record(
+            &g,
+            &[DecodedValue::Float(i as f64), DecodedValue::Float(100.0 + i as f64)],
+        )?;
     }
     w.finish_data_block(&g)?;
 
@@ -535,7 +627,12 @@ fn error_kind(error: &MdfError) -> Value {
 }
 
 fn floats(values: &[f64]) -> Value {
-    Value::from(values.iter().map(|v| if v.is_nan() { Value::Null } else { Value::from(*v) }).collect::<Vec<_>>())
+    Value::from(
+        values
+            .iter()
+            .map(|v| if v.is_nan() { Value::Null } else { Value::from(*v) })
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn signal_json(signal: &Signal) -> Value {
@@ -628,7 +725,12 @@ fn dump(reader: &mut dyn Reader, scenario: &Value) -> Value {
     }
     let mut many = serde_json::Map::new();
     for case in scenario["read_many_cases"].as_array().unwrap() {
-        let names: Vec<&str> = case["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+        let names: Vec<&str> = case["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
         let result = match reader.read_many(&names, &case_options(case)) {
             Ok(signals) => Value::from(signals.iter().map(signal_json).collect::<Vec<_>>()),
             Err(e) => error_kind(&e),
@@ -676,6 +778,42 @@ fn dump(reader: &mut dyn Reader, scenario: &Value) -> Value {
     }))
 }
 
+/// The stored records count, not the group's cycle count, which is 0 in a
+/// recording that was never finished: only the reported `record_count` differs.
+#[test]
+fn golden_reads_match_without_cycle_counts() -> Result<(), MdfError> {
+    let parse =
+        |path: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(root().join(path)).unwrap()).unwrap() };
+    let (scenario, golden) = (
+        parse("tests/contract/scenario.json"),
+        canonical(parse("tests/contract/golden.json")),
+    );
+    let dir = tempfile::tempdir().map_err(MdfError::IOError)?;
+    let path = dir.path().join("scenario.mf4");
+    build_scenario_file(&path)?;
+    let mut bytes = std::fs::read(&path).unwrap();
+    for at in (0..bytes.len() - 104).step_by(8) {
+        if bytes[at..].starts_with(b"##CG") {
+            bytes[at + 80..at + 88].fill(0);
+        }
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut mdf = Mdf::from_file(path)?;
+    let mut index = MdfIndex::from_file(path)?;
+    let readers: [&mut dyn Reader; 2] = [&mut mdf, &mut index];
+    for reader in readers {
+        let dump = dump(reader, &scenario);
+        for part in ["reads", "read_many"] {
+            assert_eq!(dump[part], golden[part], "{part}");
+        }
+        for (case, answers) in golden["channels"].as_object().unwrap() {
+            assert_eq!(dump["channels"][case]["time_range"], answers["time_range"], "{case}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn golden_dump_matches() -> Result<(), MdfError> {
     let scenario: Value =
@@ -696,7 +834,8 @@ fn golden_dump_matches() -> Result<(), MdfError> {
         let text = serde_json::to_string_pretty(&from_mdf).unwrap();
         std::fs::write(&golden_path, text + "\n").map_err(MdfError::IOError)?;
     }
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(&golden_path).map_err(MdfError::IOError)?).unwrap();
+    let golden: Value =
+        serde_json::from_str(&std::fs::read_to_string(&golden_path).map_err(MdfError::IOError)?).unwrap();
     assert_eq!(
         from_mdf,
         canonical(golden),
@@ -709,7 +848,11 @@ fn golden_dump_matches() -> Result<(), MdfError> {
 #[test]
 fn type_methods_match_the_contract() {
     let contract = contract();
-    for (name, file) in [("Signal", "src/signal.rs"), ("GroupInfo", "src/types.rs"), ("ReadOptions", "src/types.rs")] {
+    for (name, file) in [
+        ("Signal", "src/signal.rs"),
+        ("GroupInfo", "src/types.rs"),
+        ("ReadOptions", "src/types.rs"),
+    ] {
         assert_eq!(
             public_methods(&[file], name),
             strings(&contract["types"][name]["methods"]["rust"]),
@@ -728,21 +871,49 @@ fn integers_are_never_truncated() -> Result<(), MdfError> {
     w.add_channel(&g, "U32", DataType::UnsignedIntegerLE)?;
     w.add_channel(&g, "I32", DataType::SignedIntegerLE)?;
     // Types the writer cannot encode are refused up front.
-    for data_type in [DataType::FloatBE, DataType::UnsignedIntegerBE, DataType::SignedIntegerBE] {
-        assert!(matches!(w.add_channel(&g, "x", data_type), Err(MdfError::InvalidArgument(_))));
+    for data_type in [
+        DataType::FloatBE,
+        DataType::UnsignedIntegerBE,
+        DataType::SignedIntegerBE,
+    ] {
+        assert!(matches!(
+            w.add_channel(&g, "x", data_type),
+            Err(MdfError::InvalidArgument(_))
+        ));
     }
     w.start_data_block(&g)?;
-    let ok = [DecodedValue::UnsignedInteger(u32::MAX as u64), DecodedValue::SignedInteger(i32::MIN as i64)];
+    let ok = [
+        DecodedValue::UnsignedInteger(u32::MAX as u64),
+        DecodedValue::SignedInteger(i32::MIN as i64),
+    ];
     w.write_record(&g, &ok)?;
-    w.write_columns(&g, &[ColumnData::U64(&[u32::MAX as u64]), ColumnData::I64(&[i32::MIN as i64])])?;
+    w.write_columns(
+        &g,
+        &[ColumnData::U64(&[u32::MAX as u64]), ColumnData::I64(&[i32::MIN as i64])],
+    )?;
     let too_big = [DecodedValue::UnsignedInteger(1 << 32), DecodedValue::SignedInteger(0)];
-    assert!(matches!(w.write_record(&g, &too_big), Err(MdfError::InvalidArgument(_))));
-    let too_small = [DecodedValue::UnsignedInteger(0), DecodedValue::SignedInteger(i32::MIN as i64 - 1)];
-    assert!(matches!(w.write_record(&g, &too_small), Err(MdfError::InvalidArgument(_))));
+    assert!(matches!(
+        w.write_record(&g, &too_big),
+        Err(MdfError::InvalidArgument(_))
+    ));
+    let too_small = [
+        DecodedValue::UnsignedInteger(0),
+        DecodedValue::SignedInteger(i32::MIN as i64 - 1),
+    ];
+    assert!(matches!(
+        w.write_record(&g, &too_small),
+        Err(MdfError::InvalidArgument(_))
+    ));
     let columns = [ColumnData::U64(&[1 << 32]), ColumnData::I64(&[0])];
-    assert!(matches!(w.write_columns(&g, &columns), Err(MdfError::InvalidArgument(_))));
+    assert!(matches!(
+        w.write_columns(&g, &columns),
+        Err(MdfError::InvalidArgument(_))
+    ));
     let columns = [ColumnData::U64(&[0]), ColumnData::I64(&[1 << 31])];
-    assert!(matches!(w.write_columns(&g, &columns), Err(MdfError::InvalidArgument(_))));
+    assert!(matches!(
+        w.write_columns(&g, &columns),
+        Err(MdfError::InvalidArgument(_))
+    ));
     w.finish_data_block(&g)?;
 
     // An all-unsigned group through the u64 fast path, and an odd bit width.
@@ -754,7 +925,10 @@ fn integers_are_never_truncated() -> Result<(), MdfError> {
     })?;
     w.start_data_block(&g)?;
     w.write_record_u64(&g, &[4095])?;
-    assert!(matches!(w.write_record_u64(&g, &[4096]), Err(MdfError::InvalidArgument(_))));
+    assert!(matches!(
+        w.write_record_u64(&g, &[4096]),
+        Err(MdfError::InvalidArgument(_))
+    ));
     assert!(matches!(
         w.write_record(&g, &[DecodedValue::UnsignedInteger(5000)]),
         Err(MdfError::InvalidArgument(_))
@@ -775,14 +949,22 @@ fn a_refused_record_leaves_no_trace() -> Result<(), MdfError> {
     w.add_channel(&g, "u", DataType::UnsignedIntegerLE)?;
     w.start_data_block(&g)?;
     let record = |t: f64, s: &str, u: u64| {
-        [DecodedValue::Float(t), DecodedValue::String(s.to_string()), DecodedValue::UnsignedInteger(u)]
+        [
+            DecodedValue::Float(t),
+            DecodedValue::String(s.to_string()),
+            DecodedValue::UnsignedInteger(u),
+        ]
     };
     w.write_record(&g, &record(0.0, "a", 1))?;
     // The text value is encoded before the integer is refused.
     assert!(w.write_record(&g, &record(1.0, "ORPHAN", 1 << 33)).is_err());
     w.write_record(&g, &record(2.0, "b", 2))?;
     // A batch that fails midway keeps the records before the refused one.
-    let batch = [record(3.0, "c", 3), record(4.0, "ORPHAN", 1 << 33), record(5.0, "never", 5)];
+    let batch = [
+        record(3.0, "c", 3),
+        record(4.0, "ORPHAN", 1 << 33),
+        record(5.0, "never", 5),
+    ];
     assert!(w.write_records(&g, batch.iter().map(|r| r.as_slice())).is_err());
     // …also when the refused record merely has the wrong number of values.
     let short = [DecodedValue::Float(8.0)];

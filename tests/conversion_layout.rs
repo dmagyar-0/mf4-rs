@@ -3,16 +3,15 @@
 //! flag bit 1 marks them valid. mf4-rs once left them out of linear
 //! conversions, so spec readers (asammdf) dropped the conversion.
 
+mod common;
+
+use common::u64_at;
 use mf4_rs::blocks::common::BlockParse;
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::{ColumnOptions, ConversionInfo, Mdf, MdfWriter, cut_mdf_by_time, to_column_oriented};
 
 fn f64_at(bytes: &[u8], at: usize) -> f64 {
     f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 /// Every `##CC` block in `bytes`, as (offset, block bytes).
@@ -37,7 +36,8 @@ fn written_conversions_store_the_physical_range_fields() {
     let speed = w.add_int_channel(&g, "Speed").unwrap();
     w.add_linear_conversion(&speed, 10.0, 2.0).unwrap();
     let gear = w.add_int_channel(&g, "Gear").unwrap();
-    w.add_value_to_text_conversion(&gear, &[(0, "N"), (1, "D")], "?").unwrap();
+    w.add_value_to_text_conversion(&gear, &[(0, "N"), (1, "D")], "?")
+        .unwrap();
     w.finalize().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
@@ -119,10 +119,13 @@ fn cut_and_column_conversion_repair_legacy_linear_blocks() {
     w.add_linear_conversion(&speed, 10.0, 2.0).unwrap();
     w.start_data_block(&g).unwrap();
     for i in 0..5u64 {
-        w.write_record(&g, &[
-            mf4_rs::parsing::decoder::DecodedValue::Float(i as f64 * 0.1),
-            mf4_rs::parsing::decoder::DecodedValue::UnsignedInteger(i),
-        ])
+        w.write_record(
+            &g,
+            &[
+                mf4_rs::parsing::decoder::DecodedValue::Float(i as f64 * 0.1),
+                mf4_rs::parsing::decoder::DecodedValue::UnsignedInteger(i),
+            ],
+        )
         .unwrap();
     }
     w.finish_data_block(&g).unwrap();

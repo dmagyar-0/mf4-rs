@@ -26,11 +26,11 @@
 //! must report misses spanning more than one group, proving the walk no
 //! longer stops at the first gap.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 const GROUPS: usize = 6;
 const CHANNELS_PER_GROUP: usize = 4; // 1 master + 3 data, all f64
@@ -51,7 +51,11 @@ struct FragReader {
 
 impl FragReader {
     fn seeded(fragments: Vec<(u64, Vec<u8>)>, probing: bool) -> Self {
-        Self { fragments, misses: Vec::new(), probing }
+        Self {
+            fragments,
+            misses: Vec::new(),
+            probing,
+        }
     }
 
     /// Assemble `[offset, offset+length)` from the stored fragments, or
@@ -99,11 +103,7 @@ impl ByteRangeReader for FragReader {
         }
     }
 
-    fn read_range_optional(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Option<Vec<u8>>, MdfError> {
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
         match self.cover(offset, length) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(gap) => {
@@ -197,7 +197,12 @@ fn build_fixture() -> Fixture {
     let _ = std::fs::remove_file(path);
     let file_size = bytes.len() as u64;
 
-    Fixture { bytes, file_size, seed_end, first_channel_addr }
+    Fixture {
+        bytes,
+        file_size,
+        seed_end,
+        first_channel_addr,
+    }
 }
 
 /// A single probing pass, seeded with only the first metadata cluster,
@@ -234,12 +239,7 @@ fn probing_walk_batches_gaps_across_groups() {
     let groups_with_miss = fx
         .first_channel_addr
         .iter()
-        .filter(|&&addr| {
-            reader
-                .misses
-                .iter()
-                .any(|&(off, len)| off <= addr && addr < off + len)
-        })
+        .filter(|&&addr| reader.misses.iter().any(|&(off, len)| off <= addr && addr < off + len))
         .count();
 
     assert!(

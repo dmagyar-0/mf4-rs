@@ -8,11 +8,10 @@ use crate::parsing::record_stream::{RecordCursor, VlsdStream};
 /// A channel with lazy access to its raw record bytes (fixed-length or VLSD).
 #[derive(Debug)]
 pub struct RawChannel {
-    pub block:  ChannelBlock,
+    pub block: ChannelBlock,
 }
 
 impl<'a> RawChannel {
-
     /// Return an iterator over raw record bytes for this channel.
     ///
     /// The iterator yields one `Result` per record:
@@ -87,7 +86,7 @@ impl<'a> RawChannel {
             Invalidation::Inline => channel_group.block.invalidation_bytes_nr as usize,
             Invalidation::None => 0,
             Invalidation::Separate(_) => {
-                return Err(MdfError::BlockSerializationError(
+                return Err(MdfError::Unsupported(
                     "the records of this ##LD channel group keep their invalidation bytes in \
                      separate ##DI blocks, so RawChannel::records cannot return them as slices \
                      of the file — read the channel through Channel::decoded_values / Mdf::read"
@@ -95,9 +94,9 @@ impl<'a> RawChannel {
                 ));
             }
         };
-        let record_id_len       = data_group.block.record_id_len as usize;
-        let sample_byte_len     = channel_group.block.samples_byte_nr as usize;
-        let record_size         = record_id_len + sample_byte_len + invalidation_bytes;
+        let record_id_len = data_group.block.record_id_len as usize;
+        let sample_byte_len = channel_group.block.samples_byte_nr as usize;
+        let record_size = record_id_len + sample_byte_len + invalidation_bytes;
 
         // A record size of zero (malformed channel group) would make the
         // chunking below divide by zero / panic — there are no records.
@@ -124,7 +123,7 @@ impl<'a> RawChannel {
                 let raw = data_block.data;
                 let whole = (raw.len() / record_size) * record_size;
                 let split = (i < last && whole < raw.len()).then(|| {
-                    Err(MdfError::BlockSerializationError(
+                    Err(MdfError::Unsupported(
                         "a record spans two data blocks of the ##DL list; RawChannel::records \
                          cannot return it as one slice — read the channel through \
                          Channel::decoded_values / Mdf::read, which reassemble it"
@@ -145,31 +144,12 @@ impl<'a> RawChannel {
     }
 }
 
-
 /// `RawChannel::records` hands out slices of the file, which compressed
 /// data is not.
 fn compressed_error() -> MdfError {
-    MdfError::BlockSerializationError(
+    MdfError::Unsupported(
         "the channel's data is compressed (##DZ blocks), so RawChannel::records cannot return \
          it as slices of the file — read the channel through Channel::decoded_values / Mdf::read"
             .to_string(),
     )
-}
-
-/// The payload a VLSD record's offset points at in `stream` (empty for an
-/// invalid record whose offset does not resolve), as [`RawChannel::records`]
-/// yields it — but inflating compressed signal data.
-pub(crate) fn vlsd_payload<'s>(
-    block: &ChannelBlock,
-    record: &[u8],
-    record_id_len: usize,
-    cg_data_bytes: u32,
-    stream: &'s VlsdStream<'_>,
-) -> Result<std::borrow::Cow<'s, [u8]>, MdfError> {
-    let valid = check_value_validity(record, record_id_len, cg_data_bytes, block);
-    match vlsd_offset(block, record, record_id_len).and_then(|o| stream.entry(o)) {
-        Ok(payload) => Ok(payload),
-        Err(_) if !valid => Ok(std::borrow::Cow::Borrowed(&[])),
-        Err(e) => Err(e),
-    }
 }

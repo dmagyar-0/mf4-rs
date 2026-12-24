@@ -112,9 +112,15 @@ jobs:
               f.write(f"release_needed={release_needed}\n")
               f.write(f"bump={bump}\n")
 
+  tests:
+    name: Tests
+    needs: compute-bump
+    if: needs.compute-bump.outputs.release_needed == 'true'
+    uses: ./.github/workflows/tests.yml
+
   bump-and-tag:
     name: Bump version, update changelog, tag
-    needs: compute-bump
+    needs: [compute-bump, tests]
     if: needs.compute-bump.outputs.release_needed == 'true'
     runs-on: ubuntu-latest
     outputs:

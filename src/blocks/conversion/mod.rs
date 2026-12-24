@@ -1,18 +1,19 @@
 pub mod base;
-pub mod types;
-pub mod formula;
-pub mod logic;
+pub mod bitfield;
+mod formula;
 pub mod linear;
+pub mod logic;
+mod resolve;
 pub mod table_lookup;
 pub mod text;
-pub mod bitfield;
+pub mod types;
 
 pub use base::ConversionBlock;
-pub use types::ConversionType;
+pub use bitfield::*;
 pub use linear::*;
 pub use table_lookup::*;
 pub use text::*;
-pub use bitfield::*;
+pub use types::ConversionType;
 
 #[cfg(test)]
 mod test_deep_chains;

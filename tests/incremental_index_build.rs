@@ -13,11 +13,11 @@
 //! `RecordingRangeReader`, asserting both the request-count bound and that the
 //! incrementally built index is identical to a direct `from_bytes` build.
 
-use mf4_rs::blocks::common::DataType;
-use mf4_rs::error::MdfError;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::index::{ByteRangeReader, MdfIndex};
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 /// A reader that serves reads from accumulated fragments and *gathers* the
 /// ranges it still needs instead of fetching on demand — the native mirror of
@@ -73,11 +73,7 @@ impl ByteRangeReader for CollectingReader {
         }
     }
 
-    fn read_range_optional(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Option<Vec<u8>>, MdfError> {
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
         match self.cover(offset, length) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(gap) => {
@@ -94,11 +90,11 @@ fn merge_ranges(mut ranges: Vec<(u64, u64)>, bridge: u64) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = Vec::new();
     for (off, len) in ranges {
         let end = off + len;
-        if let Some(last) = out.last_mut() {
-            if off <= last.0 + last.1 + bridge {
-                last.1 = last.1.max(end - last.0);
-                continue;
-            }
+        if let Some(last) = out.last_mut()
+            && off <= last.0 + last.1 + bridge
+        {
+            last.1 = last.1.max(end - last.0);
+            continue;
         }
         out.push((off, len));
     }
@@ -135,12 +131,22 @@ fn incremental_build(bytes: &[u8]) -> BuildStats {
     }
 
     for round in 0..500usize {
-        let mut reader = CollectingReader { fragments: fragments.clone(), misses: Vec::new() };
+        let mut reader = CollectingReader {
+            fragments: fragments.clone(),
+            misses: Vec::new(),
+        };
         let res = MdfIndex::from_range_reader(&mut reader, size);
         // Done only when the walk succeeded *and* nothing was skipped this pass.
-        if res.is_ok() && reader.misses.is_empty() {
-            return BuildStats { index: res.unwrap(), reads, bytes_read };
-        }
+        let res = match res {
+            Ok(index) if reader.misses.is_empty() => {
+                return BuildStats {
+                    index,
+                    reads,
+                    bytes_read,
+                };
+            }
+            res => res,
+        };
         assert!(
             !reader.misses.is_empty(),
             "walk failed without recording a gap: {:?}",

@@ -14,13 +14,13 @@
 //! shared-DG source would NOT round-trip through cut with the same
 //! topology — see the README of this test for details.
 
-use mf4_rs::api::mdf::Mdf;
+use mf4_rs::DataType;
+use mf4_rs::DecodedValue;
+use mf4_rs::Mdf;
+use mf4_rs::MdfError;
+use mf4_rs::MdfWriter;
 use mf4_rs::block_layout::FileLayout;
-use mf4_rs::blocks::common::DataType;
 use mf4_rs::cut::cut_mdf_by_time;
-use mf4_rs::error::MdfError;
-use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::MdfWriter;
 
 fn count_blocks(layout: &FileLayout, kind: &str) -> usize {
     layout.blocks.iter().filter(|b| b.block_type == kind).count()
@@ -73,7 +73,11 @@ fn report(label: &str, path: &str) -> Result<(usize, usize, usize, usize, u64), 
     let mdf = Mdf::from_file(path)?;
     for (i, g) in mdf.channel_groups().iter().enumerate() {
         let chs = g.channels();
-        let n = chs.first().and_then(|c| c.decoded_values().ok()).map(|v| v.len()).unwrap_or(0);
+        let n = chs
+            .first()
+            .and_then(|c| c.decoded_values().ok())
+            .map(|v| v.len())
+            .unwrap_or(0);
         println!("    cg[{}] channels={} records={}", i, chs.len(), n);
     }
     Ok((dg, cg, cn, dt, size))
@@ -100,10 +104,7 @@ fn build_two_dg_one_cg(path: &str) -> Result<(), MdfError> {
     for i in 0..10u64 {
         w.write_record(
             &cg0,
-            &[
-                DecodedValue::Float(i as f64 * 0.1),
-                DecodedValue::UnsignedInteger(i),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
         )?;
     }
     w.finish_data_block(&cg0)?;
@@ -163,10 +164,18 @@ fn cut_preserves_multi_dg_topology() -> Result<(), MdfError> {
     // adds a file-history entry, which outweighs this tiny file's data.)
     let data_bytes = |path: &std::path::Path| -> Result<u64, MdfError> {
         let layout = FileLayout::from_file(path.to_str().unwrap())?;
-        Ok(layout.blocks.iter().filter(|b| b.block_type == "##DT").map(|b| b.size).sum())
+        Ok(layout
+            .blocks
+            .iter()
+            .filter(|b| b.block_type == "##DT")
+            .map(|b| b.size)
+            .sum())
     };
     let (in_data, out_data) = (data_bytes(&inp)?, data_bytes(&out)?);
-    assert!(out_data < in_data, "cut data ({out_data} B) not smaller than input ({in_data} B)");
+    assert!(
+        out_data < in_data,
+        "cut data ({out_data} B) not smaller than input ({in_data} B)"
+    );
     println!("file sizes: input {in_size} B, cut {out_size} B");
 
     // Each output DG still has exactly one CG (no re-shaping).

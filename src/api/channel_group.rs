@@ -1,9 +1,10 @@
-use crate::blocks::common::read_string_block;
-use crate::parsing::raw_data_group::RawDataGroup;
-use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::source_info::SourceInfo;
 use crate::api::channel::Channel;
+use crate::blocks::common::read_string_block;
+use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
+use crate::parsing::raw_channel_group::RawChannelGroup;
+use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::source_info::SourceInfo;
 use crate::signal::Signal;
 
 /// High level wrapper for a channel group.
@@ -11,13 +12,22 @@ use crate::signal::Signal;
 /// The struct references raw channel group data and provides ergonomic access
 /// to its metadata and channels without decoding any actual samples.
 pub struct ChannelGroup<'a> {
-    raw_data_group:    &'a RawDataGroup,
+    raw_data_group: &'a RawDataGroup,
     raw_channel_group: &'a RawChannelGroup,
-    mmap:              &'a [u8],
+    mmap: &'a [u8],
     /// Every data group of the file, used to resolve an MDF 4.2 remote master
     /// (a master channel stored in another channel group). Empty when the
     /// group was built standalone via [`ChannelGroup::new`].
-    file_groups:       &'a [RawDataGroup],
+    file_groups: &'a [RawDataGroup],
+}
+
+impl std::fmt::Debug for ChannelGroup<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelGroup")
+            .field("block", &self.raw_channel_group.block)
+            .field("channels", &self.raw_channel_group.raw_channels.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> ChannelGroup<'a> {
@@ -30,12 +40,14 @@ impl<'a> ChannelGroup<'a> {
     ///
     /// # Returns
     /// A [`ChannelGroup`] handle with no decoded data.
-    pub fn new(
-        raw_data_group: &'a RawDataGroup,
-        raw_channel_group: &'a RawChannelGroup,
-        mmap: &'a [u8],
-    ) -> Self {
-        ChannelGroup { raw_data_group, raw_channel_group, mmap, file_groups: &[] }
+    #[doc(hidden)]
+    pub fn new(raw_data_group: &'a RawDataGroup, raw_channel_group: &'a RawChannelGroup, mmap: &'a [u8]) -> Self {
+        ChannelGroup {
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups: &[],
+        }
     }
 
     /// Like [`ChannelGroup::new`], but aware of the file's other data groups so
@@ -46,7 +58,12 @@ impl<'a> ChannelGroup<'a> {
         mmap: &'a [u8],
         file_groups: &'a [RawDataGroup],
     ) -> Self {
-        ChannelGroup { raw_data_group, raw_channel_group, mmap, file_groups }
+        ChannelGroup {
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups,
+        }
     }
 
     /// The channel holding this group's time axis: the group's own master
@@ -61,7 +78,13 @@ impl<'a> ChannelGroup<'a> {
             .iter()
             .find(|c| matches!(c.block.channel_type, 2 | 3))
         {
-            return Some(Channel::new(&raw.block, self.raw_data_group, self.raw_channel_group, raw, self.mmap));
+            return Some(Channel::in_file(
+                &raw.block,
+                self.raw_data_group,
+                self.raw_channel_group,
+                self.mmap,
+                self.file_groups,
+            ));
         }
         let target = self.raw_channel_group.block.master_cg_addr;
         if target == 0 {
@@ -71,7 +94,7 @@ impl<'a> ChannelGroup<'a> {
             for cg in &dg.channel_groups {
                 if cg.addr == target {
                     let raw = cg.raw_channels.iter().find(|c| matches!(c.block.channel_type, 2 | 3))?;
-                    return Some(Channel::new(&raw.block, dg, cg, raw, self.mmap));
+                    return Some(Channel::in_file(&raw.block, dg, cg, self.mmap, self.file_groups));
                 }
             }
         }
@@ -99,20 +122,20 @@ impl<'a> ChannelGroup<'a> {
     /// No channel data is decoded; the returned channels simply reference the
     /// raw blocks.
     pub fn channels(&self) -> Vec<Channel<'a>> {
+        (0..self.raw_channel_group.raw_channels.len())
+            .map(|ci| self.channel_at(ci))
+            .collect()
+    }
 
-        let mut channels = Vec::new();
-        for raw_channel in &self.raw_channel_group.raw_channels {
-            let channel = Channel::new(
-                &raw_channel.block,
-                self.raw_data_group,
-                self.raw_channel_group,
-                raw_channel,
-                self.mmap,
-            );
-            channels.push(channel);
-        }
-
-        channels
+    /// The channel at position `ci`.
+    pub(crate) fn channel_at(&self, ci: usize) -> Channel<'a> {
+        Channel::in_file(
+            &self.raw_channel_group.raw_channels[ci].block,
+            self.raw_data_group,
+            self.raw_channel_group,
+            self.mmap,
+            self.file_groups,
+        )
     }
 
     /// Find a channel in this group by name (first match).
@@ -155,8 +178,7 @@ impl<'a> ChannelGroup<'a> {
     /// [`read_at`](Self::read_at), with the channel's stored values (no
     /// conversion) when `raw`. The time axis is always physical.
     pub(crate) fn read_at_as(&self, ci: usize, raw: bool) -> Result<Signal, MdfError> {
-        let channels = self.channels();
-        let channel = &channels[ci];
+        let channel = self.channel_at(ci);
         let values = channel.decoded_values_as(raw)?;
         // First master wins (matches MdfIndex's master selection)
         let timestamps = match self.master_channel() {
@@ -173,13 +195,25 @@ impl<'a> ChannelGroup<'a> {
 
     /// This group's metadata as a plain [`GroupInfo`](crate::types::GroupInfo).
     pub fn info(&self) -> Result<crate::types::GroupInfo, MdfError> {
+        self.info_within(&mut CopyBudget::for_metadata(self.mmap.len() as u64))
+    }
+
+    /// [`info`](Self::info), an error once the channels' texts exceed `budget`.
+    pub(crate) fn info_within(&self, budget: &mut CopyBudget) -> Result<crate::types::GroupInfo, MdfError> {
         let mut channels = Vec::new();
         for ch in self.channels() {
-            channels.push(ch.info()?);
+            let info = ch.info()?;
+            budget.texts([&info.name, &info.unit, &info.comment])?;
+            info.source.iter().try_for_each(|s| s.charge(budget))?;
+            channels.push(info);
         }
+        let (name, comment) = (self.name()?, self.comment()?);
+        let source = SourceInfo::lenient(self.mmap, self.raw_channel_group.block.acq_source_addr);
+        budget.texts([&name, &comment])?;
+        source.iter().try_for_each(|s| s.charge(budget))?;
         Ok(crate::types::GroupInfo {
-            name: self.name()?,
-            comment: self.comment()?,
+            name,
+            comment,
             record_count: self.raw_channel_group.block.cycles_nr,
             channel_names: channels.iter().filter_map(|c| c.name.clone()).collect(),
             master_channel: match self.master_channel() {
@@ -187,16 +221,18 @@ impl<'a> ChannelGroup<'a> {
                 None => None,
             },
             channels,
-            source: SourceInfo::lenient(self.mmap, self.raw_channel_group.block.acq_source_addr),
+            source,
         })
     }
 
     /// Get the raw data group (for internal use)
+    #[doc(hidden)]
     pub fn raw_data_group(&self) -> &RawDataGroup {
         self.raw_data_group
     }
 
-    /// Get the raw channel group (for internal use) 
+    /// Get the raw channel group (for internal use)
+    #[doc(hidden)]
     pub fn raw_channel_group(&self) -> &RawChannelGroup {
         self.raw_channel_group
     }
