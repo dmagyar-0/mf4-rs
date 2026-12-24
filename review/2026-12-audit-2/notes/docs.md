@@ -84,8 +84,8 @@ Work folder: `$S/work/docs` (`$S` = scratchpad). `rel/` holds the two Python ste
 ## DOC-13 Stale or contradictory statements
 **Severity low · effort S · reproduced (grep/run)**
 - README "rewrites any **uncompressed** MDF 4 file" (column section) and js/README "any (uncompressed)": compressed input works, as README itself says a few paragraphs later.
-- js/README "API surface" and python_examples/README omit `readMany`/`read_many` and attachments entirely (0 hits), though both are in the contract since v4/v5.
-- python_examples/README "conversions are pre-resolved into the index, so no extra requests are needed": deferred for every index (`src/index/build.rs:359`); README and API.md say +1 request.
+- js/README "API surface" and python_examples/README omit `readMany`/`read_many` and attachments entirely (0 hits), though both are in the contract (#102, #106).
+- python_examples/README "conversions are pre-resolved into the index, so no extra requests are needed": true for an index built with `from_file`, false for `from_url` (`src/index/build.rs:359` defers them; README and API.md say +1 request), which is the remote case the sentence is about.
 - README Dependencies: `miniz_oxide`, `md-5` missing; `pyo3` listed with `pyo3-stub-gen` (moved to feature `stubs`); `abi3` and `stubs` features not listed.
 - `examples/column_oriented.rs` needs two arguments; README gives no usage.
 - `.claude/rules/wasm-typescript.md` uses `src/web.ts` etc. for `js/src/web.ts` (ambiguous with the crate's `src/`).
@@ -98,7 +98,7 @@ Work folder: `$S/work/docs` (`$S` = scratchpad). `rel/` holds the two Python ste
 - The fuzz crate and `examples/wasm-smoke` are compiled by no workflow; both compile today. A `cargo check` of each would keep them alive.
 
 ## Checked and fine
-- **Snippets:** all 7 Rust snippets (README, API.md) compile; those with local files run. All Python snippets run (URLs replaced by files; the first README one is a fragment without its import). All 14 TypeScript snippets type-check with `--strict` against the built package (one README fragment only fails because I compile its two alternatives' shared name together); Node read/index paths run.
+- **Snippets:** all 7 Rust snippets (README, API.md) compile; those with local files run. All Python snippets run (URLs replaced by files; the first README one is a fragment without its import). All 14 TypeScript snippets type-check with `--strict` against the built package (the first README one failed only on my own duplicate `mdf` shim declaration); Node read/index paths run.
 - **Examples:** 5 Python scripts and 6 of 7 Rust examples run, exit 0 (the 7th prints its usage).
 - **Links and names:** no dead relative links or anchors in any tracked Markdown; every identifier in backticks in API.md, js/README and CLAUDE.md exists in the code.
 - `cargo doc --no-deps --features http`: no warnings. `cargo package --list`: src, examples, API.md, README, CHANGELOG, LICENSE only; sdist complete (python/, stubs, lockfile).
@@ -107,3 +107,4 @@ Work folder: `$S/work/docs` (`$S` = scratchpad). `rel/` holds the two Python ste
 - build-wheels.yml equals the release.yml matrix (duplicated about 110 lines, no drift).
 - Feature sizes (crates in the normal tree): default 30, wasm 46, http 84, pyo3 102. Duplicates only under `stubs`. No unused dependency besides `openssl`.
 - WASM_FEASIBILITY.md is clearly marked historical.
+- `cargo audit` (0.23.0, current database): exit 0, no vulnerabilities; 7 allowed warnings.
