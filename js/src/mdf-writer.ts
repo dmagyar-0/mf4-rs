@@ -1,4 +1,5 @@
 import { getWasmModule, type WasmMdfWriter } from "./wasm-module";
+import { asBytes } from "./signal-util";
 import type { AttachmentOptions } from "./types";
 
 /**
@@ -23,31 +24,31 @@ export type ColumnValues = Float64Array | Float32Array | BigUint64Array | BigInt
  * to later calls.
  */
 export class MdfWriter {
-  private readonly inner: WasmMdfWriter;
+  #inner: WasmMdfWriter | undefined;
 
   constructor() {
     const wasm = getWasmModule();
-    this.inner = new wasm.MdfWriter();
+    this.#inner = new wasm.MdfWriter();
   }
 
   /** Write the identification (`##ID`) and header (`##HD`) blocks. Call once, before adding any channel group. */
   initMdfFile(): void {
-    this.inner.initMdfFile();
+    this.#wasm.initMdfFile();
   }
 
   /** Set the measurement start time (header `abs_time`) in nanoseconds since the Unix epoch. */
   setStartTime(absTimeNs: bigint): void {
-    this.inner.setStartTime(absTimeNs);
+    this.#wasm.setStartTime(absTimeNs);
   }
 
   /** Append a new channel group. Returns an opaque group ID. */
   addChannelGroup(name?: string | null): string {
-    return this.inner.addChannelGroup(name);
+    return this.#wasm.addChannelGroup(name);
   }
 
   /** Set a channel group's comment. */
   setChannelGroupComment(groupId: string, comment: string): void {
-    this.inner.setChannelGroupComment(groupId, comment);
+    this.#wasm.setChannelGroupComment(groupId, comment);
   }
 
   /**
@@ -58,32 +59,32 @@ export class MdfWriter {
    * types are written as variable-length channels.
    */
   addChannel(groupId: string, name: string, dataType: string): string {
-    return this.inner.addChannel(groupId, name, dataType);
+    return this.#wasm.addChannel(groupId, name, dataType);
   }
 
   /** Add a 64-bit float channel and mark it as the group's master/time channel. */
   addTimeChannel(groupId: string, name: string): string {
-    return this.inner.addTimeChannel(groupId, name);
+    return this.#wasm.addTimeChannel(groupId, name);
   }
 
   /** Add a 64-bit little-endian float (`f64`) data channel. */
   addFloatChannel(groupId: string, name: string): string {
-    return this.inner.addFloatChannel(groupId, name);
+    return this.#wasm.addFloatChannel(groupId, name);
   }
 
   /** Add a 32-bit little-endian float (`f32`) data channel. */
   addFloat32Channel(groupId: string, name: string): string {
-    return this.inner.addFloat32Channel(groupId, name);
+    return this.#wasm.addFloat32Channel(groupId, name);
   }
 
   /** Add a 64-bit little-endian unsigned integer (`u64`) data channel. */
   addIntChannel(groupId: string, name: string): string {
-    return this.inner.addIntChannel(groupId, name);
+    return this.#wasm.addIntChannel(groupId, name);
   }
 
   /** Add a 64-bit little-endian signed integer (`i64`) data channel. */
   addSintChannel(groupId: string, name: string): string {
-    return this.inner.addSintChannel(groupId, name);
+    return this.#wasm.addSintChannel(groupId, name);
   }
 
   /**
@@ -91,12 +92,12 @@ export class MdfWriter {
    * values for this channel to `writeRecord`.
    */
   addStringChannel(groupId: string, name: string): string {
-    return this.inner.addStringChannel(groupId, name);
+    return this.#wasm.addStringChannel(groupId, name);
   }
 
   /** Mark an existing channel as the group's master/time channel. */
   setTimeChannel(channelId: string): void {
-    this.inner.setTimeChannel(channelId);
+    this.#wasm.setTimeChannel(channelId);
   }
 
   /**
@@ -104,7 +105,7 @@ export class MdfWriter {
    * `offset + factor * raw`. Call before `startDataBlock`.
    */
   addLinearConversion(channelId: string, offset: number, factor: number): void {
-    this.inner.addLinearConversion(channelId, offset, factor);
+    this.#wasm.addLinearConversion(channelId, offset, factor);
   }
 
   /**
@@ -117,7 +118,7 @@ export class MdfWriter {
     mapping: Array<[number, string]>,
     defaultText: string,
   ): void {
-    this.inner.addValueToTextConversion(channelId, mapping, defaultText);
+    this.#wasm.addValueToTextConversion(channelId, mapping, defaultText);
   }
 
   /**
@@ -126,17 +127,17 @@ export class MdfWriter {
    * `attachments()`. Call after `initMdfFile`, while no data block is open.
    */
   addAttachment(fileName: string, data: Uint8Array, options: AttachmentOptions = {}): number {
-    return this.inner.addAttachment(fileName, data, options.mimeType, options.comment, options.compress ?? false);
+    return this.#wasm.addAttachment(fileName, asBytes(data), options.mimeType, options.comment, options.compress ?? false);
   }
 
   /** Open a fresh `##DT` data block for a channel group. */
   startDataBlock(groupId: string): void {
-    this.inner.startDataBlock(groupId);
+    this.#wasm.startDataBlock(groupId);
   }
 
   /** Append a single record: one value per channel, in the order channels were added. */
   writeRecord(groupId: string, values: RecordValue[]): void {
-    this.inner.writeRecord(groupId, values);
+    this.#wasm.writeRecord(groupId, values);
   }
 
   /**
@@ -145,12 +146,12 @@ export class MdfWriter {
    * `BigInt64Array` matching each channel, all of the same length.
    */
   writeColumns(groupId: string, columns: ColumnValues[]): void {
-    this.inner.writeColumns(groupId, columns);
+    this.#wasm.writeColumns(groupId, columns);
   }
 
   /** Close the open `##DT` block for a channel group. Call once per group after all records. */
   finishDataBlock(groupId: string): void {
-    this.inner.finishDataBlock(groupId);
+    this.#wasm.finishDataBlock(groupId);
   }
 
   /**
@@ -158,12 +159,18 @@ export class MdfWriter {
    * After this the writer is consumed; any further call raises.
    */
   finalize(): Uint8Array {
-    return this.inner.finalize();
+    return this.#wasm.finalize();
+  }
+
+  get #wasm(): WasmMdfWriter {
+    if (!this.#inner) throw new Error("this MdfWriter has been disposed");
+    return this.#inner;
   }
 
   /** Free the underlying wasm memory. Safe to call multiple times. */
   dispose(): void {
-    this.inner.free();
+    this.#inner?.free();
+    this.#inner = undefined;
   }
 
   /** `using`/`Symbol.dispose` support: frees the underlying wasm memory. */

@@ -854,11 +854,7 @@ mod list_data_tests {
     fn a_probe_inside_a_block_records_header_and_data_in_one_pass() {
         use crate::fragments::{FragmentStore, RecordingRangeReader};
         let store = FragmentStore::new();
-        let mut reader = RecordingRangeReader {
-            store: &store,
-            misses: Vec::new(),
-            whole_request: false,
-        };
+        let mut reader = RecordingRangeReader::new(&store, false, 0);
         let result =
             MdfIndex::for_each_window_section(&mut reader, &one_block(), 8, 10, 1, super::BlockCheck::ANY, |_| Ok(()));
         assert!(result.is_err());

@@ -16,7 +16,7 @@
  * `init()` accepts the same argument as the underlying wasm-bindgen loader —
  * pass a URL, `Response`, `BufferSource`, or `WebAssembly.Module` to control
  * where the `.wasm` binary comes from (useful behind CDNs or strict CSPs). It
- * is idempotent: repeated calls return the same in-flight/settled promise.
+ * is idempotent: repeated calls return the same promise, unless it failed: then they try again.
  *
  * Once initialised, the `Mdf` / `MdfIndex` / `MdfWriter` classes and the
  * `RangeSource` helpers behave exactly as in the Node entry point.
@@ -44,6 +44,10 @@ export function init(input?: InitInput): Promise<void> {
   if (!initPromise) {
     initPromise = Promise.resolve(__wbg_init(input)).then(() => {
       setWasmModule(wasmNamespace as unknown as WasmModule);
+    });
+    // A failed attempt (e.g. the network was down) can be repeated.
+    initPromise.catch(() => {
+      initPromise = undefined;
     });
   }
   return initPromise;

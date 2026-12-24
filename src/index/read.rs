@@ -559,11 +559,7 @@ impl MdfIndex {
         mut op: impl FnMut(&mut RecordingRangeReader<'_>) -> Result<T, MdfError>,
     ) -> Result<T, MdfError> {
         for _ in 0..MAX_BATCH_ROUNDS {
-            let mut recorder = RecordingRangeReader {
-                store: &*store,
-                misses: Vec::new(),
-                whole_request: true,
-            };
+            let mut recorder = RecordingRangeReader::new(&*store, true, 0);
             let result = op(&mut recorder);
             let misses = std::mem::take(&mut recorder.misses);
             if misses.is_empty() {
@@ -1271,11 +1267,7 @@ mod url_read_tests {
             .map(|&o| DataBlockInfo::plain(o, 24 + 800))
             .collect();
         let store = FragmentStore::new();
-        let mut reader = RecordingRangeReader {
-            store: &store,
-            misses: Vec::new(),
-            whole_request: true,
-        };
+        let mut reader = RecordingRangeReader::new(&store, true, 0);
         let result = MdfIndex::for_each_data_section(
             &mut reader,
             &blocks,

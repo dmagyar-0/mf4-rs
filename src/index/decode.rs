@@ -284,11 +284,7 @@ impl MdfIndex {
         channels: &[(usize, usize)],
         store: &crate::fragments::FragmentStore,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let mut reader = crate::fragments::RecordingRangeReader {
-            store,
-            misses: Vec::new(),
-            whole_request: false,
-        };
+        let mut reader = crate::fragments::RecordingRangeReader::new(store, false, self.file_size);
         for &(g, c) in channels {
             let before = reader.misses.len();
             if let Err(e) = self.resolve_channel_conversion(g, c, &mut reader)

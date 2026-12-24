@@ -277,12 +277,36 @@ pub(crate) struct RecordingRangeReader<'a> {
     /// covered by earlier small probes would otherwise come back one hole per
     /// round.
     pub(crate) whole_request: bool,
+    /// Length of the file, 0 when unknown. Bytes past its end are no gap that
+    /// a fetch could fill: reading them is an error, as in local data.
+    file_size: u64,
+}
+
+impl<'a> RecordingRangeReader<'a> {
+    pub(crate) fn new(store: &'a FragmentStore, whole_request: bool, file_size: u64) -> Self {
+        RecordingRangeReader {
+            store,
+            misses: Vec::new(),
+            whole_request,
+            file_size,
+        }
+    }
+
+    fn check(&self, offset: u64, length: u64) -> Result<(), MdfError> {
+        let end = offset.saturating_add(length);
+        match self.file_size {
+            0 => Ok(()),
+            size if end <= size => Ok(()),
+            size => Err(MdfError::too_short(size as usize, end)),
+        }
+    }
 }
 
 impl<'a> ByteRangeReader for RecordingRangeReader<'a> {
     type Error = MdfError;
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+        self.check(offset, length)?;
         match self.store.assemble(offset, length)? {
             Coverage::Full(bytes) => Ok(bytes),
             Coverage::Gap {
@@ -302,6 +326,7 @@ impl<'a> ByteRangeReader for RecordingRangeReader<'a> {
     }
 
     fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
+        self.check(offset, length)?;
         match self.store.assemble(offset, length)? {
             Coverage::Full(bytes) => Ok(Some(bytes)),
             Coverage::Gap {

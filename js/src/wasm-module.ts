@@ -31,7 +31,7 @@ export interface WasmMdf {
   timeRange(name: string, group?: string | number | null): unknown;
   conversion(name: string, group?: string | number | null): unknown;
   attachments(): unknown;
-  attachmentData(index: number): Uint8Array;
+  attachmentData(index: unknown): Uint8Array;
 }
 
 export interface WasmMdfConstructor {
@@ -42,8 +42,8 @@ export interface WasmMdfConstructor {
 export interface WasmMdfIndex {
   free(): void;
   attachments(): unknown;
-  attachmentRange(index: number): Float64Array;
-  attachmentFromBytes(index: number, bytes: Uint8Array): Uint8Array;
+  attachmentRange(index: unknown): Float64Array;
+  attachmentFromBytes(index: unknown, bytes: Uint8Array): Uint8Array;
   byteRanges(name: string, group?: string | number | null): unknown;
   byteRangesForRecords(
     name: string,

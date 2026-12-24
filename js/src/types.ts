@@ -4,6 +4,8 @@
  * same fields in `snake_case` — see `docs/API.md`.
  */
 
+import type { RangeSource } from "./range-source";
+
 /** A decoded channel value: numeric, a big integer, text, raw bytes, or invalid (`null`). */
 export type ChannelValue = number | string | bigint | Uint8Array | null;
 
@@ -114,7 +116,7 @@ export interface ReadOptions extends ReadWindow {
    * TypeScript only, `MdfIndex` only: read sample bytes from this source for
    * this one call instead of the index's bound source.
    */
-  source?: import("./range-source").RangeSource;
+  source?: RangeSource;
 }
 
 /**

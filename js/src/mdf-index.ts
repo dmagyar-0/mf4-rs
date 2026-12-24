@@ -8,7 +8,7 @@ import {
   type FetchRangeSourceOptions,
 } from "./range-source";
 import { ChannelNotFoundError, guard } from "./errors";
-import { hasWindow, wasmWindow } from "./signal-util";
+import { hasWindow, wasmWindow, wholeFile } from "./signal-util";
 import { mergeByteRanges } from "./byte-ranges";
 import type {
   AttachmentInfo,
@@ -218,11 +218,11 @@ function coalesceNeeded(
  * large or remote MDF files in the browser or over HTTP.
  */
 export class MdfIndex {
-  private readonly inner: WasmMdfIndex;
+  #inner: WasmMdfIndex | undefined;
   #source: RangeSource | undefined;
 
   private constructor(inner: WasmMdfIndex, source?: RangeSource) {
-    this.inner = inner;
+    this.#inner = inner;
     this.#source = source;
   }
 
@@ -236,7 +236,8 @@ export class MdfIndex {
    */
   static fromBytes(data: Uint8Array): MdfIndex {
     const wasm = getWasmModule();
-    return new MdfIndex(wasm.MdfIndex.fromBytes(data), new BytesRangeSource(data));
+    const bytes = wholeFile(data);
+    return new MdfIndex(wasm.MdfIndex.fromBytes(bytes), new BytesRangeSource(bytes));
   }
 
   /**
@@ -314,6 +315,12 @@ export class MdfIndex {
           );
         }
         const bytes = await source.read(offset, clamped);
+        if (bytes.length === 0) {
+          throw new Error(
+            `MdfIndex.fromRangeSource: the source returned none of the ${clamped} bytes at offset ` +
+              `${offset}; its size() of ${size} may be wrong.`,
+          );
+        }
         builder.push(offset, bytes);
       };
 
@@ -398,7 +405,7 @@ export class MdfIndex {
 
   /** Serialise the index to a JSON string (the source is not included). */
   toJson(): string {
-    return this.inner.toJson();
+    return this.#wasm.toJson();
   }
 
   /** Write the index as JSON to `path`. Node only. */
@@ -408,17 +415,17 @@ export class MdfIndex {
 
   /** Validate internal consistency of the index (block layout vs file size). */
   validate(): void {
-    this.inner.validate();
+    this.#wasm.validate();
   }
 
   /** Metadata of every channel group, in file order. */
   groups(): GroupInfo[] {
-    return this.inner.groups() as GroupInfo[];
+    return this.#wasm.groups() as GroupInfo[];
   }
 
   /** Metadata of the first channel group named `name`, or `undefined`. */
   group(name: string): GroupInfo | undefined {
-    return this.inner.group(name) as GroupInfo | undefined;
+    return this.#wasm.group(name) as GroupInfo | undefined;
   }
 
   /**
@@ -426,7 +433,7 @@ export class MdfIndex {
    * to look only in the group(s) with that name, or (a number) in the group at that position in `groups()`.
    */
   channel(name: string, group?: string | number | null): ChannelInfo | undefined {
-    return this.inner.channel(name, group) as ChannelInfo | undefined;
+    return this.#wasm.channel(name, group) as ChannelInfo | undefined;
   }
 
   /**
@@ -435,17 +442,17 @@ export class MdfIndex {
    * values are seconds relative to this — see `toAbsoluteNs`.
    */
   startTimeNs(): bigint | undefined {
-    return this.inner.startTimeNs();
+    return this.#wasm.startTimeNs();
   }
 
   /** Names of every named channel across all groups (duplicates kept). */
   channelNames(): string[] {
-    return this.inner.channelNames();
+    return this.#wasm.channelNames();
   }
 
   /** Total size of the source MDF file (bytes) when the index was built. */
   fileSize(): number {
-    return this.inner.fileSize();
+    return this.#wasm.fileSize();
   }
 
   /**
@@ -458,7 +465,7 @@ export class MdfIndex {
    * `signalByteRanges` for reads.
    */
   byteRanges(name: string, group?: string | number | null): ByteRange[] {
-    return guard(() => this.inner.byteRanges(name, group) as ByteRange[]);
+    return guard(() => this.#wasm.byteRanges(name, group) as ByteRange[]);
   }
 
   /**
@@ -480,7 +487,7 @@ export class MdfIndex {
     }
     return guard(
       () =>
-        this.inner.byteRangesForRecords(
+        this.#wasm.byteRangesForRecords(
           name,
           BigInt(startRecord),
           BigInt(recordCount),
@@ -506,7 +513,7 @@ export class MdfIndex {
    * also what `values`/`read` fetch under the hood.
    */
   signalByteRanges(name: string, group?: string | number | null, withMaster = true): ByteRange[] {
-    return guard(() => this.inner.signalByteRanges(name, group, withMaster) as ByteRange[]);
+    return guard(() => this.#wasm.signalByteRanges(name, group, withMaster) as ByteRange[]);
   }
 
   /**
@@ -525,7 +532,7 @@ export class MdfIndex {
     fragments: Uint8Array[],
     raw = false,
   ): Float64Array {
-    return guard(() => this.inner.valuesFromFragments(name, group, ranges, fragments, raw));
+    return guard(() => this.#wasm.valuesFromFragments(name, group, ranges, fragments, raw));
   }
 
   /**
@@ -543,7 +550,7 @@ export class MdfIndex {
     fragments: Uint8Array[],
     raw = false,
   ): Signal {
-    return guard(() => this.inner.readFromFragments(name, group, ranges, fragments, raw) as Signal);
+    return guard(() => this.#wasm.readFromFragments(name, group, ranges, fragments, raw) as Signal);
   }
 
   /**
@@ -566,7 +573,7 @@ export class MdfIndex {
     const source = this.#requireSource(options);
     if (hasWindow(options)) {
       const step = await this.#gapLoop(source, (ranges, fragments) =>
-        this.inner.readWindowStep(name, options.group, window, ranges, fragments),
+        this.#wasm.readWindowStep(name, options.group, window, ranges, fragments),
       );
       return step.signal as Signal;
     }
@@ -600,7 +607,7 @@ export class MdfIndex {
     const source = this.#requireSource(options);
     if (hasWindow(options)) {
       const step = await this.#gapLoop(source, (r, f) =>
-        this.inner.readManyStep(names, options.group, window, r, f),
+        this.#wasm.readManyStep(names, options.group, window, r, f),
       );
       return step.signals as Signal[];
     }
@@ -662,7 +669,7 @@ export class MdfIndex {
     const source = this.#requireSource(options);
     if (hasWindow(options)) {
       const step = await this.#gapLoop(source, (ranges, fragments) =>
-        this.inner.valuesWindowStep(name, options.group, window, ranges, fragments),
+        this.#wasm.valuesWindowStep(name, options.group, window, ranges, fragments),
       );
       return step.values!;
     }
@@ -685,7 +692,7 @@ export class MdfIndex {
     this.#requireChannel(name, group);
     const source = this.#requireSource({});
     const step = await this.#gapLoop(source, (ranges, fragments) =>
-      this.inner.timeRangeStep(name, group, ranges, fragments),
+      this.#wasm.timeRangeStep(name, group, ranges, fragments),
     );
     return step.range as TimeRange | undefined;
   }
@@ -703,7 +710,7 @@ export class MdfIndex {
     // two round-trips even when a block and its text refs sit adjacently.
     const lookahead = 8 * 1024;
     for (let round = 0; round < 10_000; round++) {
-      const step = this.inner.conversionStep(name, group, ranges, fragments);
+      const step = this.#wasm.conversionStep(name, group, ranges, fragments);
       if (step.done) return (step.conversion ?? null) as ConversionInfo | null;
       const source = this.#requireSource({});
       const spans = coalesceNeeded(step.needed!, lookahead, lookahead, this.fileSize());
@@ -718,7 +725,7 @@ export class MdfIndex {
 
   /** Every file attachment (`##AT` block), in file order, as recorded when the index was built. */
   attachments(): AttachmentInfo[] {
-    return guard(() => this.inner.attachments() as AttachmentInfo[]);
+    return guard(() => this.#wasm.attachments() as AttachmentInfo[]);
   }
 
   /**
@@ -729,14 +736,14 @@ export class MdfIndex {
    * external file.
    */
   async attachmentData(index: number, options: { source?: RangeSource } = {}): Promise<Uint8Array> {
-    const range = guard(() => this.inner.attachmentRange(index));
+    const range = guard(() => this.#wasm.attachmentRange(index));
     const offset = range[0]!;
     const length = range[1]!;
     const stored =
       length === 0
         ? new Uint8Array(0)
         : (await this.#fetchAll(this.#requireSource(options), [[offset, length]]))[0]!;
-    return guard(() => this.inner.attachmentFromBytes(index, stored));
+    return guard(() => this.#wasm.attachmentFromBytes(index, stored));
   }
 
   /** The channel's metadata, or a `ChannelNotFoundError`. */
@@ -810,7 +817,7 @@ export class MdfIndex {
     const CONVERSION_LOOKAHEAD_BYTES = 8 * 1024;
     const maxRounds = 10_000;
     for (let round = 0; round < maxRounds; round++) {
-      const step = this.inner.conversionRangesStep(name, group, withMaster, ranges, fragments, raw);
+      const step = this.#wasm.conversionRangesStep(name, group, withMaster, ranges, fragments, raw);
       if (step.done) return;
       const spans = coalesceNeeded(
         step.needed as [number, number][],
@@ -846,7 +853,7 @@ export class MdfIndex {
     const size = this.fileSize();
     const CONVERSION_LOOKAHEAD_BYTES = 8 * 1024;
     for (let round = 0; round < 10_000; round++) {
-      const step = this.inner.conversionRangesManyStep(names, group, true, ranges, fragments, raw);
+      const step = this.#wasm.conversionRangesManyStep(names, group, true, ranges, fragments, raw);
       if (step.done) return { ranges, fragments };
       const spans = coalesceNeeded(step.needed!, CONVERSION_LOOKAHEAD_BYTES, CONVERSION_LOOKAHEAD_BYTES, size);
       const fetched = await this.#fetchAll(source, spans);
@@ -870,6 +877,11 @@ export class MdfIndex {
    * at offsets meant for another file.
    */
   async #fetchAll(source: RangeSource, spans: ByteRange[]): Promise<Uint8Array[]> {
+    // An empty span would come back as the same gap for ever.
+    const empty = spans.find(([, length]) => !(length > 0));
+    if (empty) {
+      throw new Error(`MdfIndex: the read needs bytes at offset ${empty[0]}, past the end of the file (${this.fileSize()} bytes).`);
+    }
     const out: Uint8Array[] = spans.map(([, length]) =>
       length > FETCH_CHUNK_BYTES ? new Uint8Array(length) : new Uint8Array(0),
     );
@@ -925,9 +937,15 @@ export class MdfIndex {
     }
   }
 
+  get #wasm(): WasmMdfIndex {
+    if (!this.#inner) throw new Error("this MdfIndex has been disposed");
+    return this.#inner;
+  }
+
   /** Free the underlying wasm memory. Safe to call multiple times. */
   dispose(): void {
-    this.inner.free();
+    this.#inner?.free();
+    this.#inner = undefined;
   }
 
   /** `using`/`Symbol.dispose` support: frees the underlying wasm memory. */

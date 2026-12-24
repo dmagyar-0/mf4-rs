@@ -11,7 +11,7 @@
 import { guard } from "./errors";
 import { getWasmModule, type WasmMdf } from "./wasm-module";
 import { readFileNodeOnly } from "./platform";
-import { wasmWindow } from "./signal-util";
+import { wasmWindow, wholeFile } from "./signal-util";
 import type {
   AttachmentInfo,
   ChannelInfo,
@@ -23,10 +23,10 @@ import type {
 } from "./types";
 
 export class Mdf {
-  private readonly inner: WasmMdf;
+  #inner: WasmMdf | undefined;
 
   private constructor(inner: WasmMdf) {
-    this.inner = inner;
+    this.#inner = inner;
   }
 
   /** Read an MDF 4 file from disk and parse it. Node only. */
@@ -37,7 +37,7 @@ export class Mdf {
   /** Parse an MDF 4 file from a byte buffer. */
   static fromBytes(data: Uint8Array): Mdf {
     const wasm = getWasmModule();
-    return new Mdf(wasm.Mdf.fromBytes(data));
+    return new Mdf(wasm.Mdf.fromBytes(wholeFile(data)));
   }
 
   /**
@@ -61,12 +61,12 @@ export class Mdf {
 
   /** Metadata of every channel group, in file order. */
   groups(): GroupInfo[] {
-    return this.inner.groups() as GroupInfo[];
+    return this.#wasm.groups() as GroupInfo[];
   }
 
   /** Names of every named channel across all groups (duplicates kept). */
   channelNames(): string[] {
-    return this.inner.channelNames();
+    return this.#wasm.channelNames();
   }
 
   /**
@@ -74,12 +74,12 @@ export class Mdf {
    * `undefined` if the file header does not record one.
    */
   startTimeNs(): bigint | undefined {
-    return this.inner.startTimeNs();
+    return this.#wasm.startTimeNs();
   }
 
   /** Metadata of the first channel group named `name`, or `undefined`. */
   group(name: string): GroupInfo | undefined {
-    return this.inner.group(name) as GroupInfo | undefined;
+    return this.#wasm.group(name) as GroupInfo | undefined;
   }
 
   /**
@@ -87,7 +87,7 @@ export class Mdf {
    * to look only in the group(s) with that name, or (a number) in the group at that position in `groups()`.
    */
   channel(name: string, group?: string | number | null): ChannelInfo | undefined {
-    return this.inner.channel(name, group) as ChannelInfo | undefined;
+    return this.#wasm.channel(name, group) as ChannelInfo | undefined;
   }
 
   /**
@@ -101,7 +101,7 @@ export class Mdf {
    */
   read(name: string, options: ReadOptions = {}): Signal {
     const window = wasmWindow(options);
-    return guard(() => this.inner.read(name, options.group, window) as Signal);
+    return guard(() => this.#wasm.read(name, options.group, window) as Signal);
   }
 
   /**
@@ -112,7 +112,7 @@ export class Mdf {
    */
   readMany(names: string[], options: ReadOptions = {}): Signal[] {
     const window = wasmWindow(options);
-    return guard(() => this.inner.readMany(names, options.group, window) as Signal[]);
+    return guard(() => this.#wasm.readMany(names, options.group, window) as Signal[]);
   }
 
   /**
@@ -122,7 +122,7 @@ export class Mdf {
    */
   values(name: string, options: ReadOptions = {}): Float64Array {
     const window = wasmWindow(options);
-    return guard(() => this.inner.values(name, options.group, window));
+    return guard(() => this.#wasm.values(name, options.group, window));
   }
 
   /**
@@ -130,7 +130,7 @@ export class Mdf {
    * `undefined` for an empty group. Throws if the group has no master.
    */
   timeRange(name: string, group?: string | number | null): TimeRange | undefined {
-    return guard(() => this.inner.timeRange(name, group) as TimeRange | undefined);
+    return guard(() => this.#wasm.timeRange(name, group) as TimeRange | undefined);
   }
 
   /**
@@ -138,12 +138,12 @@ export class Mdf {
    * resolved, or `null` when the channel has none.
    */
   conversion(name: string, group?: string | number | null): ConversionInfo | null {
-    return guard(() => this.inner.conversion(name, group) as ConversionInfo | null);
+    return guard(() => this.#wasm.conversion(name, group) as ConversionInfo | null);
   }
 
   /** Every file attachment (`##AT` block), in file order. Reads no attachment data. */
   attachments(): AttachmentInfo[] {
-    return guard(() => this.inner.attachments() as AttachmentInfo[]);
+    return guard(() => this.#wasm.attachments() as AttachmentInfo[]);
   }
 
   /**
@@ -153,12 +153,18 @@ export class Mdf {
    * only references an external file.
    */
   attachmentData(index: number): Uint8Array {
-    return guard(() => this.inner.attachmentData(index));
+    return guard(() => this.#wasm.attachmentData(index));
+  }
+
+  get #wasm(): WasmMdf {
+    if (!this.#inner) throw new Error("this Mdf has been disposed");
+    return this.#inner;
   }
 
   /** Free the underlying wasm memory. Safe to call multiple times. */
   dispose(): void {
-    this.inner.free();
+    this.#inner?.free();
+    this.#inner = undefined;
   }
 
   /** `using`/`Symbol.dispose` support: frees the underlying wasm memory. */

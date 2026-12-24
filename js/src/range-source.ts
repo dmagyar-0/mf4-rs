@@ -137,6 +137,17 @@ const MAX_RETRY_DELAY_MS = 10_000;
  * (S3 `503 SlowDown`, `429`) and server/gateway errors. */
 const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
+/** `url` for a message: without the query and user info, which may hold credentials (presigned URLs). */
+function shownUrl(url: string): string {
+  return url.replace(/[?#].*$/s, "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1");
+}
+
+/** `true` for the `TypeError` with which Node's `fetch` refuses the URL itself. */
+function isUnusableUrl(e: unknown): boolean {
+  const cause = (e as { cause?: { code?: unknown; message?: unknown } }).cause;
+  return cause?.code === "ERR_INVALID_URL" || cause?.message === "unknown scheme";
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A `Retry-After: <seconds>` header in milliseconds (the HTTP-date form is ignored). */
@@ -193,6 +204,11 @@ export class FetchRangeSource implements RangeSource {
   private cachedSize: number | undefined;
   /** Full body cached after a `200` (Range-ignoring) response, served locally. */
   private cachedBody: Uint8Array | undefined;
+  /**
+   * The download of the full body while one `read` is busy with it; the other
+   * reads wait for it. `undefined` as its result: it brought no full body.
+   */
+  private fullDownload: Promise<Uint8Array | undefined> | undefined;
 
   constructor(url: string, fetchImpl?: FetchLike, options: FetchRangeSourceOptions = {}) {
     this.url = url;
@@ -288,10 +304,10 @@ export class FetchRangeSource implements RangeSource {
         touch();
         return await consume(res, touch, guard);
       } catch (e) {
-        const transient = stalled || e instanceof TypeError;
+        const transient = stalled || (e instanceof TypeError && !isUnusableUrl(e));
         if (!transient || last) {
           if (stalled) {
-            throw new Error(`FetchRangeSource: ${this.url} sent nothing for ${this.timeoutMs} ms`, { cause: e });
+            throw new Error(`FetchRangeSource: ${shownUrl(this.url)} sent nothing for ${this.timeoutMs} ms`, { cause: e });
           }
           throw e;
         }
@@ -356,7 +372,10 @@ export class FetchRangeSource implements RangeSource {
     }
 
     const end = offset + length - 1;
-    const result = await this.request({ Range: `bytes=${offset}-${end}` }, async (res, touch, guard) => {
+    // Set once this read is the one that downloads the full body.
+    const own: { finish?: (body: Uint8Array | undefined) => void; fail?: (e: unknown) => void } = {};
+    type Result = { partial?: Uint8Array; full?: Uint8Array; wait?: Promise<Uint8Array | undefined> };
+    const request = this.request<Result>({ Range: `bytes=${offset}-${end}` }, async (res, touch, guard) => {
       // Every ranged response states the resource's total size; remember it
       // (it costs no request) so a mismatch with an index can be reported.
       const total = contentRangeTotal(res.headers.get("content-range"));
@@ -374,6 +393,17 @@ export class FetchRangeSource implements RangeSource {
       }
       if (res.status !== 206) {
         // Server returned 200 with the full body (ignored Range).
+        if (this.cachedBody || (this.fullDownload && !own.finish)) {
+          void res.body?.cancel?.().catch(() => undefined); // never awaited: it could hang
+          return this.cachedBody ? { full: this.cachedBody } : { wait: this.fullDownload! };
+        }
+        if (!own.finish) {
+          this.fullDownload = new Promise((resolve, reject) => {
+            own.finish = resolve;
+            own.fail = reject;
+          });
+          this.fullDownload.catch(() => undefined); // this read reports it
+        }
         return { full: await this.readFullBody(res, "the server ignored the Range header", touch, guard) };
       }
       // Server honoured the Range request — validate what it returned.
@@ -399,10 +429,20 @@ export class FetchRangeSource implements RangeSource {
       }
       return { partial: buf };
     });
+    let result: Result;
+    try {
+      result = await request;
+      if (result.full) this.cachedBody = result.full;
+      own.finish?.(result.full);
+    } catch (e) {
+      own.fail?.(e);
+      throw e;
+    } finally {
+      if (own.finish) this.fullDownload = undefined;
+    }
     if (result.partial) return result.partial;
-
-    this.cachedBody = result.full!;
-    if (this.cachedSize === undefined) {
+    if (result.wait && !(await result.wait)) return this.read(offset, length);
+    if (this.cachedSize === undefined && this.cachedBody) {
       this.cachedSize = this.cachedBody.byteLength;
     }
     return this.sliceCached(offset, length);

@@ -41,6 +41,8 @@ test(
     assert.deepEqual(Object.keys(web).sort(), [...contract.module_exports.typescript_web].sort());
 
     // Feed the wasm bytes directly — Node's fetch cannot load a file:// URL.
+    // A failed attempt does not stop the next one.
+    await assert.rejects(init(Promise.reject(new Error("network down"))), /network down/);
     await init({ module_or_path: readFileSync(wasmPath) });
 
     const { bytes, values } = buildSampleFile(20);
