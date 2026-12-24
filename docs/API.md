@@ -383,6 +383,10 @@ takes and returns bytes (`toColumnOriented(bytes, options)` →
 `{ bytes, report }`), with `toColumnOrientedFile` (Node) and
 `toColumnOrientedStream` for files too large to hold in memory.
 
+The path-based tools write a temporary file next to the output and rename it
+when it is complete, so the output may be one of the inputs, and a failed call
+leaves an existing output file as it was.
+
 The cut, merge and layout tools are path-based and not part of the TypeScript
 package.
 

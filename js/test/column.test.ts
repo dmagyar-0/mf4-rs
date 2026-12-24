@@ -132,7 +132,22 @@ test("streaming and file conversion produce the same file", async () => {
     const fileReport = await toColumnOrientedFile(input, output, options);
     const fromFile = new Uint8Array(fs.readFileSync(output));
     assert.equal(fromFile.length, fileReport.fileSize);
-    await assert.rejects(toColumnOrientedFile(input, input));
+
+    // A failed conversion keeps an existing output and leaves no other file.
+    const broken = path.join(dir, "broken.mf4");
+    fs.writeFileSync(broken, source.subarray(0, source.length / 2));
+    await assert.rejects(toColumnOrientedFile(broken, output, options));
+    assert.deepEqual(new Uint8Array(fs.readFileSync(output)), fromFile);
+
+    // The output may be the input, also through a hard link.
+    const link = path.join(dir, "link.mf4");
+    fs.linkSync(input, link);
+    await toColumnOrientedFile(input, link, options);
+    assert.equal(fs.statSync(link).size, fileReport.fileSize);
+    assert.deepEqual(new Uint8Array(fs.readFileSync(input)), source);
+    await toColumnOrientedFile(input, input, options);
+    assert.equal(fs.statSync(input).size, fileReport.fileSize);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["broken.mf4", "in.mf4", "link.mf4", "out.mf4"]);
 
     // Identical apart from the file-history timestamp (8 bytes).
     for (const other of [streamed, fromFile]) {

@@ -4,6 +4,7 @@ use byteorder::{ByteOrder, BigEndian, LittleEndian};
 
 use crate::cut::{clone_block_to_writer, copy_attachments_to_writer, copy_file_history_to_writer};
 use crate::error::MdfError;
+use crate::output_file::replace_file;
 use crate::writer::MdfWriter;
 use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::vlsd_payload;
@@ -273,9 +274,17 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
 /// * `first` - Path to the first input file
 /// * `second` - Path to the second input file
 ///
+/// The output is written to a temporary file in its directory and renamed when
+/// it is complete, so `output` may be one of the inputs, and a failed merge
+/// leaves an existing output file as it was.
+///
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] otherwise.
 pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfError> {
+    replace_file(output.as_ref(), |file| merge_to_file(file, first, second))
+}
+
+fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(), MdfError> {
     let mdf1 = MdfFile::parse_from_file(first)?;
     let mdf2 = MdfFile::parse_from_file(second)?;
     mdf1.reject_remote_masters("merge")?;
@@ -294,7 +303,7 @@ pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfErr
         }
     }
 
-    let mut writer = MdfWriter::new(output)?;
+    let mut writer = MdfWriter::from_file(output);
     writer.init_mdf_file_with_history("merged from two files")?;
     writer.set_start_time_with(
         mdf1.header.abs_time,

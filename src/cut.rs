@@ -4,6 +4,7 @@ use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
+use crate::output_file::replace_file;
 use crate::parsing::decoder::{decode_channel_value, DecodedValue};
 use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::vlsd_payload;
@@ -325,6 +326,10 @@ pub fn cut_mdf_by_utc(
 /// * `start_time` - Start time of the segment in seconds (inclusive)
 /// * `end_time` - End time of the segment in seconds (inclusive)
 ///
+/// The output is written to a temporary file in its directory and renamed when
+/// it is complete, so `output_path` may be the input itself, and a failed cut
+/// leaves an existing output file as it was.
+///
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] if reading or writing fails.
 pub fn cut_mdf_by_time(
@@ -333,9 +338,18 @@ pub fn cut_mdf_by_time(
     start_time: f64,
     end_time: f64,
 ) -> Result<(), MdfError> {
+    replace_file(output_path.as_ref(), |file| cut_to_file(input_path, file, start_time, end_time))
+}
+
+fn cut_to_file(
+    input_path: &str,
+    output: std::fs::File,
+    start_time: f64,
+    end_time: f64,
+) -> Result<(), MdfError> {
     let mdf = MdfFile::parse_from_file(input_path)?;
     mdf.reject_remote_masters("cut")?;
-    let mut writer = MdfWriter::new(output_path)?;
+    let mut writer = MdfWriter::from_file(output);
     writer.init_mdf_file_with_history(&format!(
         "cut to the time window [{start_time}, {end_time}] s"
     ))?;

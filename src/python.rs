@@ -1726,7 +1726,7 @@ impl PyFileLayout {
 /// input_path : str
 ///     Path to the source MF4 file.
 /// output_path : str
-///     Destination path for the trimmed file.
+///     Destination path for the trimmed file. May be the input itself.
 /// start_time : float
 ///     Start of the window in seconds (inclusive).
 /// end_time : float
@@ -1999,9 +1999,10 @@ fn cut_mdf_by_utc(
 /// Parameters
 /// ----------
 /// output : str
-///     Destination path for the merged file.
+///     Destination path for the merged file. May be one of the inputs.
 /// first, second : str
-///     Source file paths. Must be uncompressed MDF 4.10+ files.
+///     Source file paths. Must be MDF 4.10+ files; compressed ones are
+///     read too.
 #[gen_stub_pyfunction]
 #[pyfunction]
 fn merge_files(output: &str, first: &str, second: &str) -> PyResult<()> {

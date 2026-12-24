@@ -254,7 +254,10 @@ impl<W: std::io::Write + std::io::Seek> ColumnSink for SeekSink<W> {
 /// The source is streamed once with positional reads (after a pre-pass over
 /// the data groups that may share a time axis or carry invalidation bits);
 /// memory use is bounded by
-/// [`ColumnOptions::memory_budget`]. Not available on `wasm32`; use
+/// [`ColumnOptions::memory_budget`]. The output is written to a temporary file
+/// in its directory and renamed when it is complete, so `output` may be the
+/// input itself, and a failed conversion leaves an existing output file as it
+/// was. Not available on `wasm32`; use
 /// [`to_column_oriented_with`] there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn to_column_oriented(
@@ -262,34 +265,19 @@ pub fn to_column_oriented(
     output: impl AsRef<std::path::Path>,
     options: &ColumnOptions,
 ) -> Result<ColumnReport, MdfError> {
-    let input = input.as_ref();
-    let output = output.as_ref();
-    if same_file(input, output) {
-        return Err(err("input and output must be different files"));
-    }
     let path = input
+        .as_ref()
         .to_str()
         .ok_or_else(|| err("input path is not valid UTF-8"))?;
-    // Plain positional reads rather than a memory map: the data is copied out
-    // in chunks either way, and this keeps the resident set small.
-    let mut reader = crate::index::FileRangeReader::new(path)?;
-    let file = std::fs::File::create(output)?;
-    let mut sink = SeekSink::new(std::io::BufWriter::with_capacity(1 << 20, file));
-    let result = to_column_oriented_with(&mut reader, &mut sink, options)
-        .and_then(|report| sink.into_inner().map(|_| report));
-    if result.is_err() {
-        // Best effort: do not leave a partial output file behind.
-        let _ = std::fs::remove_file(output);
-    }
-    result
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    crate::output_file::replace_file(output.as_ref(), |file| {
+        // Plain positional reads rather than a memory map: the data is copied
+        // out in chunks either way, and this keeps the resident set small.
+        let mut reader = crate::index::FileRangeReader::new(path)?;
+        let mut sink = SeekSink::new(std::io::BufWriter::with_capacity(1 << 20, file));
+        let report = to_column_oriented_with(&mut reader, &mut sink, options)?;
+        sink.into_inner()?;
+        Ok(report)
+    })
 }
 
 /// Convert an in-memory MDF file into an in-memory column-oriented file.

@@ -482,9 +482,13 @@ fn in_memory_conversion_matches_file_conversion() -> Result<(), MdfError> {
 }
 
 #[test]
-fn rejects_same_input_and_output() -> Result<(), MdfError> {
+fn the_output_may_be_the_input() -> Result<(), MdfError> {
     let f = fixture(&ColumnOptions::default())?;
-    assert!(to_column_oriented(&f.source, &f.source, &ColumnOptions::default()).is_err());
+    to_column_oriented(&f.source, &f.source, &ColumnOptions::default())?;
+    // Identical apart from the file-history timestamp.
+    let (own, other) = (std::fs::read(&f.source)?, std::fs::read(&f.column)?);
+    assert_eq!(own.len(), other.len());
+    assert!(own.iter().zip(&other).filter(|(a, b)| a != b).count() <= 8);
     Ok(())
 }
 

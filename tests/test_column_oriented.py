@@ -21,6 +21,7 @@ from __future__ import annotations
 import http.server
 import os
 import re
+import shutil
 import socketserver
 import sys
 import tempfile
@@ -131,12 +132,10 @@ def test_options_and_errors(tmp: str) -> None:
     rep = mf4_rs.to_column_oriented(src, col, share_identical_time=False, memory_budget=1)
     assert rep.time_groups == 3 and rep.shared_time_groups == 0, rep
     check_asammdf_roundtrip(src, col)
-    try:
-        mf4_rs.to_column_oriented(src, src)
-    except mf4_rs.MdfException:
-        pass
-    else:
-        raise AssertionError("converting a file onto itself must fail")
+    onto_itself = os.path.join(tmp, "onto_itself.mf4")
+    shutil.copyfile(src, onto_itself)
+    mf4_rs.to_column_oriented(onto_itself, onto_itself)
+    check_asammdf_roundtrip(src, onto_itself)
     try:
         mf4_rs.to_column_oriented(os.path.join(tmp, "missing.mf4"), col)
     except mf4_rs.MdfException:

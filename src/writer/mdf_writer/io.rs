@@ -99,22 +99,13 @@ impl MdfWriter {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_with_capacity(path: &str, capacity: usize) -> Result<Self, MdfError> {
         let file = File::create(path)?;
-        let file = BufWriter::with_capacity(capacity, file);
-        Ok(MdfWriter {
-            file: Box::new(file),
-            offset: 0,
-            block_positions: HashMap::new(),
-            open_dts: HashMap::new(),
-            sd_buffers: HashMap::new(),
-            dt_counter: 0,
-            last_dg: None,
-            cg_to_dg: HashMap::new(),
-            cg_offsets: HashMap::new(),
-            cg_channels: HashMap::new(),
-            cg_channel_ids: HashMap::new(),
-            channel_map: HashMap::new(),
-            cg_inval_bytes: HashMap::new(),
-        })
+        Ok(Self::new_from_writer(BufWriter::with_capacity(capacity, file)))
+    }
+
+    /// Creates a new MdfWriter that writes to an open, empty file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_file(file: File) -> Self {
+        Self::new_from_writer(BufWriter::with_capacity(1_048_576, file))
     }
 
     /// Creates a new MdfWriter backed by a memory-mapped file of the given size.
@@ -126,22 +117,7 @@ impl MdfWriter {
     /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`] instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_mmap(path: &str, size: usize) -> Result<Self, MdfError> {
-        let writer = MmapWriter::new(path, size)?;
-        Ok(MdfWriter {
-            file: Box::new(writer),
-            offset: 0,
-            block_positions: HashMap::new(),
-            open_dts: HashMap::new(),
-            sd_buffers: HashMap::new(),
-            dt_counter: 0,
-            last_dg: None,
-            cg_to_dg: HashMap::new(),
-            cg_offsets: HashMap::new(),
-            cg_channels: HashMap::new(),
-            cg_channel_ids: HashMap::new(),
-            channel_map: HashMap::new(),
-            cg_inval_bytes: HashMap::new(),
-        })
+        Ok(Self::new_from_writer(MmapWriter::new(path, size)?))
     }
 
     /// Writes a block to the file, aligning to 8 bytes and zero-padding as needed.

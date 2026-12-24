@@ -16,6 +16,8 @@ pub mod merge;
 pub mod index;
 pub(crate) mod attachment;
 pub(crate) mod fragments;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod output_file;
 pub mod signal;
 pub mod types;
 pub mod block_layout;
