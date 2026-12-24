@@ -1,6 +1,6 @@
 //! Writing an output file without touching what is there until it is complete.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,40 +19,88 @@ use crate::error::MdfError;
 /// refuses to replace a mapped file.
 ///
 /// An output that exists but is not a regular file (a device or a pipe)
-/// cannot be replaced, so it is written directly.
+/// cannot be replaced, so it is written directly. So is an existing file in a
+/// directory where the caller may not create or replace files, unless it is
+/// one of the `inputs`; a failed write then does lose its old contents.
 pub(crate) fn replace_file<T>(
     output: &Path,
+    inputs: &[&Path],
     write: impl FnOnce(File) -> Result<T, MdfError>,
 ) -> Result<T, MdfError> {
-    // Follow a symbolic link, so that its target is replaced and not the link.
-    let target = match std::fs::canonicalize(output) {
-        Ok(path) => path,
-        Err(_) => match std::fs::read_link(output) {
-            // A dangling link: create the file it names.
-            Ok(link) => directory_of(output).join(link),
-            Err(_) => output.to_path_buf(),
-        },
-    };
-
-    let mut permissions = None;
+    let target = resolve_links(output)?;
+    let mut existing = None;
     if target.exists() {
         // Fails for a directory and for a file the caller may not write.
-        let existing = OpenOptions::new().write(true).open(&target)?;
-        let metadata = existing.metadata()?;
+        let file = OpenOptions::new().write(true).open(&target)?;
+        let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return write(existing);
+            return write(file);
         }
-        permissions = Some(metadata.permissions());
+        existing = Some(metadata);
     }
+    let may_overwrite = |e: &std::io::Error| {
+        e.kind() == std::io::ErrorKind::PermissionDenied
+            && existing.as_ref().is_some_and(|m| !inputs.iter().any(|i| may_be_same_file(i, m)))
+    };
 
-    let (file, temp) = TempFile::create_in(directory_of(&target))?;
+    let (file, temp) = match TempFile::create_in(directory_of(&target)) {
+        Ok(created) => created,
+        Err(e) if may_overwrite(&e) => return write(OpenOptions::new().write(true).truncate(true).open(&target)?),
+        Err(e) => return Err(e.into()),
+    };
     let result = write(file)?;
-    if let Some(permissions) = permissions {
-        std::fs::set_permissions(&temp.0, permissions)?;
+    if let Some(metadata) = &existing {
+        keep_owner(&temp.0, metadata);
+        std::fs::set_permissions(&temp.0, metadata.permissions())?;
     }
-    std::fs::rename(&temp.0, &target)?;
+    match std::fs::rename(&temp.0, &target) {
+        // E.g. another user's file in a sticky directory.
+        Err(e) if may_overwrite(&e) => {
+            std::fs::copy(&temp.0, &target)?;
+        }
+        renamed => renamed?,
+    }
     Ok(result)
 }
+
+/// The file `output` names once every symbolic link is followed, so that the
+/// target is replaced and not a link. The target need not exist.
+fn resolve_links(output: &Path) -> Result<PathBuf, MdfError> {
+    if let Ok(path) = std::fs::canonicalize(output) {
+        return Ok(path);
+    }
+    let mut path = output.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::read_link(&path) {
+            Ok(link) => path = directory_of(&path).join(link),
+            Err(_) => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other(format!("too many symbolic links at '{}'", output.display())).into())
+}
+
+/// Whether `input` is, or cannot be ruled out to be, the file `output`
+/// describes.
+#[cfg(unix)]
+fn may_be_same_file(input: &Path, output: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(input).map_or(true, |m| (m.dev(), m.ino()) == (output.dev(), output.ino()))
+}
+
+#[cfg(not(unix))]
+fn may_be_same_file(_: &Path, _: &Metadata) -> bool {
+    true
+}
+
+/// Give the file at `path` the owner of the file it replaces, if allowed.
+#[cfg(unix)]
+fn keep_owner(path: &Path, replaced: &Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let _ = std::os::unix::fs::chown(path, Some(replaced.uid()), Some(replaced.gid()));
+}
+
+#[cfg(not(unix))]
+fn keep_owner(_: &Path, _: &Metadata) {}
 
 fn directory_of(path: &Path) -> &Path {
     match path.parent() {
@@ -66,7 +114,7 @@ fn directory_of(path: &Path) -> &Path {
 struct TempFile(PathBuf);
 
 impl TempFile {
-    fn create_in(dir: &Path) -> Result<(File, TempFile), MdfError> {
+    fn create_in(dir: &Path) -> std::io::Result<(File, TempFile)> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         loop {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -75,7 +123,7 @@ impl TempFile {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => return Ok((file, TempFile(path))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e),
             }
         }
     }

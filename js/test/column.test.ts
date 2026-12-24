@@ -298,3 +298,31 @@ test("a failed fetch starts no further requests", async () => {
   assert.ok(started <= 16, `${started} requests started`);
   index.dispose();
 });
+
+test("toColumnOrientedFile writes to a pipe's or link's target and allows parallel use", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mf4-column-"));
+  try {
+    const at = (name: string) => path.join(dir, name);
+    fs.writeFileSync(at("in.mf4"), buildSource());
+    // A device is written to, not replaced.
+    if (process.platform !== "win32") {
+      await toColumnOrientedFile(at("in.mf4"), "/dev/null");
+      assert.ok(fs.statSync("/dev/null").isCharacterDevice());
+      // Links are followed also when the file they name does not exist yet.
+      fs.symlinkSync("new.mf4", at("l1"));
+      fs.symlinkSync("l1", at("l2"));
+      await toColumnOrientedFile(at("in.mf4"), at("l2"));
+      assert.ok(fs.lstatSync(at("l1")).isSymbolicLink());
+      assert.ok(fs.statSync(at("new.mf4")).size > 0);
+      fs.symlinkSync("loop", at("loop"));
+      await assert.rejects(toColumnOrientedFile(at("in.mf4"), at("loop")));
+    }
+    // A name left over by a killed process, or used by a worker thread of
+    // this one, is not reused.
+    fs.writeFileSync(at(`.mf4-rs-${process.pid}-js0.tmp`), "");
+    await Promise.all([1, 2, 3].map((i) => toColumnOrientedFile(at("in.mf4"), at(`out${i}.mf4`))));
+    await assert.rejects(toColumnOrientedFile(at("in.mf4"), dir));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

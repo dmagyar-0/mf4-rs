@@ -338,7 +338,7 @@ pub fn cut_mdf_by_time(
     start_time: f64,
     end_time: f64,
 ) -> Result<(), MdfError> {
-    replace_file(output_path.as_ref(), |file| cut_to_file(input_path, file, start_time, end_time))
+    replace_file(output_path.as_ref(), &[input_path.as_ref()], |file| cut_to_file(input_path, file, start_time, end_time))
 }
 
 fn cut_to_file(

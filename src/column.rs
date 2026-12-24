@@ -269,7 +269,7 @@ pub fn to_column_oriented(
         .as_ref()
         .to_str()
         .ok_or_else(|| err("input path is not valid UTF-8"))?;
-    crate::output_file::replace_file(output.as_ref(), |file| {
+    crate::output_file::replace_file(output.as_ref(), &[input.as_ref()], |file| {
         // Plain positional reads rather than a memory map: the data is copied
         // out in chunks either way, and this keeps the resident set small.
         let mut reader = crate::index::FileRangeReader::new(path)?;

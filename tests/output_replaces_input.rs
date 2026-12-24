@@ -142,3 +142,26 @@ fn output_file_details_are_kept() {
     assert!(!Path::new("/dev/null").metadata().unwrap().is_file());
     assert!(cut(dir.path()).is_err());
 }
+
+/// Every link of a chain is followed, also when the file at its end does not
+/// exist yet, and a loop of links is an error.
+#[cfg(unix)]
+#[test]
+fn dangling_links_are_followed() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |n: &str| dir.path().join(n);
+    write(&at("in.mf4"), 0.0);
+    symlink("new.mf4", at("l1")).unwrap();
+    symlink("l1", at("l2")).unwrap();
+    symlink("b", at("a")).unwrap();
+    symlink("a", at("b")).unwrap();
+    let cut = |to: &str| {
+        mf4_rs::cut::cut_mdf_by_time(at("in.mf4").to_str().unwrap(), at(to).to_str().unwrap(), 0.0, 1e9)
+    };
+    cut("l2").unwrap();
+    assert_eq!(values(&at("new.mf4")), values(&at("in.mf4")));
+    assert!(at("l1").symlink_metadata().unwrap().is_symlink());
+    assert!(cut("a").is_err());
+    assert!(at("b").symlink_metadata().unwrap().is_symlink());
+}

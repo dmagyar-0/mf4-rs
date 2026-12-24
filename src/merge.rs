@@ -281,7 +281,7 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] otherwise.
 pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfError> {
-    replace_file(output.as_ref(), |file| merge_to_file(file, first, second))
+    replace_file(output.as_ref(), &[first.as_ref(), second.as_ref()], |file| merge_to_file(file, first, second))
 }
 
 fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(), MdfError> {
