@@ -59,8 +59,11 @@ impl MdfFile {
     /// Not available on `wasm32-unknown-unknown`; use [`parse_from_bytes`](Self::parse_from_bytes) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn parse_from_file(path: &str) -> Result<Self, MdfError> {
-        let mmap = crate::mapping::map(&std::fs::File::open(path)?)?;
-        Self::parse_from_slice(&mmap[..]).map(|(identification, header, data_groups)| Self {
+        let mmap = std::fs::File::open(path)
+            .and_then(|file| crate::mapping::map(&file))
+            .map_err(|e| MdfError::at_path(e, "open", path))?;
+        let parsed = Self::parse_from_slice(&mmap[..]).map_err(|e| e.in_file(path));
+        parsed.map(|(identification, header, data_groups)| Self {
             identification,
             header,
             data_groups,

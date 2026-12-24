@@ -127,3 +127,48 @@ fn writing_to_an_unknown_block_is_a_wrong_argument() {
     let error = w.set_time_channel("cn_9").unwrap_err();
     assert!(matches!(error, MdfError::InvalidArgument(_)), "{error:?}");
 }
+
+/// The operating system's text does not say which file is missing.
+#[test]
+fn errors_name_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    let (good, missing, text) = (path("good.mf4"), path("missing.mf4"), path("text.mf4"));
+    let mut w = mf4_rs::MdfWriter::new(&good).unwrap();
+    w.init_mdf_file().unwrap();
+    w.finalize().unwrap();
+    std::fs::write(&text, [b'x'; 1000]).unwrap();
+    let out = path("out.mf4");
+    let nowhere = path("no/where.mf4");
+    let options = Default::default();
+    use mf4_rs::block_layout::FileLayout;
+    use mf4_rs::column::to_column_oriented;
+    use mf4_rs::cut::cut_mdf_by_time;
+    use mf4_rs::merge::merge_files;
+    use mf4_rs::{Mdf, MdfIndex, MdfWriter};
+    let index = MdfIndex::from_file(&good).unwrap();
+    for (error, file) in [
+        (Mdf::from_file(&missing).err(), &missing),
+        (MdfIndex::from_file(&missing).err(), &missing),
+        (MdfIndex::load(&missing).err(), &missing),
+        (index.save(&nowhere).err(), &nowhere),
+        (FileLayout::from_file(&missing).err(), &missing),
+        (MdfWriter::new(&nowhere).err(), &nowhere),
+        (cut_mdf_by_time(&missing, &out, 0.0, 1.0).err(), &missing),
+        (cut_mdf_by_time(&good, &nowhere, 0.0, 1.0).err(), &nowhere),
+        (to_column_oriented(&missing, &out, &options).err(), &missing),
+        (merge_files(&out, &missing, &good).err(), &missing),
+        (merge_files(&out, &good, &missing).err(), &missing),
+        (merge_files(&nowhere, &good, &good).err(), &nowhere),
+    ] {
+        let error = error.unwrap();
+        assert!(error.to_string().contains(file.as_str()), "{error}");
+        let mf4_rs::MdfError::IOError(e) = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+    let error = merge_files(&out, &good, &text).unwrap_err();
+    assert!(matches!(error, mf4_rs::MdfError::FileIdentifierError(_)));
+    assert!(error.to_string().contains(&text), "{error}");
+}

@@ -27,11 +27,12 @@ pub(crate) fn replace_file<T>(
     inputs: &[&Path],
     write: impl FnOnce(File) -> Result<T, MdfError>,
 ) -> Result<T, MdfError> {
+    let failed = |e| MdfError::at_path(e, "write", output);
     let target = resolve_links(output)?;
     let mut existing = None;
     if target.exists() {
         // Fails for a directory and for a file the caller may not write.
-        let file = OpenOptions::new().write(true).open(&target)?;
+        let file = OpenOptions::new().write(true).open(&target).map_err(failed)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return write(file);
@@ -47,8 +48,11 @@ pub(crate) fn replace_file<T>(
 
     let (file, temp) = match TempFile::create_in(directory_of(&target), existing.is_some()) {
         Ok(created) => created,
-        Err(e) if may_overwrite(&e) => return write(OpenOptions::new().write(true).truncate(true).open(&target)?),
-        Err(e) => return Err(e.into()),
+        Err(e) if may_overwrite(&e) => {
+            let file = OpenOptions::new().write(true).truncate(true).open(&target);
+            return write(file.map_err(failed)?);
+        }
+        Err(e) => return Err(failed(e)),
     };
     let result = write(file)?;
     if let Some(metadata) = &existing {

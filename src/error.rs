@@ -146,6 +146,27 @@ impl MdfError {
         }
     }
 
+    /// A failure to `action` ("open", "create") the file at `path`, which the
+    /// operating system's text does not name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn at_path(e: std::io::Error, action: &str, path: impl AsRef<std::path::Path>) -> Self {
+        let path = path.as_ref().display();
+        MdfError::IOError(std::io::Error::new(e.kind(), format!("cannot {action} '{path}': {e}")))
+    }
+
+    /// This error, of the same kind, naming the file it is about where the
+    /// kind has a text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn in_file(self, path: &str) -> Self {
+        match self {
+            MdfError::FileIdentifierError(found) => MdfError::FileIdentifierError(format!("{found} in '{path}'")),
+            MdfError::FileVersioningError(found) => MdfError::FileVersioningError(format!("{found} in '{path}'")),
+            MdfError::InvalidFile(text) => MdfError::InvalidFile(format!("'{path}': {text}")),
+            MdfError::Unsupported(text) => MdfError::Unsupported(format!("'{path}': {text}")),
+            other => other,
+        }
+    }
+
     /// The error whose text an index keeps: `error.to_string()` with its kind
     /// back, as far as the text tells it.
     pub(crate) fn from_text(text: &str) -> Self {

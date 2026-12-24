@@ -94,7 +94,7 @@ impl FileLayout {
     /// Build a layout by reading an MDF file from disk into memory.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(path: &str) -> Result<Self, MdfError> {
-        let data = fs::read(path)?;
+        let data = fs::read(path).map_err(|e| MdfError::at_path(e, "open", path))?;
         Self::from_bytes(&data)
     }
 

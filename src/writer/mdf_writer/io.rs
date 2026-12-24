@@ -219,7 +219,7 @@ impl MdfWriter {
     /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`](Self::new_from_writer) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_with_capacity(path: &str, capacity: usize) -> Result<Self, MdfError> {
-        let file = File::create(path)?;
+        let file = File::create(path).map_err(|e| MdfError::at_path(e, "create", path))?;
         Ok(Self::new_from_writer(PatchWriter::new(file, capacity)))
     }
 

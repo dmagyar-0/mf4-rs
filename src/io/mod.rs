@@ -85,7 +85,7 @@ pub struct FileRangeReader {
 impl FileRangeReader {
     /// Open the file at `file_path`.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
-        let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
+        let file = std::fs::File::open(file_path).map_err(|e| MdfError::at_path(e, "open", file_path))?;
         Ok(Self { file })
     }
 }
@@ -140,7 +140,7 @@ impl MmapRangeReader {
     /// the process (`SIGBUS`). Replacing the file (writing a new one and renaming
     /// it) is safe. [`FileRangeReader`] maps nothing.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
-        let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
+        let file = std::fs::File::open(file_path).map_err(|e| MdfError::at_path(e, "open", file_path))?;
         let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         Ok(Self { mmap: mmap.into() })
     }

@@ -23,7 +23,7 @@ impl MdfIndex {
     /// Not available on `wasm32-unknown-unknown`; use [`from_json`](Self::from_json) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load(index_path: &str) -> Result<Self, MdfError> {
-        let json = std::fs::read_to_string(index_path).map_err(MdfError::IOError)?;
+        let json = std::fs::read_to_string(index_path).map_err(|e| MdfError::at_path(e, "open", index_path))?;
         Self::from_json(&json)
     }
 
