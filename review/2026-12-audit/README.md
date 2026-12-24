@@ -65,9 +65,9 @@ Effort: S is small, M is medium, L is large.
 | DUP-4 | medium | M | confirmed | Cut ignores some master channels | done |
 | DUP-5 | medium | L | read | Two decode engines, four file walkers | open |
 | DUP-6 | medium | M | read | Batch write functions are copy-pasted | done |
-| DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | open |
+| DUP-7 | low | M | measured | Test helpers copied, benchmarks run as tests | done |
 | DUP-8 | low | S | reproduced | Leftover file, field and public items | done except removals (next major) |
-| DUP-9 | low | S | read | Out-of-date documents | open |
+| DUP-9 | low | S | read | Out-of-date documents | done |
 | ARCH-1 | high | L | measured | `index.rs` does at least eight jobs | done |
 | ARCH-2 | high | M | measured | Ten of 16 modules form a dependency cycle | done |
 | ARCH-3 | medium | M | read | Too many internals are public | open |

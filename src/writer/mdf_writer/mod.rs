@@ -75,3 +75,13 @@ pub struct MdfWriter {
     /// matches the written stride.
     cg_inval_bytes: HashMap<String, u32>,
 }
+
+impl std::fmt::Debug for MdfWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MdfWriter")
+            .field("offset", &self.offset)
+            .field("channel_groups", &self.cg_channels.len())
+            .field("open_data_blocks", &self.open_dts.len())
+            .finish_non_exhaustive()
+    }
+}

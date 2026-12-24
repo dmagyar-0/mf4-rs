@@ -351,7 +351,7 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
     }
 }
 
-/// Read a text or metadata block via a [`ByteRangeReader`].
+/// Read a text or metadata block via a [`ByteRangeReader`](crate::io::ByteRangeReader).
 ///
 /// Mirrors [`read_string_block`] but fetches the block bytes through a range
 /// reader instead of a memory-mapped slice. Returns `Ok(None)` for `address ==

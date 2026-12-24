@@ -11,19 +11,14 @@
 //! - D7b: CachingRangeReader must serve reads near EOF when the resource
 //!   size is not a multiple of the chunk size, over strict inner readers.
 
+mod common;
+
+use common::tmp_path;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, FileRangeReader, MdfIndex, SliceRangeReader};
 use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::writer::MdfWriter;
-
-fn tmp_path(name: &str) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(name);
-    if p.exists() {
-        let _ = std::fs::remove_file(&p);
-    }
-    p
-}
 
 /// Write a small file with a VLSD string channel (channel_type = 1) next to
 /// a float time channel, using the SD-block writer API.

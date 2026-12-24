@@ -3,6 +3,7 @@ use crate::blocks::common::BlockParse;
 use crate::error::MdfError;
 
 /// DLBLOCK: Data List Block (ordered list of data blocks for signal/reduction)
+#[derive(Debug)]
 pub struct DataListBlock {
     pub header: BlockHeader,
     pub next: u64,            // link to next DLBLOCK

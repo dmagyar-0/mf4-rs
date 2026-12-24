@@ -23,6 +23,12 @@ pub enum ColumnData<'a> {
     I64(&'a [i64]),
 }
 
+impl std::fmt::Debug for ColumnData<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ColumnData({} {} values)", self.len(), self.kind())
+    }
+}
+
 impl ColumnData<'_> {
     fn len(&self) -> usize {
         match self {
@@ -547,11 +553,11 @@ impl MdfWriter {
 
     /// Open a DT block for raw byte-level record writing.
     ///
-    /// Unlike [`start_data_block_for_cg`], this does NOT derive `record_size`
+    /// Unlike [`start_data_block_for_cg`](Self::start_data_block_for_cg), this does NOT derive `record_size`
     /// from the channel layout. Instead the caller supplies the source file's
     /// `data_bytes` (= `samples_byte_nr` of the source channel group) and
     /// `invalidation_bytes` (= `invalidation_bytes_nr`). Both fields are
-    /// patched onto the new channel group block, and [`write_raw_record`]
+    /// patched onto the new channel group block, and [`write_raw_record`](Self::write_raw_record)
     /// expects byte slices of length `record_id_len + data_bytes + invalidation_bytes`.
     ///
     /// This entry point exists for the cut/merge code paths which copy raw
@@ -658,7 +664,7 @@ impl MdfWriter {
 
     /// Append one record to the open DTBLOCK as a verbatim byte copy.
     ///
-    /// Unlike [`write_record`], this bypasses per-channel encoders and writes
+    /// Unlike [`write_record`](Self::write_record), this bypasses per-channel encoders and writes
     /// the supplied bytes directly. The slice length must equal the channel
     /// group's `record_size` (record_id + data + invalidation bytes). This is
     /// used by the cut/merge code to preserve raw record content (including

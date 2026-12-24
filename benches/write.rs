@@ -1,5 +1,5 @@
-/// Write performance benchmarks for mf4-rs
-/// Measures throughput of different write paths and record counts.
+//! Write speed: `cargo bench --bench write`.
+
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
 use mf4_rs::parsing::decoder::DecodedValue;
@@ -71,9 +71,6 @@ fn setup_u64_writer(path: &std::path::Path) -> Result<(MdfWriter, String), MdfEr
     Ok((w, cg))
 }
 
-// ── write_record (single, f64) ──────────────────────────────────────
-
-#[test]
 fn bench_write_record_f64_100k() -> Result<(), MdfError> {
     let n = 100_000usize;
     let iterations = 5;
@@ -116,7 +113,6 @@ fn bench_write_record_f64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_write_record_f64_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -159,9 +155,6 @@ fn bench_write_record_f64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── write_records (batch, f64) ──────────────────────────────────────
-
-#[test]
 fn bench_write_records_batch_f64_100k() -> Result<(), MdfError> {
     let n = 100_000usize;
     let iterations = 5;
@@ -207,7 +200,6 @@ fn bench_write_records_batch_f64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_write_records_batch_f64_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -252,9 +244,6 @@ fn bench_write_records_batch_f64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── write_records_u64 (batch, u64) ──────────────────────────────────
-
-#[test]
 fn bench_write_records_u64_100k() -> Result<(), MdfError> {
     let n = 100_000usize;
     let iterations = 5;
@@ -291,7 +280,6 @@ fn bench_write_records_u64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_write_records_u64_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -328,9 +316,6 @@ fn bench_write_records_u64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── write_records_f64 (batch, f64 fast path) ────────────────────────
-
-#[test]
 fn bench_write_records_f64_100k() -> Result<(), MdfError> {
     let n = 100_000usize;
     let iterations = 5;
@@ -370,7 +355,6 @@ fn bench_write_records_f64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_write_records_f64_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -410,9 +394,6 @@ fn bench_write_records_f64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── write_columns_f64 (columnar, f64) ───────────────────────────────
-
-#[test]
 fn bench_write_columns_f64_100k() -> Result<(), MdfError> {
     let n = 100_000usize;
     let iterations = 5;
@@ -449,7 +430,6 @@ fn bench_write_columns_f64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_write_columns_f64_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -486,9 +466,6 @@ fn bench_write_columns_f64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── write_columns (mixed types) ─────────────────────────────────────
-
-#[test]
 fn bench_write_columns_mixed_1m() -> Result<(), MdfError> {
     let n = 1_000_000usize;
     let iterations = 3;
@@ -557,90 +534,106 @@ fn bench_write_columns_mixed_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-// ── Correctness verification for new write paths ────────────────────
-
-#[test]
-fn verify_write_columns_f64_correctness() -> Result<(), MdfError> {
-    use mf4_rs::api::mdf::Mdf;
-
-    let n = 1000usize;
-    let path = temp_path("verify_col_f64");
-    cleanup(&path);
+/// Benchmark: chunked columnar writes vs single-shot,
+/// using the same total data (1M records).
+fn bench_chunked_vs_single_1m() -> Result<(), MdfError> {
+    let n = 1_000_000usize;
+    let iterations = 3;
 
     let col0: Vec<f64> = (0..n).map(|i| i as f64 * 0.001).collect();
     let col1: Vec<f64> = col0.iter().map(|v| v * 2.0).collect();
     let col2: Vec<f64> = col0.iter().map(|v| v * 3.0).collect();
     let col3: Vec<f64> = col0.iter().map(|v| v * 4.0).collect();
+    let bytes = n * 32;
 
-    {
+    // Single-shot
+    let mut times_single = Vec::new();
+    for _ in 0..iterations {
+        let path = temp_path("bench_single_1m");
+        cleanup(&path);
         let (mut w, cg) = setup_f64_writer(&path)?;
+        let start = std::time::Instant::now();
         w.write_columns_f64(&cg, &[&col0, &col1, &col2, &col3])?;
         w.finish_data_block(&cg)?;
         w.finalize()?;
+        times_single.push(start.elapsed());
+        cleanup(&path);
     }
+    times_single.sort();
+    let med_single = times_single[iterations / 2];
 
-    // Read back and verify
-    let mdf = Mdf::from_file(path.to_str().unwrap())?;
-    let groups: Vec<_> = mdf.channel_groups().into_iter().collect();
-    assert_eq!(groups.len(), 1);
-    let channels: Vec<_> = groups[0].channels().into_iter().collect();
-    assert_eq!(channels.len(), 4);
-
-    let vals0 = channels[0].values()?;
-    let vals1 = channels[1].values()?;
-    let vals2 = channels[2].values()?;
-    let vals3 = channels[3].values()?;
-
-    assert_eq!(vals0.len(), n);
-    assert_eq!(vals1.len(), n);
-
-    for i in 0..n {
-        assert!((vals0[i] - col0[i]).abs() < 1e-10, "mismatch at row {} ch0", i);
-        assert!((vals1[i] - col1[i]).abs() < 1e-10, "mismatch at row {} ch1", i);
-        assert!((vals2[i] - col2[i]).abs() < 1e-10, "mismatch at row {} ch2", i);
-        assert!((vals3[i] - col3[i]).abs() < 1e-10, "mismatch at row {} ch3", i);
+    // Chunked: 10K records per call
+    let mut times_10k = Vec::new();
+    for _ in 0..iterations {
+        let path = temp_path("bench_chunk10k_1m");
+        cleanup(&path);
+        let (mut w, cg) = setup_f64_writer(&path)?;
+        let start = std::time::Instant::now();
+        for s in (0..n).step_by(10_000) {
+            let e = (s + 10_000).min(n);
+            w.write_columns_f64(&cg, &[&col0[s..e], &col1[s..e], &col2[s..e], &col3[s..e]])?;
+        }
+        w.finish_data_block(&cg)?;
+        w.finalize()?;
+        times_10k.push(start.elapsed());
+        cleanup(&path);
     }
+    times_10k.sort();
+    let med_10k = times_10k[iterations / 2];
 
-    cleanup(&path);
+    // Chunked: 100K records per call
+    let mut times_100k = Vec::new();
+    for _ in 0..iterations {
+        let path = temp_path("bench_chunk100k_1m");
+        cleanup(&path);
+        let (mut w, cg) = setup_f64_writer(&path)?;
+        let start = std::time::Instant::now();
+        for s in (0..n).step_by(100_000) {
+            let e = (s + 100_000).min(n);
+            w.write_columns_f64(&cg, &[&col0[s..e], &col1[s..e], &col2[s..e], &col3[s..e]])?;
+        }
+        w.finish_data_block(&cg)?;
+        w.finalize()?;
+        times_100k.push(start.elapsed());
+        cleanup(&path);
+    }
+    times_100k.sort();
+    let med_100k = times_100k[iterations / 2];
+
+    eprintln!("bench_chunked_vs_single_1m (4 x f64, 1M records):");
+    eprintln!(
+        "  single call:      {:.4}s ({:.0} MB/s)",
+        med_single.as_secs_f64(),
+        bytes as f64 / med_single.as_secs_f64() / 1_048_576.0,
+    );
+    eprintln!(
+        "  10K-row chunks:   {:.4}s ({:.0} MB/s)  overhead: {:.0}%",
+        med_10k.as_secs_f64(),
+        bytes as f64 / med_10k.as_secs_f64() / 1_048_576.0,
+        (med_10k.as_secs_f64() / med_single.as_secs_f64() - 1.0) * 100.0,
+    );
+    eprintln!(
+        "  100K-row chunks:  {:.4}s ({:.0} MB/s)  overhead: {:.0}%",
+        med_100k.as_secs_f64(),
+        bytes as f64 / med_100k.as_secs_f64() / 1_048_576.0,
+        (med_100k.as_secs_f64() / med_single.as_secs_f64() - 1.0) * 100.0,
+    );
+
     Ok(())
 }
 
-#[test]
-fn verify_write_records_f64_correctness() -> Result<(), MdfError> {
-    use mf4_rs::api::mdf::Mdf;
-
-    let n = 1000usize;
-    let path = temp_path("verify_rec_f64");
-    cleanup(&path);
-
-    let records: Vec<Vec<f64>> = (0..n)
-        .map(|i| {
-            let v = i as f64 * 0.001;
-            vec![v, v * 2.0, v * 3.0, v * 4.0]
-        })
-        .collect();
-    let record_refs: Vec<&[f64]> = records.iter().map(|r| r.as_slice()).collect();
-
-    {
-        let (mut w, cg) = setup_f64_writer(&path)?;
-        w.write_records_f64(&cg, record_refs.iter().copied())?;
-        w.finish_data_block(&cg)?;
-        w.finalize()?;
-    }
-
-    let mdf = Mdf::from_file(path.to_str().unwrap())?;
-    let groups: Vec<_> = mdf.channel_groups().into_iter().collect();
-    assert_eq!(groups.len(), 1);
-    let channels: Vec<_> = groups[0].channels().into_iter().collect();
-    assert_eq!(channels.len(), 4);
-
-    let vals = channels[0].values()?;
-    assert_eq!(vals.len(), n);
-    for (i, value) in vals.iter().enumerate() {
-        let expected = i as f64 * 0.001;
-        assert!((value - expected).abs() < 1e-10, "mismatch at row {}", i);
-    }
-
-    cleanup(&path);
+fn main() -> Result<(), MdfError> {
+    bench_write_record_f64_100k()?;
+    bench_write_record_f64_1m()?;
+    bench_write_records_batch_f64_100k()?;
+    bench_write_records_batch_f64_1m()?;
+    bench_write_records_u64_100k()?;
+    bench_write_records_u64_1m()?;
+    bench_write_records_f64_100k()?;
+    bench_write_records_f64_1m()?;
+    bench_write_columns_f64_100k()?;
+    bench_write_columns_f64_1m()?;
+    bench_write_columns_mixed_1m()?;
+    bench_chunked_vs_single_1m()?;
     Ok(())
 }

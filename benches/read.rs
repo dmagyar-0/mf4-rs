@@ -1,10 +1,13 @@
-/// Detailed read performance benchmark for mf4-rs
-/// Tests various channel types and record counts to establish baselines.
+//! Read speed of `Mdf` and `MdfIndex`: `cargo bench --bench read`.
+
 use mf4_rs::api::mdf::Mdf;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
+use mf4_rs::index::{FileRangeReader, MdfIndex, MmapRangeReader};
 use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::writer::MdfWriter;
+
+const CHANNELS: [&str; 4] = ["Time", "A", "B", "C"];
 
 fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mf4rs_bench_{}.mf4", name))
@@ -102,7 +105,6 @@ fn write_mixed_file(path: &std::path::Path, n: usize) -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_read_f64_100k() -> Result<(), MdfError> {
     let path = temp_path("bench_f64_100k");
     cleanup(&path);
@@ -147,7 +149,6 @@ fn bench_read_f64_100k() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_read_f64_1m() -> Result<(), MdfError> {
     let path = temp_path("bench_f64_1m");
     cleanup(&path);
@@ -186,7 +187,6 @@ fn bench_read_f64_1m() -> Result<(), MdfError> {
     Ok(())
 }
 
-#[test]
 fn bench_read_mixed_100k() -> Result<(), MdfError> {
     let path = temp_path("bench_mixed_100k");
     cleanup(&path);
@@ -226,7 +226,6 @@ fn bench_read_mixed_100k() -> Result<(), MdfError> {
 }
 
 /// Benchmark the fast f64 path (values_as_f64)
-#[test]
 fn bench_read_f64_fast_100k() -> Result<(), MdfError> {
     let path = temp_path("bench_f64_fast_100k");
     cleanup(&path);
@@ -268,7 +267,6 @@ fn bench_read_f64_fast_100k() -> Result<(), MdfError> {
 }
 
 /// Benchmark the fast f64 path for 1M records
-#[test]
 fn bench_read_f64_fast_1m() -> Result<(), MdfError> {
     let path = temp_path("bench_f64_fast_1m");
     cleanup(&path);
@@ -308,7 +306,6 @@ fn bench_read_f64_fast_1m() -> Result<(), MdfError> {
 }
 
 /// Benchmark just the file open + metadata parsing (no value decoding)
-#[test]
 fn bench_open_only_1m() -> Result<(), MdfError> {
     let path = temp_path("bench_open_1m");
     cleanup(&path);
@@ -332,5 +329,239 @@ fn bench_open_only_1m() -> Result<(), MdfError> {
     );
 
     cleanup(&path);
+    Ok(())
+}
+
+fn bench_index_all_paths_100k() -> Result<(), MdfError> {
+    let path = temp_path("idx_all_100k");
+    cleanup(&path);
+    let n = 100_000usize;
+    write_f64_file(&path, n)?;
+
+    let index = MdfIndex::from_file(path.to_str().unwrap())?;
+    let iterations = 5;
+    let p = path.to_str().unwrap();
+
+    // 1. FileRangeReader (DecodedValue)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(FileRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.decoded_values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let file_reader_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 2. MmapRangeReader (DecodedValue)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(MmapRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.decoded_values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let mmap_reader_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 3. FileRangeReader f64 fast path
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(FileRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let f64_file_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 4. MmapRangeReader f64 fast path
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(MmapRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let f64_mmap_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 5. Direct MDF read (baseline)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mdf = Mdf::from_file(p)?;
+        let mut total = 0usize;
+        for group in mdf.channel_groups() {
+            for channel in group.channels() {
+                total += channel.decoded_values()?.len();
+            }
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let direct_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 6. Direct MDF values_as_f64 (fastest baseline)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mdf = Mdf::from_file(p)?;
+        let mut total = 0usize;
+        for group in mdf.channel_groups() {
+            for channel in group.channels() {
+                total += channel.values()?.len();
+            }
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let direct_f64_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    let val_count = (n * 4) as f64;
+    eprintln!("\n=== Index Read Benchmark: {} records x 4 channels ===", n);
+    eprintln!("                          Time(ms)  Throughput(M val/s)");
+    eprintln!(
+        "  FileRangeReader:        {:7.1}    {:5.1}",
+        file_reader_ms,
+        val_count / file_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapRangeReader:        {:7.1}    {:5.1}",
+        mmap_reader_ms,
+        val_count / mmap_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  FileReader f64:         {:7.1}    {:5.1}",
+        f64_file_ms,
+        val_count / f64_file_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapReader f64:         {:7.1}    {:5.1}",
+        f64_mmap_ms,
+        val_count / f64_mmap_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF values():    {:7.1}    {:5.1}",
+        direct_ms,
+        val_count / direct_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF f64:         {:7.1}    {:5.1}",
+        direct_f64_ms,
+        val_count / direct_f64_ms / 1000.0
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+fn bench_index_all_paths_1m() -> Result<(), MdfError> {
+    let path = temp_path("idx_all_1m");
+    cleanup(&path);
+    let n = 1_000_000usize;
+    write_f64_file(&path, n)?;
+
+    let index = MdfIndex::from_file(path.to_str().unwrap())?;
+    let iterations = 3;
+    let p = path.to_str().unwrap();
+
+    // 1. FileRangeReader (DecodedValue)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(FileRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.decoded_values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let file_reader_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 2. MmapRangeReader f64 (fastest)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mut data = index.open(MmapRangeReader::new(p)?);
+        let mut total = 0usize;
+        for ch in CHANNELS {
+            total += data.values(ch, None)?.len();
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let f64_mmap_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    // 3. Direct MDF f64 (baseline)
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = std::time::Instant::now();
+        let mdf = Mdf::from_file(p)?;
+        let mut total = 0usize;
+        for group in mdf.channel_groups() {
+            for channel in group.channels() {
+                total += channel.values()?.len();
+            }
+        }
+        assert_eq!(total, n * 4);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    let direct_f64_ms = times[iterations / 2].as_secs_f64() * 1000.0;
+
+    let val_count = (n * 4) as f64;
+    eprintln!("\n=== Index Read Benchmark: {} records x 4 channels ===", n);
+    eprintln!("                          Time(ms)  Throughput(M val/s)");
+    eprintln!(
+        "  FileRangeReader:        {:7.1}    {:5.1}",
+        file_reader_ms,
+        val_count / file_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapReader f64:         {:7.1}    {:5.1}",
+        f64_mmap_ms,
+        val_count / f64_mmap_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF f64:         {:7.1}    {:5.1}",
+        direct_f64_ms,
+        val_count / direct_f64_ms / 1000.0
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+fn main() -> Result<(), MdfError> {
+    bench_read_f64_100k()?;
+    bench_read_f64_1m()?;
+    bench_read_mixed_100k()?;
+    bench_read_f64_fast_100k()?;
+    bench_read_f64_fast_1m()?;
+    bench_open_only_1m()?;
+    bench_index_all_paths_100k()?;
+    bench_index_all_paths_1m()?;
     Ok(())
 }

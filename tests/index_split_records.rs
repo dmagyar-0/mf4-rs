@@ -10,6 +10,9 @@
 //! reads, record and time windows, `read_many`, `time_range`, VLSD channels
 //! and byte ranges.
 
+mod common;
+
+use common::{pad8, put_u64, tmp, u64_at};
 use std::cell::RefCell;
 
 use mf4_rs::blocks::common::DataType;
@@ -19,26 +22,6 @@ use mf4_rs::writer::{ColumnData, MdfWriter};
 use mf4_rs::{DecodedValue, Mdf, ReadOptions, Signal, TimeRange};
 
 // ----- file builders ---------------------------------------------------------------
-
-fn tmp(name: &str) -> String {
-    let dir = std::env::temp_dir().join("mf4rs_index_split_records");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_str().unwrap().to_string()
-}
-
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
-fn put_u64(b: &mut [u8], o: usize, v: u64) {
-    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-}
-
-fn pad8(b: &mut Vec<u8>) {
-    while !b.len().is_multiple_of(8) {
-        b.push(0);
-    }
-}
 
 fn block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();

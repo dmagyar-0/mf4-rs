@@ -59,6 +59,7 @@ pub(crate) fn is_gap<R: ByteRangeReader<Error = MdfError>>(reader: &R, error: &M
 /// Not available on `wasm32-unknown-unknown`; implement [`ByteRangeReader`] over
 /// a `Cursor<Vec<u8>>` or a JS `Blob`-backed reader instead.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
 pub struct FileRangeReader {
     file: std::fs::File,
 }
@@ -107,6 +108,7 @@ impl ByteRangeReader for FileRangeReader {
 ///
 /// Not available on `wasm32-unknown-unknown`.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
 pub struct MmapRangeReader {
     pub(crate) mmap: memmap2::Mmap,
 }
@@ -154,6 +156,12 @@ impl ByteRangeReader for MmapRangeReader {
 /// into memory (e.g. via `Blob.arrayBuffer()` in a browser Worker).
 pub struct SliceRangeReader {
     data: Vec<u8>,
+}
+
+impl std::fmt::Debug for SliceRangeReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SliceRangeReader({} bytes)", self.data.len())
+    }
 }
 
 impl SliceRangeReader {
@@ -211,7 +219,7 @@ impl<'a> ByteRangeReader for BorrowedSliceReader<'a> {
 
 /// Caching wrapper around any [`ByteRangeReader`].
 ///
-/// During the metadata phase of building an [`MdfIndex`], the parser issues
+/// During the metadata phase of building an [`MdfIndex`](crate::MdfIndex), the parser issues
 /// many small reads (block headers, channel metadata, text blocks). Without
 /// caching, each becomes a round-trip on a remote backend. `CachingRangeReader`
 /// fetches in larger aligned chunks (default 1 MiB) and serves overlapping
@@ -269,6 +277,16 @@ impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for BoundedReader<'_,
 
     fn is_probing(&self) -> bool {
         self.inner.is_probing()
+    }
+}
+
+impl<R: ByteRangeReader<Error = MdfError>> std::fmt::Debug for CachingRangeReader<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachingRangeReader")
+            .field("chunk_size", &self.chunk_size)
+            .field("chunks", &self.chunks.len())
+            .field("underlying_requests", &self.underlying_requests)
+            .finish_non_exhaustive()
     }
 }
 

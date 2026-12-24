@@ -6,6 +6,9 @@
 //! check that `to_column_oriented` writes `##LD` + `##DI` exactly for the
 //! channels with invalid samples and drops the invalidation bits elsewhere.
 
+mod common;
+
+use common::{cn_data, raw_block};
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::column::{ColumnOptions, to_column_oriented, to_column_oriented_bytes};
 use mf4_rs::index::{ByteRangeReader, SliceRangeReader};
@@ -14,44 +17,6 @@ use mf4_rs::writer::MdfWriter;
 use mf4_rs::{FileLayout, Mdf, MdfError, MdfIndex, ReadOptions, Signal};
 
 const N: u64 = 10;
-
-fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
-    let len = 24 + links.len() * 8 + data.len();
-    let mut b = Vec::new();
-    b.extend_from_slice(id);
-    b.extend_from_slice(&[0; 4]);
-    b.extend_from_slice(&(len as u64).to_le_bytes());
-    b.extend_from_slice(&(links.len() as u64).to_le_bytes());
-    for l in links {
-        b.extend_from_slice(&l.to_le_bytes());
-    }
-    b.extend_from_slice(data);
-    while b.len() % 8 != 0 {
-        b.push(0);
-    }
-    b
-}
-
-/// `##CN` data section: type, sync, data type, byte offset, bits, flags and
-/// invalidation bit position.
-fn cn_data(
-    channel_type: u8,
-    sync: u8,
-    data_type: u8,
-    byte_offset: u32,
-    bits: u32,
-    flags: u32,
-    inval_bit: u32,
-) -> Vec<u8> {
-    let mut d = vec![channel_type, sync, data_type, 0];
-    d.extend_from_slice(&byte_offset.to_le_bytes());
-    d.extend_from_slice(&bits.to_le_bytes());
-    d.extend_from_slice(&flags.to_le_bytes());
-    d.extend_from_slice(&inval_bit.to_le_bytes());
-    d.extend_from_slice(&[0; 4]); // precision, reserved, attachment count
-    d.extend_from_slice(&[0; 48]); // ranges / limits
-    d
-}
 
 /// How the hand-built file lists its blocks.
 #[derive(Clone, Copy, Debug)]

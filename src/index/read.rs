@@ -131,6 +131,14 @@ pub struct MdfReader<'a, R: ByteRangeReader<Error = MdfError>> {
     reader: R,
 }
 
+impl<R: ByteRangeReader<Error = MdfError>> std::fmt::Debug for MdfReader<'_, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MdfReader")
+            .field("source", &self.index.source)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
     /// The index this reader was opened against.
     pub fn index(&self) -> &MdfIndex {

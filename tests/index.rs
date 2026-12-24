@@ -768,8 +768,7 @@ fn source_strings_are_classified_clearly() {
     assert!(err.contains("s3://") && err.contains("http(s)://"), "{err}");
     let err = index
         .open_file("https://example.com/a.mf4")
-        .err()
-        .expect("a URL is not a file")
+        .expect_err("a URL is not a file")
         .to_string();
     #[cfg(feature = "http")]
     assert!(

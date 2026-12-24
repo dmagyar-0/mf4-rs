@@ -6,24 +6,13 @@
 //! The range-reader tests use a reader that gives up after a fixed number of
 //! reads, so a looping build fails the test instead of hanging it.
 
+mod common;
+
+use common::{put_u64, tmp, u64_at};
 use mf4_rs::Mdf;
 use mf4_rs::error::MdfError;
 use mf4_rs::index::{ByteRangeReader, MdfIndex, SliceRangeReader};
 use mf4_rs::writer::{ColumnData, MdfWriter};
-
-fn tmp(name: &str) -> String {
-    let dir = std::env::temp_dir().join("mf4rs_cyclic_chains");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_str().unwrap().to_string()
-}
-
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
-fn put_u64(b: &mut [u8], o: usize, v: u64) {
-    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-}
 
 /// Two-channel file (`Time`, `Val`) as bytes.
 fn file_bytes() -> Vec<u8> {

@@ -13,7 +13,7 @@ use byteorder::{ByteOrder, LittleEndian};
 ///   • si_type      UINT8 (0=OTHER,1=ECU,2=BUS,3=I/O,4=TOOL,5=USER)  
 ///   • si_bus_type  UINT8 (0=NONE,1=OTHER,2=CAN,3=LIN,…,8=USB)  
 ///   • si_flags     UINT8 (bit 0 = simulated)  
-///   • si_reserved  BYTE[5] (padding)
+///   • si_reserved  BYTE\[5\] (padding)
 #[derive(Debug)]
 pub struct SourceBlock {
     pub header: BlockHeader,

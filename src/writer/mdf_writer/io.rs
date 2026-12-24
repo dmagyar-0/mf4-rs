@@ -205,9 +205,9 @@ impl MdfWriter {
     }
 
     /// Creates a new MdfWriter for the given file path using a 1 MB internal
-    /// buffer. Use [`new_with_capacity`] to customize the buffer size.
+    /// buffer. Use [`new_with_capacity`](Self::new_with_capacity) to customize the buffer size.
     ///
-    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`] instead.
+    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`](Self::new_from_writer) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(path: &str) -> Result<Self, MdfError> {
         Self::new_with_capacity(path, 1_048_576)
@@ -215,7 +215,7 @@ impl MdfWriter {
 
     /// Creates a new MdfWriter with a buffer of `capacity` bytes.
     ///
-    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`] instead.
+    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`](Self::new_from_writer) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_with_capacity(path: &str, capacity: usize) -> Result<Self, MdfError> {
         let file = File::create(path)?;
@@ -238,7 +238,7 @@ impl MdfWriter {
     /// `##ID`, `##HD` and `##FH` history that [`MdfWriter::init_mdf_file`]
     /// writes before any data.
     ///
-    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`] instead.
+    /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`](Self::new_from_writer) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_mmap(path: &str, size: usize) -> Result<Self, MdfError> {
         Ok(Self::new_from_writer(MmapWriter::new(path, size)?))

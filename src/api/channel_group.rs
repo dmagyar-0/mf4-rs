@@ -21,6 +21,15 @@ pub struct ChannelGroup<'a> {
     file_groups: &'a [RawDataGroup],
 }
 
+impl std::fmt::Debug for ChannelGroup<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelGroup")
+            .field("block", &self.raw_channel_group.block)
+            .field("channels", &self.raw_channel_group.raw_channels.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> ChannelGroup<'a> {
     /// Create a new [`ChannelGroup`] referencing the underlying raw blocks.
     ///

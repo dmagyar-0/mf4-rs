@@ -9,7 +9,7 @@ use crate::error::MdfError;
 /// `Range: bytes=A-B` GET request and expects an HTTP 206 response. The
 /// underlying `ureq::Agent` is reused across calls so TCP keep-alive applies.
 ///
-/// Wrap this in [`CachingRangeReader`] when building an index, otherwise the
+/// Wrap this in [`CachingRangeReader`](super::CachingRangeReader) when building an index, otherwise the
 /// many small metadata reads will each become a separate round-trip.
 #[cfg(feature = "http")]
 pub struct HttpRangeReader {
@@ -21,6 +21,16 @@ pub struct HttpRangeReader {
     /// a different total means the file behind the URL was replaced, and is
     /// refused instead of decoding bytes at offsets meant for another file.
     expected_size: Option<u64>,
+}
+
+#[cfg(feature = "http")]
+impl std::fmt::Debug for HttpRangeReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRangeReader")
+            .field("url", &self.url)
+            .field("requests", &self.request_count)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "http")]

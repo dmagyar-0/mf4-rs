@@ -1,5 +1,7 @@
 # mf4-rs Deep Codebase Review & asammdf Cross-Validation
 
+> **Historical document.** It describes version 2.0.0 and is kept for its reasoning. Features it lists as missing (`##DZ`, `##FH`, `##CA`) exist now; see `2026-12-audit/` for the latest review.
+
 **Date:** 2026-07-09 · **Version reviewed:** v2.0.0 (`ddbad6f`) · **Reference:** asammdf 8.8.22, Python 3.11, numpy/pandas current
 
 > **FIX STATUS (2026-07-09, this branch):** All confirmed bugs below have been fixed on this

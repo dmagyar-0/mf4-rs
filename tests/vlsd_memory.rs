@@ -11,6 +11,9 @@
 
 #![allow(unsafe_code)] // the counting allocator
 
+mod common;
+
+use common::tmp;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -53,12 +56,6 @@ fn peak_growth<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 const RECORDS: usize = 300_000;
-
-fn tmp(name: &str) -> String {
-    let dir = std::env::temp_dir().join("mf4rs_vlsd_memory");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_str().unwrap().to_string()
-}
 
 /// `Time` + a UTF-8 VLSD `Msg` channel over `RECORDS` records.
 fn vlsd_file(path: &str) {

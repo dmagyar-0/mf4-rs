@@ -47,7 +47,7 @@ impl MdfIndex {
     /// Metadata of the first channel group named `name`, or `None`.
     ///
     /// The groups of a column-oriented (MDF 4.2) file are merged back into
-    /// their source group, as [`Mdf::group`] does.
+    /// their source group, as [`Mdf::group`](crate::Mdf::group) does.
     pub fn group(&self, name: &str) -> Result<Option<GroupInfo>, MdfError> {
         let names = self.group_names();
         let Some(first) = names.iter().position(|n| n.as_deref() == Some(name)) else {
@@ -260,7 +260,7 @@ impl MdfIndex {
     /// A file source is memory-mapped during each read, and must not be
     /// modified or truncated meanwhile: that can return wrong values or
     /// terminate the process (`SIGBUS`). [`open`](Self::open) with a
-    /// [`FileRangeReader`] maps nothing.
+    /// [`FileRangeReader`](crate::io::FileRangeReader) maps nothing.
     pub fn set_source(&mut self, source: impl Into<Source>) {
         self.source = Some(source.into());
     }

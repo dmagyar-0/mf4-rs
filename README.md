@@ -103,7 +103,7 @@ The project includes simplified examples in the `examples/` directory:
 - `cut_file.rs` - Time-based file cutting
 - `visualize_layout.rs` - Dumping the block layout of a file
 - `column_oriented.rs` - Converting a file to the column-oriented MDF 4.20 layout
-- `wasm-smoke/` - Browser smoke test for the WebAssembly bindings
+- `wasm-smoke/` - Early browser smoke test of the WebAssembly build; use the package in `js/` instead
 
 Run them with:
 ```bash

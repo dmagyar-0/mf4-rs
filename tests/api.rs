@@ -341,3 +341,18 @@ fn cut_does_not_double_apply_conversions() -> Result<(), MdfError> {
     std::fs::remove_file(output)?;
     Ok(())
 }
+
+/// The handles can be printed, without a file's contents.
+#[test]
+fn handles_implement_debug() -> Result<(), MdfError> {
+    let mut w = MdfWriter::new_from_writer(std::io::Cursor::new(Vec::new()));
+    w.init_mdf_file()?;
+    assert!(format!("{w:?}").starts_with("MdfWriter"));
+    let reader = mf4_rs::index::SliceRangeReader::new(vec![0; 9]);
+    assert_eq!(format!("{reader:?}"), "SliceRangeReader(9 bytes)");
+    assert_eq!(
+        format!("{:?}", mf4_rs::writer::ColumnData::F64(&[1.0, 2.0])),
+        "ColumnData(2 64-bit float values)"
+    );
+    Ok(())
+}

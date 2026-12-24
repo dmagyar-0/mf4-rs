@@ -2,6 +2,9 @@
 //! and the index, output layout, streaming under a tiny memory budget, shared
 //! time channels, unsorted input, and range-request counts for cloud reads.
 
+mod common;
+
+use common::{cn_data, raw_block};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -762,33 +765,6 @@ fn single_signal_cloud_read_needs_few_requests() -> Result<(), MdfError> {
 // Unsorted input (hand-built: the writer only produces sorted files)
 // ---------------------------------------------------------------------------
 
-fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
-    let len = 24 + links.len() * 8 + data.len();
-    let mut b = Vec::new();
-    b.extend_from_slice(id);
-    b.extend_from_slice(&[0; 4]);
-    b.extend_from_slice(&(len as u64).to_le_bytes());
-    b.extend_from_slice(&(links.len() as u64).to_le_bytes());
-    for l in links {
-        b.extend_from_slice(&l.to_le_bytes());
-    }
-    b.extend_from_slice(data);
-    while b.len() % 8 != 0 {
-        b.push(0);
-    }
-    b
-}
-
-fn cn_data(channel_type: u8, sync: u8, data_type: u8, byte_offset: u32, bits: u32) -> Vec<u8> {
-    let mut d = vec![channel_type, sync, data_type, 0];
-    d.extend_from_slice(&byte_offset.to_le_bytes());
-    d.extend_from_slice(&bits.to_le_bytes());
-    d.extend_from_slice(&[0; 8]); // flags, invalidation bit position
-    d.extend_from_slice(&[0; 4]); // precision, reserved, attachment count
-    d.extend_from_slice(&[0; 48]); // ranges / limits
-    d
-}
-
 fn cg_data(record_id: u64, cycles: u64, samples: u32) -> Vec<u8> {
     let mut d = Vec::new();
     d.extend_from_slice(&record_id.to_le_bytes());
@@ -859,7 +835,7 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
         raw_block(
             b"##CN",
             &[0, 0, names[3], 0, 0, 0, 0, 0],
-            &cn_data(0, 0, 0, 8, opts.a_bits),
+            &cn_data(0, 0, 0, 8, opts.a_bits, 0, 0),
         ),
     );
     let fast_t = push(
@@ -867,16 +843,24 @@ fn build_unsorted_with(opts: &Unsorted) -> Vec<u8> {
         raw_block(
             b"##CN",
             &[fast_a, 0, names[2], 0, 0, 0, 0, 0],
-            &cn_data(2, 1, 4, opts.fast_time_offset, 64),
+            &cn_data(2, 1, 4, opts.fast_time_offset, 64, 0, 0),
         ),
     );
     let rare_b = push(
         &mut f,
-        raw_block(b"##CN", &[0, 0, names[4], 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 8, 32)),
+        raw_block(
+            b"##CN",
+            &[0, 0, names[4], 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 8, 32, 0, 0),
+        ),
     );
     let rare_t = push(
         &mut f,
-        raw_block(b"##CN", &[rare_b, 0, names[2], 0, 0, 0, 0, 0], &cn_data(2, 1, 4, 0, 64)),
+        raw_block(
+            b"##CN",
+            &[rare_b, 0, names[2], 0, 0, 0, 0, 0],
+            &cn_data(2, 1, 4, 0, 64, 0, 0),
+        ),
     );
 
     let mut records = Vec::new();
@@ -1121,15 +1105,21 @@ fn build_remote(u_unit: &str, s_records: u64) -> Vec<u8> {
         .collect();
     let cn = |links: [u64; 8], d: Vec<u8>| raw_block(b"##CN", &links, &d);
 
-    let t_time = push(&mut f, cn([0, 0, tx[3], 0, 0, 0, tx[4], 0], cn_data(2, 1, 4, 0, 64)));
+    let t_time = push(
+        &mut f,
+        cn([0, 0, tx[3], 0, 0, 0, tx[4], 0], cn_data(2, 1, 4, 0, 64, 0, 0)),
+    );
     let mut d = cg_data(0, N, 8);
     d[16] = 0b10; // bus event group
     let cg_t = push(&mut f, raw_block(b"##CG", &[0, t_time, tx[0], 0, 0, 0], &d));
     let times: Vec<u8> = (0..N).flat_map(|i| (i as f64 * 0.1).to_le_bytes()).collect();
     let dt_t = push(&mut f, raw_block(b"##DT", &[], &times));
 
-    let u_v = push(&mut f, cn([0, 0, tx[6], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 8, 8)));
-    let u_time = push(&mut f, cn([u_v, 0, tx[3], 0, 0, 0, tx[5], 0], cn_data(2, 1, 4, 0, 64)));
+    let u_v = push(&mut f, cn([0, 0, tx[6], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 8, 8, 0, 0)));
+    let u_time = push(
+        &mut f,
+        cn([u_v, 0, tx[3], 0, 0, 0, tx[5], 0], cn_data(2, 1, 4, 0, 64, 0, 0)),
+    );
     let cg_u = push(
         &mut f,
         raw_block(b"##CG", &[0, u_time, tx[1], 0, 0, 0], &cg_data(0, N, 9)),
@@ -1139,10 +1129,10 @@ fn build_remote(u_unit: &str, s_records: u64) -> Vec<u8> {
         .collect();
     let dt_u = push(&mut f, raw_block(b"##DT", &[], &recs));
 
-    let zc = push(&mut f, cn([0, 0, tx[10], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 8)));
-    let s_z = push(&mut f, cn([0, zc, tx[9], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 16)));
-    let s_y = push(&mut f, cn([s_z, 0, tx[8], 0, 0, 0, 0, 0], cn_data(4, 1, 0, 1, 8)));
-    let s_x = push(&mut f, cn([s_y, 0, tx[7], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 0, 8)));
+    let zc = push(&mut f, cn([0, 0, tx[10], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 8, 0, 0)));
+    let s_z = push(&mut f, cn([0, zc, tx[9], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 2, 16, 0, 0)));
+    let s_y = push(&mut f, cn([s_z, 0, tx[8], 0, 0, 0, 0, 0], cn_data(4, 1, 0, 1, 8, 0, 0)));
+    let s_x = push(&mut f, cn([s_y, 0, tx[7], 0, 0, 0, 0, 0], cn_data(0, 0, 0, 0, 8, 0, 0)));
     let mut d = cg_data(0, s_records, 4);
     d[16] = 0b1000; // remote master
     let cg_s = push(&mut f, raw_block(b"##CG", &[0, s_x, tx[2], 0, 0, 0, cg_t], &d));

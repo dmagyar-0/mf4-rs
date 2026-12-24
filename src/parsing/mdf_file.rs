@@ -51,7 +51,7 @@ impl MdfFile {
     /// the process (`SIGBUS`). Replacing the file (writing a new one and renaming
     /// it) is safe. `parse_from_bytes` maps nothing.
     ///
-    /// Not available on `wasm32-unknown-unknown`; use [`parse_from_bytes`] instead.
+    /// Not available on `wasm32-unknown-unknown`; use [`parse_from_bytes`](Self::parse_from_bytes) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn parse_from_file(path: &str) -> Result<Self, MdfError> {
         let mmap = crate::mapping::map(&std::fs::File::open(path)?)?;

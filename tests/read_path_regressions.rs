@@ -13,6 +13,9 @@
 //! The windowed-read / conversion tests at the end guard the optimised read
 //! paths: they must give exactly what slicing a whole read gives.
 
+mod common;
+
+use common::{pad8, put_u64, tmp, u64_at};
 use mf4_rs::blocks::channel_block::ChannelBlock;
 use mf4_rs::blocks::common::{BlockParse, DataType};
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
@@ -23,26 +26,6 @@ use mf4_rs::writer::{ColumnData, MdfWriter};
 use mf4_rs::{ColumnOptions, DecodedValue, Mdf, ReadOptions, Signal};
 
 // ----- helpers ---------------------------------------------------------------
-
-fn tmp(name: &str) -> String {
-    let dir = std::env::temp_dir().join("mf4rs_read_path_regressions");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_str().unwrap().to_string()
-}
-
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
-fn put_u64(b: &mut [u8], o: usize, v: u64) {
-    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-}
-
-fn pad8(b: &mut Vec<u8>) {
-    while !b.len().is_multiple_of(8) {
-        b.push(0);
-    }
-}
 
 /// A raw block: header, links, data.
 fn block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {

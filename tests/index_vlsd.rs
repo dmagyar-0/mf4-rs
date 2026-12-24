@@ -6,19 +6,14 @@
 //! the captured fragment list, old-index compatibility (missing
 //! `vlsd_data_blocks`), and Signal timestamp alignment.
 
+mod common;
+
+use common::tmp_path;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
 use mf4_rs::index::{FileRangeReader, MdfIndex};
 use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::writer::MdfWriter;
-
-fn tmp_path(name: &str) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(name);
-    if p.exists() {
-        let _ = std::fs::remove_file(&p);
-    }
-    p
-}
 
 const RECORD_LEN: usize = 16; // 8 bytes time + 8 bytes VLSD offset slot
 

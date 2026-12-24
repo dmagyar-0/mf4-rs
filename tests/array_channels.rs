@@ -16,48 +16,15 @@
 //!
 //! 55 data bytes and one invalidation byte per record.
 
+mod common;
+
+use common::{cn_data, raw_block};
 use mf4_rs::index::SliceRangeReader;
 use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::{FileLayout, Mdf, MdfError, MdfIndex, ReadOptions};
 
 const N: u64 = 8;
 const DATA_BYTES: u32 = 55;
-
-fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
-    let len = 24 + links.len() * 8 + data.len();
-    let mut b = Vec::new();
-    b.extend_from_slice(id);
-    b.extend_from_slice(&[0; 4]);
-    b.extend_from_slice(&(len as u64).to_le_bytes());
-    b.extend_from_slice(&(links.len() as u64).to_le_bytes());
-    for l in links {
-        b.extend_from_slice(&l.to_le_bytes());
-    }
-    b.extend_from_slice(data);
-    while b.len() % 8 != 0 {
-        b.push(0);
-    }
-    b
-}
-
-fn cn_data(
-    channel_type: u8,
-    sync: u8,
-    data_type: u8,
-    byte_offset: u32,
-    bits: u32,
-    flags: u32,
-    inval_bit: u32,
-) -> Vec<u8> {
-    let mut d = vec![channel_type, sync, data_type, 0];
-    d.extend_from_slice(&byte_offset.to_le_bytes());
-    d.extend_from_slice(&bits.to_le_bytes());
-    d.extend_from_slice(&flags.to_le_bytes());
-    d.extend_from_slice(&inval_bit.to_le_bytes());
-    d.extend_from_slice(&[0; 4]);
-    d.extend_from_slice(&[0; 48]);
-    d
-}
 
 /// `##CA` data section (CN template, plain array).
 fn ca_data(flags: u32, byte_base: i32, inval_base: u32, dims: &[u64]) -> Vec<u8> {

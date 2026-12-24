@@ -9,6 +9,9 @@
 //! asammdf writes them, or directly), and the data links are re-pointed. The
 //! old blocks stay in the file, unreferenced.
 
+mod common;
+
+use common::tmp;
 use mf4_rs::blocks::common::BlockHeader;
 use mf4_rs::blocks::data_list_block::DataListBlock;
 use mf4_rs::blocks::dz_block::{self, HeaderListBlock};
@@ -16,13 +19,6 @@ use mf4_rs::index::SliceRangeReader;
 use mf4_rs::{DecodedValue, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions};
 
 const RECORDS: u64 = 20_000;
-
-fn tmp(name: &str) -> String {
-    std::env::temp_dir()
-        .join(format!("mf4rs_compression_{}_{name}", std::process::id()))
-        .to_string_lossy()
-        .into_owned()
-}
 
 /// Two groups: "Fast" (time, float, int, string) and "Slow" (time, float32).
 fn write_source(path: &str) -> Result<(), MdfError> {

@@ -17,8 +17,8 @@ const MAX_SD_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
 impl MdfWriter {
     /// Begin recording a ##SD chain for the given VLSD channel.
     ///
-    /// VLSD entries appended via [`write_signal_data`] are buffered in memory
-    /// until [`finish_signal_data_block`] is called; the actual ##SD blocks
+    /// VLSD entries appended via [`write_signal_data`](Self::write_signal_data) are buffered in memory
+    /// until [`finish_signal_data_block`](Self::finish_signal_data_block) is called; the actual ##SD blocks
     /// are emitted to disk only on finish, after the parent DT block has
     /// been closed. This keeps the on-disk DT block contiguous.
     pub fn start_signal_data_block(&mut self, cn_id: &str) -> Result<(), MdfError> {
@@ -43,7 +43,7 @@ impl MdfWriter {
     }
 
     /// Emit the buffered VLSD entries as one or more ##SD blocks (chained via
-    /// ##DL when the payload exceeds [`MAX_SD_BLOCK_SIZE`]) and patch the
+    /// ##DL when the payload exceeds 4 MiB) and patch the
     /// channel's `data` link to point at the resulting block.
     ///
     /// Must be called after the parent DT block has been finalized so the

@@ -216,6 +216,14 @@ pub struct SeekSink<W: std::io::Write + std::io::Seek> {
     pos: Option<u64>,
 }
 
+impl<W: std::io::Write + std::io::Seek> std::fmt::Debug for SeekSink<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeekSink")
+            .field("pos", &self.pos)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W: std::io::Write + std::io::Seek> SeekSink<W> {
     pub fn new(inner: W) -> Self {
         Self { inner, pos: None }

@@ -3,6 +3,7 @@ use crate::blocks::common::{BlockHeader, data_body};
 use crate::error::MdfError;
 
 /// SDBLOCK: Signal Data Block (variable‐length signal values)
+#[derive(Debug)]
 pub struct SignalDataBlock<'a> {
     pub header: BlockHeader,
     /// The concatenated sequence of VLSD values:

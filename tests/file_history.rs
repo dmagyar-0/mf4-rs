@@ -2,6 +2,9 @@
 //! names mf4-rs and its version (MDF 4 requires at least one), and cut /
 //! merge keep the source's history and add their own entry.
 
+mod common;
+
+use common::tmp;
 use mf4_rs::block_layout::FileLayout;
 use mf4_rs::blocks::common::{BlockParse, DataType};
 use mf4_rs::blocks::file_history_block::FileHistoryBlock;
@@ -44,10 +47,6 @@ fn write_file(path: &str, start: u64) -> Result<(), MdfError> {
     }
     w.finish_data_block(&cg)?;
     w.finalize()
-}
-
-fn tmp(name: &str) -> String {
-    std::env::temp_dir().join(name).to_str().unwrap().to_string()
 }
 
 fn assert_mf4rs_entry(xml: &str, text: &str) {

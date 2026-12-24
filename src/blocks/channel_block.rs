@@ -296,7 +296,7 @@ impl ChannelBlock {
     /// unchanged.
     ///
     /// # Arguments
-    /// * `raw` - The raw decoded value as returned by [`decode_channel_value`].
+    /// * `raw` - The raw decoded value as returned by [`decode_channel_value`](crate::parsing::decoder::decode_channel_value).
     /// * `file_data` - Memory mapped MDF data used to resolve formulas.
     ///
     /// # Returns

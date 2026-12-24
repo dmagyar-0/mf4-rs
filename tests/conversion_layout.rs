@@ -3,16 +3,15 @@
 //! flag bit 1 marks them valid. mf4-rs once left them out of linear
 //! conversions, so spec readers (asammdf) dropped the conversion.
 
+mod common;
+
+use common::u64_at;
 use mf4_rs::blocks::common::BlockParse;
 use mf4_rs::blocks::conversion::{ConversionBlock, ConversionType};
 use mf4_rs::{ColumnOptions, ConversionInfo, Mdf, MdfWriter, cut_mdf_by_time, to_column_oriented};
 
 fn f64_at(bytes: &[u8], at: usize) -> f64 {
     f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 /// Every `##CC` block in `bytes`, as (offset, block bytes).

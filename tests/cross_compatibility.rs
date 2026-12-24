@@ -6,16 +6,14 @@
 ///
 /// Run the Python cross-compatibility tests for full asammdf interop validation:
 ///   python tests/test_asammdf_interop.py
+mod common;
+
+use common::tmp_path;
 use mf4_rs::api::mdf::Mdf;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
 use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::writer::MdfWriter;
-
-/// Helper: create a temp file path with a unique name.
-fn temp_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("mf4rs_compat_{}.mf4", name))
-}
 
 /// Helper: clean up a temp file if it exists.
 fn cleanup(path: &std::path::Path) {
@@ -28,7 +26,7 @@ fn cleanup(path: &std::path::Path) {
 
 #[test]
 fn roundtrip_float64() -> Result<(), MdfError> {
-    let path = temp_path("f64");
+    let path = tmp_path("f64");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -69,7 +67,7 @@ fn roundtrip_float64() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_float32() -> Result<(), MdfError> {
-    let path = temp_path("f32");
+    let path = tmp_path("f32");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -101,7 +99,7 @@ fn roundtrip_float32() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_signed_integers() -> Result<(), MdfError> {
-    let path = temp_path("signed");
+    let path = tmp_path("signed");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -164,7 +162,7 @@ fn roundtrip_signed_integers() -> Result<(), MdfError> {
 
 #[test]
 fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
-    let path = temp_path("unsigned");
+    let path = tmp_path("unsigned");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -241,7 +239,7 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
 
 #[test]
 fn multi_group_with_master_channels() -> Result<(), MdfError> {
-    let path = temp_path("multi_group");
+    let path = tmp_path("multi_group");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -342,7 +340,7 @@ fn multi_group_with_master_channels() -> Result<(), MdfError> {
 
 #[test]
 fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
-    let path = temp_path("splitting");
+    let path = tmp_path("splitting");
     cleanup(&path);
 
     // 4 x f32 channels = 16 bytes per record
@@ -428,7 +426,7 @@ fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
 
 #[test]
 fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
-    let path = temp_path("v2t_conv");
+    let path = tmp_path("v2t_conv");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -489,7 +487,7 @@ fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
 
 #[test]
 fn write_100k_records_performance() -> Result<(), MdfError> {
-    let path = temp_path("perf");
+    let path = tmp_path("perf");
     cleanup(&path);
 
     let n = 100_000usize;
@@ -581,7 +579,7 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
 
 #[test]
 fn file_has_correct_identification() -> Result<(), MdfError> {
-    let path = temp_path("ident");
+    let path = tmp_path("ident");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
@@ -608,7 +606,7 @@ fn file_has_correct_identification() -> Result<(), MdfError> {
 
 #[test]
 fn master_channel_has_correct_type_and_sync() -> Result<(), MdfError> {
-    let path = temp_path("master");
+    let path = tmp_path("master");
     cleanup(&path);
 
     let mut w = MdfWriter::new(path.to_str().unwrap())?;
