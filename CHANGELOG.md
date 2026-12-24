@@ -1,3 +1,15 @@
+## v6.0.0 — 2026-12-24
+
+### BREAKING CHANGES
+- resolve the December 2026 audit: safer files, faster reads, specific errors (#114)
+
+### Features
+- resolve the December 2026 audit: safer files, faster reads, specific errors (#114)
+
+### Docs
+- add December 2026 code audit findings (#113)
+- split CLAUDE.md into a short core and path-scoped rules (#112)
+
 ## v5.2.0 — 2026-12-18
 
 ### Features
