@@ -1,6 +1,6 @@
 use byteorder::{ByteOrder, LittleEndian};
 
-use crate::blocks::common::{bytes_from, BlockHeader};
+use crate::blocks::common::{bytes_from, BlockHeader, CopyBudget};
 use crate::blocks::common::BlockParse;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::error::MdfError;
@@ -184,6 +184,16 @@ impl ChannelGroupBlock {
     /// A vector of fully parsed [`ChannelBlock`]s or an [`MdfError`] if any
     /// channel cannot be decoded.
     pub fn read_channels(&mut self, mmap: &[u8]) -> Result<Vec<ChannelBlock>, MdfError> {
+        self.read_channels_within(mmap, &mut CopyBudget::new(mmap.len() as u64))
+    }
+
+    /// [`read_channels`](Self::read_channels) loading conversions only while
+    /// `budget` lasts.
+    pub(crate) fn read_channels_within(
+        &self,
+        mmap: &[u8],
+        budget: &mut CopyBudget,
+    ) -> Result<Vec<ChannelBlock>, MdfError> {
         let mut channels = Vec::new();
         let mut current_ch_addr = self.first_ch_addr;
         let mut visited = std::collections::HashSet::new();
@@ -196,7 +206,10 @@ impl ChannelGroupBlock {
                 )));
             }
             let mut channel = ChannelBlock::from_bytes(bytes_from(mmap, current_ch_addr, 160)?)?;
-            channel.resolve_conversion(mmap)?;
+            if !budget.is_spent() {
+                channel.resolve_conversion(mmap)?;
+                budget.take(channel.conversion.as_ref().map_or(0, |c| c.own_size()));
+            }
             current_ch_addr = channel.next_ch_addr;
             channels.push(channel);
         }

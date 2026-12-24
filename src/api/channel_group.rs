@@ -3,6 +3,7 @@ use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::source_info::SourceInfo;
 use crate::api::channel::Channel;
+use crate::blocks::common::CopyBudget;
 use crate::error::MdfError;
 use crate::signal::Signal;
 
@@ -173,9 +174,16 @@ impl<'a> ChannelGroup<'a> {
 
     /// This group's metadata as a plain [`GroupInfo`](crate::types::GroupInfo).
     pub fn info(&self) -> Result<crate::types::GroupInfo, MdfError> {
+        self.info_within(&mut CopyBudget::new(self.mmap.len() as u64))
+    }
+
+    /// [`info`](Self::info), an error once the channels' texts exceed `budget`.
+    pub(crate) fn info_within(&self, budget: &mut CopyBudget) -> Result<crate::types::GroupInfo, MdfError> {
         let mut channels = Vec::new();
         for ch in self.channels() {
-            channels.push(ch.info()?);
+            let info = ch.info()?;
+            budget.texts([&info.name, &info.unit, &info.comment])?;
+            channels.push(info);
         }
         Ok(crate::types::GroupInfo {
             name: self.name()?,

@@ -4,6 +4,8 @@ use crate::error::MdfError;
 use crate::blocks::common::BlockParse;
 use crate::blocks::common::{bytes_from, BlockHeader, DataType};
 use crate::blocks::text_block::TextBlock;
+use std::borrow::Cow;
+
 use crate::blocks::conversion::ConversionBlock;
 use crate::parsing::decoder::DecodedValue;
 
@@ -48,6 +50,8 @@ pub struct ChannelBlock {
     pub attachment_addrs: Vec<u64>,
 
     pub name: Option<String>,
+    /// The parsed conversion. `None` when the channel has none, or when the
+    /// file's channels share too much conversion data to load it for each.
     pub conversion: Option<ConversionBlock>,
 }
 
@@ -250,12 +254,27 @@ impl ChannelBlock {
     /// read or parsed.
     pub fn resolve_conversion(&mut self, bytes: &[u8]) -> Result<(), MdfError> {
         if self.conversion.is_none() && self.conversion_addr != 0 {
-            let block = bytes_from(bytes, self.conversion_addr, 24)?;
-            let mut conv_block = ConversionBlock::from_bytes(block)?;
-            let _ = conv_block.resolve_formula(bytes);
-            self.conversion = Some(conv_block);
+            self.conversion = Some(self.parse_conversion(bytes)?);
         }
         Ok(())
+    }
+
+    fn parse_conversion(&self, bytes: &[u8]) -> Result<ConversionBlock, MdfError> {
+        let block = bytes_from(bytes, self.conversion_addr, 24)?;
+        let mut conversion = ConversionBlock::from_bytes(block)?;
+        let _ = conversion.resolve_formula(bytes);
+        Ok(conversion)
+    }
+
+    /// The channel's conversion, parsed now when [`conversion`](Self::conversion)
+    /// was left empty (the file's channels share more conversion data than is
+    /// loaded when it is opened).
+    pub(crate) fn load_conversion(&self, bytes: &[u8]) -> Result<Option<Cow<'_, ConversionBlock>>, MdfError> {
+        match &self.conversion {
+            Some(conversion) => Ok(Some(Cow::Borrowed(conversion))),
+            None if self.conversion_addr != 0 => self.parse_conversion(bytes).map(|c| Some(Cow::Owned(c))),
+            None => Ok(None),
+        }
     }
 
     /// Apply the stored conversion to a decoded value.

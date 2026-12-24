@@ -82,7 +82,7 @@ impl<'a> Channel<'a> {
     /// The channel's conversion with every referenced text and nested
     /// conversion resolved, or `None` when it has none.
     pub fn conversion(&self) -> Result<Option<crate::blocks::conversion::ConversionBlock>, MdfError> {
-        let Some(mut conversion) = self.block.conversion.clone() else {
+        let Some(mut conversion) = self.block.load_conversion(self.mmap)?.map(Cow::into_owned) else {
             return Ok(None);
         };
         conversion.resolve_all_dependencies_with_address(self.mmap, self.block.conversion_addr)?;
@@ -171,9 +171,12 @@ impl<'a> Channel<'a> {
                 Records::Fixed(sections)
             }
         };
-        let conversion = match &block.conversion {
-            Some(c) if !raw => Some(resolved(c, block.conversion_addr, self.mmap)?),
-            _ => None,
+        let conversion = match raw {
+            true => None,
+            false => match block.load_conversion(self.mmap)? {
+                Some(c) => Some(resolved(c, block.conversion_addr, self.mmap)?),
+                None => None,
+            },
         };
         let linear = conversion.as_deref().and_then(|c| {
             (c.cc_type == ConversionType::Linear && c.cc_val.len() >= 2).then(|| (c.cc_val[0], c.cc_val[1]))
@@ -203,11 +206,11 @@ impl<'a> Channel<'a> {
 /// conversion without references (linear, rational, tables, …) needs no
 /// resolution and is borrowed; one that cannot be resolved (a cycle, a
 /// truncated block, …) is an error, as it is for `MdfIndex`.
-fn resolved<'a>(conversion: &'a ConversionBlock, addr: u64, mmap: &[u8]) -> Result<Cow<'a, ConversionBlock>, MdfError> {
+fn resolved<'a>(conversion: Cow<'a, ConversionBlock>, addr: u64, mmap: &[u8]) -> Result<Cow<'a, ConversionBlock>, MdfError> {
     if conversion.cc_ref.iter().all(|&r| r == 0) {
-        return Ok(Cow::Borrowed(conversion));
+        return Ok(conversion);
     }
-    let mut resolved = conversion.clone();
+    let mut resolved = conversion.into_owned();
     resolved.resolve_all_dependencies_with_address(mmap, addr)?;
     Ok(Cow::Owned(resolved))
 }

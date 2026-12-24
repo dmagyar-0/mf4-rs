@@ -84,7 +84,9 @@ impl RawDataGroup {
             + cg.block.samples_byte_nr as u64
             + self.stored_invalidation_bytes(cg, mmap)? as u64;
         if record_bytes > 0 {
-            return Ok((self.record_sections(cg, mmap)?.record_count(), true));
+            let sections = self.record_sections(cg, mmap)?;
+            let records = sections.record_count();
+            return Ok((records, sections.confirms(records)));
         }
         let user = file_groups
             .iter()
@@ -94,7 +96,10 @@ impl RawDataGroup {
             })
             .find_map(|(dg, g)| dg.record_sections(g, mmap).ok());
         Ok(match user {
-            Some(sections) => (cg.block.cycles_nr.min(sections.record_count()), true),
+            Some(sections) => {
+                let records = cg.block.cycles_nr.min(sections.record_count());
+                (records, sections.confirms(records))
+            }
             None => (cg.block.cycles_nr, false),
         })
     }

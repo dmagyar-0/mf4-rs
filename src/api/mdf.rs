@@ -1,6 +1,7 @@
 use crate::api::channel::{Channel, PreparedChannel};
 use crate::api::channel_group::ChannelGroup;
 use crate::block_layout::FileLayout;
+use crate::blocks::common::CopyBudget;
 use crate::error::MdfError;
 use crate::index::{BorrowedSliceReader, ByteRangeReader, IndexedAttachment};
 use crate::parsing::mdf_file::MdfFile;
@@ -70,8 +71,14 @@ impl Lookup {
             })
             .collect();
         let group_names: Vec<Option<Option<String>>> = groups.iter().map(|g| g.name().ok()).collect();
+        // Names beyond the budget are treated like unreadable ones: re-read.
+        let mut budget = CopyBudget::new(file.mmap.len() as u64);
+        let mut name_of = |c: &Channel<'_>| match budget.is_spent() {
+            true => None,
+            false => c.name().ok().filter(|name| budget.texts([name, &None, &None]).is_ok()),
+        };
         let channel_names: Vec<Vec<Option<Option<String>>>> =
-            groups.iter().map(|g| g.channels().iter().map(|c| c.name().ok()).collect()).collect();
+            groups.iter().map(|g| g.channels().iter().map(&mut name_of).collect()).collect();
 
         let mut groups_by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (g, name) in group_names.iter().enumerate() {
@@ -154,12 +161,10 @@ pub struct Mdf {
 impl Mdf {
     /// Open an MDF 4 file from disk (memory-mapped).
     ///
-    /// The file must not be modified or truncated while it
-    /// is open: an outside
-    /// write can change values already handed out, and a truncation can
-    /// terminate the process (`SIGBUS`). Replacing the file (writing a new
-    /// one and renaming it) is safe. [`from_bytes`](Self::from_bytes)
-    /// maps nothing.
+    /// The file must not be modified or truncated while it is in use: an outside
+    /// write can change values already handed out, and a truncation can terminate
+    /// the process (`SIGBUS`). Replacing the file (writing a new one and renaming
+    /// it) is safe. [`from_bytes`](Self::from_bytes) maps nothing.
     ///
     /// Not available on `wasm32-unknown-unknown`; use [`from_bytes`](Self::from_bytes) instead.
     #[cfg(not(target_arch = "wasm32"))]
@@ -188,7 +193,8 @@ impl Mdf {
 
     /// Metadata of every channel group, in file order.
     pub fn groups(&self) -> Result<Vec<GroupInfo>, MdfError> {
-        self.channel_groups().iter().map(ChannelGroup::info).collect()
+        let mut budget = CopyBudget::new(self.raw.mmap.len() as u64);
+        self.channel_groups().iter().map(|g| g.info_within(&mut budget)).collect()
     }
 
     /// Metadata of the first channel group named `name`, or `None`.
@@ -223,12 +229,15 @@ impl Mdf {
     /// Names of every named channel across all groups (duplicates kept).
     pub fn channel_names(&self) -> Result<Vec<String>, MdfError> {
         let mut names = Vec::new();
+        let mut budget = CopyBudget::new(self.raw.mmap.len() as u64);
         for (g, channels) in self.lookup().channel_names.iter().enumerate() {
             for (c, name) in channels.iter().enumerate() {
-                match name {
-                    Some(name) => names.extend(name.clone()),
-                    None => names.extend(self.group_at(g).channels()[c].name()?),
-                }
+                let name = match name {
+                    Some(name) => name.clone(),
+                    None => self.group_at(g).channels()[c].name()?,
+                };
+                budget.texts([&name, &None, &None])?;
+                names.extend(name);
             }
         }
         Ok(names)

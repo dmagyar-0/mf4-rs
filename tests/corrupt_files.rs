@@ -247,6 +247,106 @@ fn array_channels_have_a_limit_per_file() {
     assert_eq!(index.channel_groups[0].channels.len(), count);
 }
 
+/// An array whose elements all have record bytes of their own is expanded
+/// however large it is: the file stores every element.
+#[test]
+fn large_stored_arrays_are_expanded() {
+    let mut file = File::new();
+    let (dims, count) = (512u64, 5);
+    let record = (dims * dims) as u32 * count;
+    // ca_type, storage, ndim, flags, byte offset base, invalidation base, sizes.
+    let mut ca = vec![0, 0, 2, 0, 0, 0, 0, 0];
+    ca.extend(1i32.to_le_bytes());
+    ca.extend(0u32.to_le_bytes());
+    ca.extend(256u64.to_le_bytes());
+    ca.extend(256u64.to_le_bytes());
+    let ca = file.block(b"##CA", &[0], &ca);
+    let mut next = 0;
+    for i in 0..count {
+        next = file.channel(&format!("M{i}"), (0, 0), 8, [next, ca, 0]);
+        // cn_byte_offset
+        let at = next as usize + 24 + 64 + 4;
+        file.0[at..at + 4].copy_from_slice(&(i * 65536).to_le_bytes());
+    }
+    let dt = file.block(b"##DT", &[], &vec![7; record as usize]);
+    file.group(next, dt, 1, record);
+    let mdf = Mdf::from_bytes(file.0).unwrap();
+    assert_eq!(mdf.groups().unwrap()[0].channels.len(), count as usize * 65536);
+}
+
+/// Channels sharing one long text or conversion do not each get a copy
+/// without limit.
+#[test]
+fn metadata_shared_by_many_channels_is_not_copied_without_limit() {
+    let shared = |text: bool| {
+        let mut file = File::new();
+        let long = file.text(&"u".repeat(1 << 20));
+        let cc = file.block(b"##CC", &[0, 0, 0, 0], &conversion(4, 0, &vec![1.0; 65534]));
+        let mut next = 0;
+        for i in 0..2000 {
+            next = file.channel(&format!("C{i}"), (0, 0), 8, [next, 0, if text { 0 } else { cc }]);
+            if text {
+                file.set(next + 24 + 6 * 8, long); // cn_md_unit
+            }
+        }
+        let dt = file.block(b"##DT", &[], &[1; 8]);
+        file.group(next, dt, 8, 1);
+        file.0
+    };
+    // Texts: an index holds them all, so it is refused. `Mdf` reads them on demand.
+    let texts = shared(true);
+    let all = all_values(&texts, "C7");
+    assert_eq!(all[0].as_ref().unwrap(), &[1.0; 8]);
+    assert!(all[1].is_err() && all[2].is_err());
+    // Conversions: loaded when the channel is read.
+    for values in all_values(&shared(false), "C7") {
+        assert_eq!(values.unwrap(), [1.0; 8]);
+    }
+}
+
+/// The inflated length in a `##DZ` header is a claim, not stored data.
+#[test]
+fn a_compressed_block_cannot_confirm_any_record_count() {
+    let mut file = File::new();
+    let time = file.channel("T", (3, 1), 0, [0; 3]);
+    let mut dz = b"DT\0\0\0\0\0\0".to_vec();
+    dz.extend((1u64 << 40).to_le_bytes());
+    dz.extend(8u64.to_le_bytes());
+    dz.extend([0; 8]);
+    let dz = file.block(b"##DZ", &[], &dz);
+    file.group(time, dz, 1 << 40, 1);
+    for values in all_values(&file.0, "T") {
+        assert!(values.is_err());
+    }
+}
+
+/// The time axis is as long as the values when the cycle count of an
+/// equal-length list is too small.
+#[test]
+fn a_virtual_axis_follows_the_values() {
+    let mut file = File::new();
+    let blocks: Vec<u64> = (0..4).map(|_| file.block(b"##DT", &[], &[5; 10])).collect();
+    let mut dl = vec![1, 0, 0, 0];
+    dl.extend(4u32.to_le_bytes());
+    dl.extend(10u64.to_le_bytes());
+    let dl = file.block(b"##DL", &[&[0], &blocks[..]].concat(), &dl);
+    let value = file.channel("V", (0, 0), 8, [0; 3]);
+    let time = file.channel("T", (3, 1), 0, [value, 0, 0]);
+    file.group(time, dl, 35, 1);
+    let ranged = MdfIndex::from_range_reader(&mut SliceRangeReader::new(file.0.clone()), file.0.len() as u64).unwrap();
+    let signal = ranged.open(SliceRangeReader::new(file.0.clone())).read("V", None).unwrap();
+    assert_eq!(signal.values.len(), 40);
+    assert_eq!(signal.timestamps, Mdf::from_bytes(file.0).unwrap().read("V", None).unwrap().timestamps);
+}
+
+#[test]
+fn an_unknown_file_size_checks_nothing() {
+    let bytes = sample();
+    let size_unknown = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), 0).unwrap();
+    let known = MdfIndex::from_bytes(bytes).unwrap();
+    assert_eq!(size_unknown.groups().unwrap(), known.groups().unwrap());
+}
+
 #[test]
 fn data_blocks_listed_repeatedly_are_refused() {
     let mut file = File::new();

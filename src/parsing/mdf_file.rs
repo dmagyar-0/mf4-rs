@@ -3,7 +3,7 @@ use crate::parsing::raw_data_group::RawDataGroup;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_channel::RawChannel;
 use crate::blocks::{
-    common::{BlockParse, block_at, bytes_from, read_string_block},
+    common::{BlockParse, CopyBudget, block_at, bytes_from, read_string_block},
     channel_array_block::{self, ChannelArrayBlock, ElementBudget},
     channel_block::ChannelBlock,
     channel_group_block::ChannelGroupBlock,
@@ -45,12 +45,10 @@ impl MdfFile {
 
     /// Parse an MDF file from a given file path.
     ///
-    /// The file must not be modified or truncated while this value
-    /// lives: an outside
-    /// write can change values already handed out, and a truncation can
-    /// terminate the process (`SIGBUS`). Replacing the file (writing a new
-    /// one and renaming it) is safe. `parse_from_bytes`
-    /// maps nothing.
+    /// The file must not be modified or truncated while it is in use: an outside
+    /// write can change values already handed out, and a truncation can terminate
+    /// the process (`SIGBUS`). Replacing the file (writing a new one and renaming
+    /// it) is safe. `parse_from_bytes` maps nothing.
     ///
     /// Not available on `wasm32-unknown-unknown`; use [`parse_from_bytes`] instead.
     #[cfg(not(target_arch = "wasm32"))]
@@ -113,6 +111,7 @@ impl MdfFile {
         let header = HeaderBlock::from_bytes(&data[64..64 + 104])?;
 
         let mut element_budget = ElementBudget::new(data.len() as u64);
+        let mut conversion_budget = CopyBudget::new(data.len() as u64);
         let mut data_groups = Vec::new();
         let mut dg_addr = header.first_dg_addr;
         let mut visited_dg = std::collections::HashSet::new();
@@ -137,13 +136,15 @@ impl MdfFile {
                     )));
                 }
                 let cg_addr = next_cg_addr;
-                let mut channel_group_block = ChannelGroupBlock::from_bytes(bytes_from(data, cg_addr, 104)?)?;
+                let channel_group_block = ChannelGroupBlock::from_bytes(bytes_from(data, cg_addr, 104)?)?;
                 next_cg_addr = channel_group_block.next_cg_addr;
+                element_budget.start_group(channel_group_block.samples_byte_nr);
                 let channels = expand_array_channels(
-                    channel_group_block.read_channels(data)?,
+                    channel_group_block.read_channels_within(data, &mut conversion_budget)?,
                     data,
                     channel_group_block.samples_byte_nr,
                     &mut element_budget,
+                    &mut conversion_budget,
                 )?;
 
                 let raw_channels: Vec<RawChannel> = channels
@@ -184,13 +185,14 @@ fn expand_array_channels(
     data: &[u8],
     record_bytes: u32,
     budget: &mut ElementBudget,
+    conversions: &mut CopyBudget,
 ) -> Result<Vec<ChannelBlock>, MdfError> {
     if channels.iter().all(|c| c.component_addr == 0) {
         return Ok(channels);
     }
     let mut out = Vec::with_capacity(channels.len());
-    for channel in channels {
-        match array_elements(&channel, data, record_bytes, budget) {
+    for mut channel in channels {
+        match array_elements(&mut channel, data, record_bytes, budget, conversions) {
             Some(elements) => out.extend(elements),
             None => out.push(channel),
         }
@@ -199,10 +201,11 @@ fn expand_array_channels(
 }
 
 fn array_elements(
-    channel: &ChannelBlock,
+    channel: &mut ChannelBlock,
     data: &[u8],
     record_bytes: u32,
     budget: &mut ElementBudget,
+    conversions: &mut CopyBudget,
 ) -> Option<Vec<ChannelBlock>> {
     if channel.component_addr == 0 {
         return None;
@@ -213,5 +216,11 @@ fn array_elements(
     }
     let ca = ChannelArrayBlock::from_bytes(block).ok()?;
     let name = read_string_block(data, channel.name_addr).ok()?.unwrap_or_default();
+    // Every element gets a copy of the conversion.
+    if let Some(conversion) = &channel.conversion
+        && !conversions.take(conversion.own_size().saturating_mul(ca.element_count()))
+    {
+        channel.conversion = None;
+    }
     budget.expand(&ca, channel, &name, record_bytes)
 }

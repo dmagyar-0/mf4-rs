@@ -48,11 +48,26 @@ pub const MAX_EXPANDED_ELEMENTS: u64 = 1 << 16;
 /// many channels share one large array cannot fill the memory. Both walks
 /// (`mdf_file`, `reader_walk`) use one budget per file, in file order, and so
 /// expand the same arrays; an array beyond it stays one channel.
-pub(crate) struct ElementBudget(u64);
+///
+/// Elements that have a record byte of their own are free: the file stores
+/// them. The others share bytes (or belong to a compressed or empty group).
+pub(crate) struct ElementBudget {
+    shared: u64,
+    /// Record bytes the groups still to come can store.
+    stored: u64,
+    /// Record bytes of the current group no element was charged to.
+    group: u64,
+}
 
 impl ElementBudget {
     pub(crate) fn new(file_size: u64) -> Self {
-        ElementBudget((file_size / 64).max(1 << 18))
+        ElementBudget { shared: (file_size / 64).max(1 << 18), stored: file_size, group: 0 }
+    }
+
+    /// Start a channel group with records of `record_bytes` bytes.
+    pub(crate) fn start_group(&mut self, record_bytes: u32) {
+        self.group = self.stored.min(record_bytes as u64);
+        self.stored -= self.group;
     }
 
     /// [`ChannelArrayBlock::element_channels`] within the budget.
@@ -65,9 +80,11 @@ impl ElementBudget {
     ) -> Option<Vec<ChannelBlock>> {
         // Every element holds a copy of the name.
         let cost = array.element_count().saturating_mul(1 + name.len() as u64 / 256);
-        let left = self.0.checked_sub(cost)?;
+        let own = cost.min(self.group);
+        let shared = self.shared.checked_sub(cost - own)?;
         let elements = array.element_channels(channel, name, record_bytes)?;
-        self.0 = left;
+        self.group -= own;
+        self.shared = shared;
         Some(elements)
     }
 }

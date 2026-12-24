@@ -7,7 +7,7 @@
 //! slice or from a [`ByteRangeReader`].
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::base::ConversionBlock;
 use super::types::ConversionType;
@@ -20,12 +20,9 @@ use crate::index::ByteRangeReader;
 /// Deepest chain of nested conversions.
 const MAX_DEPTH: usize = 20;
 /// Bytes one conversion may resolve in total. Its reference count is a 16-bit
-/// number, so real conversions stay far below.
+/// number, so real conversions stay far below; nested conversions that share
+/// references grow exponentially.
 const MAX_TOTAL: u64 = 64 << 20;
-/// Bytes one conversion may resolve by expanding blocks it already resolved.
-/// Writers share text blocks between references, so some repetition is normal;
-/// nested conversions that share references grow exponentially with it.
-const MAX_REPEATED: u64 = 16 << 20;
 /// What a resolved text or conversion costs in memory beyond its block's own
 /// bytes (map entry, strings, vectors).
 const NODE_COST: u64 = 256;
@@ -86,29 +83,21 @@ struct Resolver<S> {
     /// Conversions being resolved, from the outermost to the current one: a
     /// link to one of them is a cycle.
     path: Vec<u64>,
-    /// Blocks resolved so far, to tell a first visit from a repetition.
-    seen: HashSet<u64>,
     total: u64,
-    repeated: u64,
 }
 
 impl<S: BlockSource> Resolver<S> {
     fn new(source: S) -> Self {
-        Resolver { source, path: Vec::new(), seen: HashSet::new(), total: 0, repeated: 0 }
+        Resolver { source, path: Vec::new(), total: 0 }
     }
 
-    /// Account for `bytes` resolved from the block at `addr`.
-    fn charge(&mut self, addr: u64, bytes: u64) -> Result<(), MdfError> {
-        let cost = bytes.saturating_add(NODE_COST);
-        self.total = self.total.saturating_add(cost);
-        if !self.seen.insert(addr) {
-            self.repeated = self.repeated.saturating_add(cost);
-        }
-        if self.total > MAX_TOTAL || self.repeated > MAX_REPEATED {
+    /// Account for a block of `bytes` bytes.
+    fn charge(&mut self, bytes: u64) -> Result<(), MdfError> {
+        self.total = self.total.saturating_add(bytes).saturating_add(NODE_COST);
+        if self.total > MAX_TOTAL {
             return Err(MdfError::BlockSerializationError(format!(
-                "conversion refers to too much data to resolve (over {} MiB, {} MiB of it repeated)",
-                self.total >> 20,
-                self.repeated >> 20
+                "conversion refers to too much data to resolve (over {} MiB)",
+                MAX_TOTAL >> 20
             )));
         }
         Ok(())
@@ -153,12 +142,12 @@ impl<S: BlockSource> Resolver<S> {
             match header.id.as_str() {
                 "##TX" => {
                     if let Some(text) = self.source.text(link)? {
-                        self.charge(link, text.len() as u64)?;
+                        self.charge(text.len() as u64)?;
                         texts.insert(i, text);
                     }
                 }
                 "##CC" => {
-                    self.charge(link, header.block_len)?;
+                    self.charge(header.block_len)?;
                     let mut nested = ConversionBlock::from_bytes(&self.source.read(link, header.block_len)?)?;
                     self.resolve(&mut nested, link)?;
                     // A bitfield's part is shown as "name = value"; keep the
@@ -168,7 +157,7 @@ impl<S: BlockSource> Resolver<S> {
                     {
                         match self.source.text(name_addr) {
                             Ok(Some(name)) => {
-                                self.charge(name_addr, name.len() as u64)?;
+                                self.charge(name.len() as u64)?;
                                 texts.insert(i, name);
                             }
                             Ok(None) | Err(MdfError::TooShortBuffer { .. }) => {}
@@ -220,15 +209,16 @@ impl ConversionBlock {
         file_data: &[u8],
         current_address: u64,
     ) -> Result<(), MdfError> {
-        self.resolve_counted(file_data, current_address).map(|_| ())
+        self.resolve_counted(file_data, current_address).0
     }
 
     /// [`resolve_all_dependencies_with_address`](Self::resolve_all_dependencies_with_address),
-    /// returning the approximate memory the resolved data takes.
-    pub(crate) fn resolve_counted(&mut self, file_data: &[u8], address: u64) -> Result<u64, MdfError> {
+    /// together with the approximate size of the data resolved (also when it
+    /// fails).
+    pub(crate) fn resolve_counted(&mut self, file_data: &[u8], address: u64) -> (Result<(), MdfError>, u64) {
         let mut resolver = Resolver::new(SliceSource(file_data));
-        resolver.resolve(self, address)?;
-        Ok(resolver.total)
+        let result = resolver.resolve(self, address);
+        (result, resolver.total)
     }
 
     /// [`resolve_all_dependencies_with_address`](Self::resolve_all_dependencies_with_address)

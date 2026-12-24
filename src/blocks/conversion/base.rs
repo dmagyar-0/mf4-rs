@@ -281,6 +281,12 @@ fn read_u64(bytes: &[u8], offset: &mut usize) -> Result<u64, MdfError> {
 }
 
 impl ConversionBlock {
+    /// Approximate memory the block takes itself, without resolved references.
+    pub(crate) fn own_size(&self) -> u64 {
+        let formula = self.formula.as_ref().map_or(0, |f| f.len() as u64);
+        8 * (self.cc_ref.len() + self.cc_val.len()) as u64 + formula
+    }
+
     /// Get a resolved text string for a given cc_ref index.
     /// Returns the text if it was resolved during dependency resolution.
     pub fn get_resolved_text(&self, ref_index: usize) -> Option<&String> {

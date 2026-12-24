@@ -16,7 +16,7 @@ use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse};
+use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse, CopyBudget};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
@@ -326,6 +326,7 @@ const MAX_NESTING: usize = 64;
 struct Walker<'a> {
     data: &'a [u8],
     visited: HashSet<u64>,
+    names: CopyBudget,
     blocks: Vec<BlockInfo>,
     dg_counter: usize,
     cg_counter: usize,
@@ -339,6 +340,7 @@ impl<'a> Walker<'a> {
         Self {
             data,
             visited: HashSet::new(),
+            names: CopyBudget::new(data.len() as u64),
             blocks: Vec::new(),
             dg_counter: 0,
             cg_counter: 0,
@@ -643,7 +645,12 @@ impl<'a> Walker<'a> {
         let cn = ChannelBlock::from_bytes(self.bytes_at(offset, 160)?)?;
         let size = cn.header.block_len;
 
-        let name = read_text_at(self.data, cn.name_addr).unwrap_or_default();
+        // Shown in the description; left out once the channels share too much.
+        let name = Some(cn.name_addr)
+            .filter(|_| !self.names.is_spent())
+            .and_then(|addr| read_text_at(self.data, addr))
+            .filter(|name| self.names.take(name.len() as u64))
+            .unwrap_or_default();
 
         let links = vec![
             self.make_link("next_ch_addr", cn.next_ch_addr),

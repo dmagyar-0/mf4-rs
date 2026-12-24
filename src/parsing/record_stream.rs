@@ -15,6 +15,7 @@ use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
 use crate::error::MdfError;
+use crate::index::confirms_records;
 
 /// The data section of one data block: a slice of the file, or a `##DZ`
 /// block inflated on first access.
@@ -217,6 +218,12 @@ impl<'a> RecordSections<'a> {
     /// Number of whole records in the stream.
     pub(crate) fn record_count(&self) -> u64 {
         self.records
+    }
+
+    /// Whether the stored blocks confirm that there are `records` records.
+    pub(crate) fn confirms(&self, records: u64) -> bool {
+        let stored = self.sections.iter().fold(0u64, |n, s| n.saturating_add(s.stored_len()));
+        confirms_records(records, stored, self.sections.iter().any(|s| matches!(s, Section::Zipped(_))))
     }
 
     /// Call `f` with every record of `[start, end)` (clamped to the record

@@ -28,7 +28,7 @@
 use crate::blocks::channel_array_block::{self, ChannelArrayBlock, ElementBudget};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::common::{CopyBudget, read_string_block_via_reader, BlockHeader, BlockParse};
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -146,6 +146,7 @@ where
     let header = HeaderBlock::from_bytes(&hd_bytes)?;
 
     let mut element_budget = ElementBudget::new(file_size);
+    let mut text_budget = CopyBudget::new(file_size);
     let mut groups = Vec::new();
     let mut dg_addr = header.first_dg_addr;
     // A chain that links back to an earlier block would otherwise be walked
@@ -214,6 +215,7 @@ where
             let cg_name = read_string_block_via_reader(reader, cg.acq_name_addr)?;
             let cg_comment = read_string_block_via_reader(reader, cg.comment_addr)?;
 
+            element_budget.start_group(cg.samples_byte_nr);
             let mut channels = Vec::new();
             let mut ch_addr = cg.first_ch_addr;
             let mut visited_cn = HashSet::new();
@@ -258,6 +260,7 @@ where
                 let name = read_string_block_via_reader(reader, cn.name_addr)?;
                 let unit = read_string_block_via_reader(reader, cn.unit_addr)?;
                 let comment = read_string_block_via_reader(reader, cn.comment_addr)?;
+                text_budget.texts([&name, &unit, &comment])?;
 
                 // Record where the conversion lives, but do not fetch/resolve
                 // it now — that happens lazily on the first value read.
@@ -274,6 +277,7 @@ where
                 match elements {
                     Some(elements) => {
                         for element in elements {
+                            text_budget.texts([&element.name, &unit, &comment])?;
                             channels.push(WalkedChannel {
                                 name: element.name.clone(),
                                 block: element,

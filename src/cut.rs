@@ -603,7 +603,7 @@ fn cut_to_file(
                             ch,
                         )
                         .unwrap_or(DecodedValue::Unknown);
-                        let phys = if let Some(conv) = &ch.conversion {
+                        let phys = if let Some(conv) = ch.load_conversion(&mdf.mmap)? {
                             conv.apply_decoded(raw_val, &mdf.mmap)?
                         } else {
                             raw_val

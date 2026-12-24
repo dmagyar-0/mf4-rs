@@ -398,13 +398,49 @@ where
 /// holds: blocks do not overlap, so one is listed repeatedly or lies about its
 /// length. Without this, a small file could make a reader produce any amount
 /// of data. `stored` are the blocks' lengths in the file.
+///
+/// A `file_size` of 0 means it is not known: nothing is checked.
 pub(crate) fn check_stored_lengths(stored: impl Iterator<Item = u64>, file_size: u64) -> Result<(), MdfError> {
     let total = stored.fold(0u64, u64::saturating_add);
-    if total > file_size {
+    if file_size > 0 && total > file_size {
         return Err(MdfError::BlockSerializationError(format!(
             "a data block list refers to {total} bytes, more than the file holds ({file_size}): \
              its blocks overlap or are listed repeatedly"
         )));
     }
     Ok(())
+}
+
+/// Memory a file's shared metadata may take. Channels can refer to the same
+/// text or conversion block and each holds a copy of it, so a small file could
+/// otherwise fill the memory. Data stored once per use always fits.
+pub(crate) struct CopyBudget(u64);
+
+impl CopyBudget {
+    /// The budget for a file of `file_size` bytes (0 when unknown).
+    pub(crate) fn new(file_size: u64) -> Self {
+        CopyBudget(file_size.max(256 << 20))
+    }
+
+    /// Take `bytes` out of the budget; `false` once it is spent.
+    pub(crate) fn take(&mut self, bytes: u64) -> bool {
+        let left = self.0.checked_sub(bytes);
+        self.0 = left.unwrap_or(0);
+        left.is_some()
+    }
+
+    pub(crate) fn is_spent(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// Account for a channel's texts.
+    pub(crate) fn texts(&mut self, texts: [&Option<String>; 3]) -> Result<(), MdfError> {
+        let bytes = texts.into_iter().flatten().map(|t| t.len() as u64).sum();
+        if self.take(bytes) {
+            return Ok(());
+        }
+        Err(MdfError::BlockSerializationError(
+            "the channels share more text (names, units, comments) than fits in memory".to_string(),
+        ))
+    }
 }
