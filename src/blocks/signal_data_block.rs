@@ -1,5 +1,5 @@
-use crate::blocks::common::{body, BlockHeader};
 use crate::blocks::common::BlockParse;
+use crate::blocks::common::{BlockHeader, body};
 use crate::error::MdfError;
 
 /// SDBLOCK: Signal Data Block (variable‐length signal values)

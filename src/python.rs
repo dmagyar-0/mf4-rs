@@ -5,25 +5,27 @@
 //! `docs/api-contract.json`). `tests/test_api_contract.py` fails if the public
 //! names drift from that contract — add or rename things there first.
 
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict};
-use pyo3::{create_exception, wrap_pyfunction, Borrowed, IntoPyObjectExt};
-use numpy::{PyArray1, PyReadonlyArray1};
-#[cfg(feature = "stubs")]
-use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
+use pyo3::{Borrowed, IntoPyObjectExt, create_exception, wrap_pyfunction};
 #[cfg(feature = "stubs")]
 use pyo3_stub_gen::define_stub_info_gatherer;
+#[cfg(feature = "stubs")]
+use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
 use std::collections::HashMap;
 
 use crate::api::mdf::Mdf;
-use crate::writer::{MdfWriter, ColumnData};
-use crate::index::MdfIndex;
-use crate::blocks::common::DataType;
-use crate::parsing::decoder::DecodedValue;
-use crate::error::MdfError;
 use crate::block_layout::{BlockInfo, FileLayout, GapInfo, LinkInfo};
+use crate::blocks::common::DataType;
+use crate::error::MdfError;
+use crate::index::MdfIndex;
+use crate::parsing::decoder::DecodedValue;
 use crate::signal::Signal;
-use crate::types::{AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, SourceInfo, TimeRange};
+use crate::types::{
+    AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, SourceInfo, TimeRange,
+};
+use crate::writer::{ColumnData, MdfWriter};
 
 // Base exception for every mf4_rs error.
 create_exception!(mf4_rs, MdfException, pyo3::exceptions::PyException);
@@ -434,9 +436,9 @@ impl PySignal {
     /// MdfException
     ///     If pandas is not installed.
     fn to_series(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let pd = py.import("pandas").map_err(|_| {
-            MdfException::new_err("pandas is not installed; install it to use Signal.to_series()")
-        })?;
+        let pd = py
+            .import("pandas")
+            .map_err(|_| MdfException::new_err("pandas is not installed; install it to use Signal.to_series()"))?;
         let timestamps: PyReadonlyArray1<f64> = self.timestamps.bind(py).extract()?;
         let timestamps = timestamps.as_slice()?;
         let series_class = pd.getattr("Series")?;
@@ -653,13 +655,17 @@ impl PyMDF {
     /// (writing a new one and renaming it) is safe.
     #[staticmethod]
     fn from_file(path: &str) -> PyResult<Self> {
-        Ok(PyMDF { mdf: Box::new(Mdf::from_file(path)?) })
+        Ok(PyMDF {
+            mdf: Box::new(Mdf::from_file(path)?),
+        })
     }
 
     /// Parse an MDF 4 file from a ``bytes`` object.
     #[staticmethod]
     fn from_bytes(data: &Bound<'_, pyo3::types::PyBytes>) -> PyResult<Self> {
-        Ok(PyMDF { mdf: Box::new(Mdf::from_bytes(data.as_bytes().to_vec())?) })
+        Ok(PyMDF {
+            mdf: Box::new(Mdf::from_bytes(data.as_bytes().to_vec())?),
+        })
     }
 
     /// Download an MDF 4 file in full over HTTP(S) and parse it.
@@ -788,7 +794,10 @@ impl PyMDF {
             .raw(raw.unwrap_or(false));
         let signals = py.detach(|| self.mdf.read_many(&names, &options))?;
         let start = self.mdf.start_time_ns();
-        signals.into_iter().map(|signal| PySignal::new(py, signal, start)).collect()
+        signals
+            .into_iter()
+            .map(|signal| PySignal::new(py, signal, start))
+            .collect()
     }
 
     /// Read a numeric channel as a plain numpy ``float64`` array (no
@@ -864,7 +873,9 @@ impl PyMDF {
 
     /// Build a :class:`FileLayout` describing every block in this file.
     fn file_layout(&self) -> PyResult<PyFileLayout> {
-        Ok(PyFileLayout { inner: self.mdf.file_layout()? })
+        Ok(PyFileLayout {
+            inner: self.mdf.file_layout()?,
+        })
     }
 }
 
@@ -900,14 +911,18 @@ impl PyMdfIndex {
     /// Build an index of a local MDF file. The file becomes the ``source``.
     #[staticmethod]
     fn from_file(path: &str) -> PyResult<Self> {
-        Ok(PyMdfIndex { index: MdfIndex::from_file(path)? })
+        Ok(PyMdfIndex {
+            index: MdfIndex::from_file(path)?,
+        })
     }
 
     /// Build an index from a ``bytes`` object holding an MDF file. No source
     /// is attached — call :py:meth:`set_source` before reading values.
     #[staticmethod]
     fn from_bytes(data: &Bound<'_, pyo3::types::PyBytes>) -> PyResult<Self> {
-        Ok(PyMdfIndex { index: MdfIndex::from_bytes(data.as_bytes().to_vec())? })
+        Ok(PyMdfIndex {
+            index: MdfIndex::from_bytes(data.as_bytes().to_vec())?,
+        })
     }
 
     /// Build an index of a remote MDF file, fetching only its metadata with
@@ -930,13 +945,17 @@ impl PyMdfIndex {
     /// source is not part of the JSON — attach one with :py:meth:`set_source`.
     #[staticmethod]
     fn from_json(json: &str) -> PyResult<Self> {
-        Ok(PyMdfIndex { index: MdfIndex::from_json(json)? })
+        Ok(PyMdfIndex {
+            index: MdfIndex::from_json(json)?,
+        })
     }
 
     /// Reload an index from a JSON file written by :py:meth:`save`.
     #[staticmethod]
     fn load(path: &str) -> PyResult<Self> {
-        Ok(PyMdfIndex { index: MdfIndex::load(path)? })
+        Ok(PyMdfIndex {
+            index: MdfIndex::load(path)?,
+        })
     }
 
     /// Serialise the index to a JSON string.
@@ -1100,7 +1119,10 @@ impl PyMdfIndex {
             .raw(raw.unwrap_or(false));
         let signals = py.detach(|| self.index.read_many(&names, &options))?;
         let start = self.index.start_time_ns();
-        signals.into_iter().map(|signal| PySignal::new(py, signal, start)).collect()
+        signals
+            .into_iter()
+            .map(|signal| PySignal::new(py, signal, start))
+            .collect()
     }
 
     /// Read a numeric channel as a plain numpy ``float64`` array (no
@@ -1138,7 +1160,10 @@ impl PyMdfIndex {
     /// records from the ``source``.
     #[pyo3(signature = (name, group=None))]
     fn time_range(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Option<(f64, f64)>> {
-        let range = { let group = group_ref(group); py.detach(|| self.index.time_range(name, group)) }?;
+        let range = {
+            let group = group_ref(group);
+            py.detach(|| self.index.time_range(name, group))
+        }?;
         Ok(time_range_to_py(range))
     }
 
@@ -1150,7 +1175,10 @@ impl PyMdfIndex {
     /// demand.
     #[pyo3(signature = (name, group=None))]
     fn conversion(&self, py: Python, name: &str, group: Option<PyGroup>) -> PyResult<Py<PyAny>> {
-        let info = { let group = group_ref(group); py.detach(|| self.index.conversion(name, group)) }?;
+        let info = {
+            let group = group_ref(group);
+            py.detach(|| self.index.conversion(name, group))
+        }?;
         optional_conversion_to_py(py, info)
     }
 
@@ -1196,7 +1224,9 @@ impl PyMdfIndex {
         record_count: u64,
         group: Option<PyGroup>,
     ) -> PyResult<Vec<(u64, u64)>> {
-        Ok(self.index.byte_ranges_for_records(name, start_record, record_count, group_ref(group))?)
+        Ok(self
+            .index
+            .byte_ranges_for_records(name, start_record, record_count, group_ref(group))?)
     }
 }
 
@@ -1243,7 +1273,7 @@ impl PyMdfWriter {
 /// Coerce one Python value to the `DecodedValue` its channel encodes. The
 /// rules live in the Rust core (`simple::record_value`), shared with wasm.
 fn record_value(value: &Bound<'_, PyAny>, data_type: &DataType, index: usize) -> PyResult<DecodedValue> {
-    use crate::writer::mdf_writer::simple::{record_value, PlainValue};
+    use crate::writer::mdf_writer::simple::{PlainValue, record_value};
     use pyo3::types::{PyBool, PyByteArray, PyBytes, PyFloat, PyString};
 
     let (text, byte_array);
@@ -1281,7 +1311,10 @@ impl PyMdfWriter {
     /// Create a writer for a new file at ``path`` (truncating an existing one).
     #[new]
     fn new(path: &str) -> PyResult<Self> {
-        Ok(PyMdfWriter { writer: Some(MdfWriter::new(path)?), record_types: HashMap::new() })
+        Ok(PyMdfWriter {
+            writer: Some(MdfWriter::new(path)?),
+            record_types: HashMap::new(),
+        })
     }
 
     /// Write the identification and header blocks. Call once, first. The
@@ -1381,7 +1414,9 @@ impl PyMdfWriter {
         default_text: &str,
     ) -> PyResult<()> {
         let pairs: Vec<(i64, &str)> = mapping.iter().map(|(v, t)| (*v, t.as_str())).collect();
-        Ok(self.writer()?.add_value_to_text_conversion(channel_id, &pairs, default_text)?)
+        Ok(self
+            .writer()?
+            .add_value_to_text_conversion(channel_id, &pairs, default_text)?)
     }
 
     /// Embed a file as an attachment and return its index in the reader's
@@ -1410,7 +1445,9 @@ impl PyMdfWriter {
         compress: Option<bool>,
     ) -> PyResult<usize> {
         let data = data.as_bytes();
-        Ok(self.writer()?.add_attachment(file_name, data, mime_type, comment, compress.unwrap_or(false))?)
+        Ok(self
+            .writer()?
+            .add_attachment(file_name, data, mime_type, comment, compress.unwrap_or(false))?)
     }
 
     /// Open the data block of a channel group. Call after all of the group's
@@ -1637,10 +1674,7 @@ pub struct PyGapInfo {
 #[pymethods]
 impl PyGapInfo {
     fn __repr__(&self) -> String {
-        format!(
-            "Gap(0x{:010x}..0x{:010x}, size={})",
-            self.start, self.end, self.size
-        )
+        format!("Gap(0x{:010x}..0x{:010x}, size={})", self.start, self.end, self.size)
     }
 }
 
@@ -1766,12 +1800,7 @@ impl PyFileLayout {
 #[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (input_path, output_path, start_time, end_time))]
-fn cut_mdf_by_time(
-    input_path: &str,
-    output_path: &str,
-    start_time: f64,
-    end_time: f64,
-) -> PyResult<()> {
+fn cut_mdf_by_time(input_path: &str, output_path: &str, start_time: f64, end_time: f64) -> PyResult<()> {
     crate::cut::cut_mdf_by_time(input_path, output_path, start_time, end_time)?;
     Ok(())
 }
@@ -1930,9 +1959,7 @@ fn to_column_oriented(
         share_identical_time: share_identical_time.unwrap_or(defaults.share_identical_time),
         read_chunk_size: read_chunk_size.unwrap_or(defaults.read_chunk_size),
     };
-    let report = py.detach(|| {
-        crate::column::to_column_oriented(input_path, output_path, &options)
-    })?;
+    let report = py.detach(|| crate::column::to_column_oriented(input_path, output_path, &options))?;
     Ok(report.into())
 }
 

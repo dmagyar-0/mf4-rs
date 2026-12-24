@@ -37,7 +37,10 @@ fn write_file(path: &str, start: u64) -> Result<(), MdfError> {
     w.add_channel(&cg, "Value", DataType::FloatLE)?;
     w.start_data_block(&cg)?;
     for i in start..start + 10 {
-        w.write_record(&cg, &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::Float(i as f64)])?;
+        w.write_record(
+            &cg,
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::Float(i as f64)],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()
@@ -75,8 +78,12 @@ fn writer_records_tool_and_version() -> Result<(), MdfError> {
 
 #[test]
 fn cut_and_merge_keep_history_and_add_an_entry() -> Result<(), MdfError> {
-    let (a, b, cut, merged) =
-        (tmp("fh_a.mf4"), tmp("fh_b.mf4"), tmp("fh_cut.mf4"), tmp("fh_merged.mf4"));
+    let (a, b, cut, merged) = (
+        tmp("fh_a.mf4"),
+        tmp("fh_b.mf4"),
+        tmp("fh_cut.mf4"),
+        tmp("fh_merged.mf4"),
+    );
     write_file(&a, 0)?;
     write_file(&b, 10)?;
 
@@ -131,7 +138,11 @@ fn history_link_to_another_block_hides_nothing() -> Result<(), MdfError> {
 
 #[test]
 fn corrupt_history_never_fails_cut_or_layout() -> Result<(), MdfError> {
-    let (src, cut, merged) = (tmp("fh_corrupt.mf4"), tmp("fh_corrupt_cut.mf4"), tmp("fh_corrupt_merged.mf4"));
+    let (src, cut, merged) = (
+        tmp("fh_corrupt.mf4"),
+        tmp("fh_corrupt_cut.mf4"),
+        tmp("fh_corrupt_merged.mf4"),
+    );
 
     // Comment link far out of range: the entry is skipped, nothing panics.
     write_file(&src, 0)?;
@@ -153,7 +164,14 @@ fn corrupt_history_never_fails_cut_or_layout() -> Result<(), MdfError> {
     // A looping chain is copied once.
     write_file(&src, 0)?;
     patch_u64(&src, fh + 24, fh as u64);
-    assert_eq!(FileLayout::from_file(&src)?.blocks.iter().filter(|b| b.block_type == "##FH").count(), 1);
+    assert_eq!(
+        FileLayout::from_file(&src)?
+            .blocks
+            .iter()
+            .filter(|b| b.block_type == "##FH")
+            .count(),
+        1
+    );
     cut_mdf_by_time(&src, &cut, 0.2, 0.5)?;
     assert_eq!(history(&cut).len(), 2);
 

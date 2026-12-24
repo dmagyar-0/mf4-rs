@@ -137,10 +137,20 @@ impl AttachmentBlock {
             )));
         }
         let block_len = 24 + AT_LINKS * 8 + AT_FIXED_DATA + payload.len() as u64;
-        let header = BlockHeader { id: "##AT".to_string(), reserved0: 0, block_len, links_nr: AT_LINKS };
+        let header = BlockHeader {
+            id: "##AT".to_string(),
+            reserved0: 0,
+            block_len,
+            links_nr: AT_LINKS,
+        };
         let mut out = Vec::with_capacity(block_len as usize);
         out.extend_from_slice(&header.to_bytes()?);
-        for link in [self.next_at_addr, self.file_name_addr, self.mime_type_addr, self.comment_addr] {
+        for link in [
+            self.next_at_addr,
+            self.file_name_addr,
+            self.mime_type_addr,
+            self.comment_addr,
+        ] {
             out.extend_from_slice(&link.to_le_bytes());
         }
         out.extend_from_slice(&self.flags.to_le_bytes());

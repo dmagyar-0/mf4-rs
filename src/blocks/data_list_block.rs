@@ -5,8 +5,8 @@ use crate::error::MdfError;
 /// DLBLOCK: Data List Block (ordered list of data blocks for signal/reduction)
 pub struct DataListBlock {
     pub header: BlockHeader,
-    pub next: u64,             // link to next DLBLOCK
-    pub data_links: Vec<u64>,  // list of offsets to DT/RD/DV/RV/SDBLOCKs
+    pub next: u64,            // link to next DLBLOCK
+    pub data_links: Vec<u64>, // list of offsets to DT/RD/DV/RV/SDBLOCKs
     pub flags: u8,
     pub reserved1: [u8; 3],
     pub data_block_nr: u32,
@@ -22,7 +22,6 @@ impl BlockParse<'_> for DataListBlock {
     /// validates the minimum size based on the number of links declared in the
     /// header and reads all additional fields.
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-
         let header = Self::parse_header(bytes)?;
 
         // A DLBLOCK always carries at least the 'next' link. links_nr == 0
@@ -41,27 +40,28 @@ impl BlockParse<'_> for DataListBlock {
             return Err(MdfError::TooShortBuffer {
                 actual: bytes.len(),
                 expected: usize::try_from(min_len_u64).unwrap_or(usize::MAX),
-                file: file!(), line: line!(),
+                file: file!(),
+                line: line!(),
             });
         }
         // Parse links: first is 'next', then data links
         let mut off = 24;
-        let next = u64::from_le_bytes(bytes[off..off+8].try_into().unwrap());
+        let next = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
         off += 8;
 
         // Remaining links all point to data blocks
         let link_count = header.links_nr as usize;
         let mut data_links = Vec::with_capacity(link_count - 1);
         for _ in 1..link_count {
-            let l = u64::from_le_bytes(bytes[off..off+8].try_into().unwrap());
+            let l = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
             data_links.push(l);
             off += 8;
         }
         let flags = bytes[off];
         off += 1;
-        let reserved1 = [bytes[off], bytes[off+1], bytes[off+2]];
+        let reserved1 = [bytes[off], bytes[off + 1], bytes[off + 2]];
         off += 3;
-        let data_block_nr = u32::from_le_bytes(bytes[off..off+4].try_into().unwrap());
+        let data_block_nr = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         off += 4;
 
         let (data_block_len, offsets) = if flags & 1 != 0 {
@@ -69,10 +69,11 @@ impl BlockParse<'_> for DataListBlock {
                 return Err(MdfError::TooShortBuffer {
                     actual: bytes.len(),
                     expected: off + 8,
-                    file: file!(), line: line!(),
+                    file: file!(),
+                    line: line!(),
                 });
             }
-            let len = u64::from_le_bytes(bytes[off..off+8].try_into().unwrap());
+            let len = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
             (Some(len), None)
         } else {
             // Check the length BEFORE allocating, so a bogus data_block_nr
@@ -82,19 +83,29 @@ impl BlockParse<'_> for DataListBlock {
                 return Err(MdfError::TooShortBuffer {
                     actual: bytes.len(),
                     expected: usize::try_from(needed).unwrap_or(usize::MAX),
-                    file: file!(), line: line!(),
+                    file: file!(),
+                    line: line!(),
                 });
             }
             let mut offs = Vec::with_capacity(data_block_nr as usize);
             for _ in 0..data_block_nr {
-                let o = u64::from_le_bytes(bytes[off..off+8].try_into().unwrap());
+                let o = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
                 offs.push(o);
                 off += 8;
             }
             (None, Some(offs))
         };
 
-        Ok(DataListBlock { header, next, data_links, flags, reserved1, data_block_nr, data_block_len, offsets })
+        Ok(DataListBlock {
+            header,
+            next,
+            data_links,
+            flags,
+            reserved1,
+            data_block_nr,
+            data_block_len,
+            offsets,
+        })
     }
 }
 
@@ -172,9 +183,10 @@ impl DataListBlock {
     /// The binary representation of the block or an [`MdfError`] on failure.
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         if self.header.id != "##DL" {
-            return Err(MdfError::BlockSerializationError(
-                format!("DataListBlock must have ID '##DL', found '{}'", self.header.id)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "DataListBlock must have ID '##DL', found '{}'",
+                self.header.id
+            )));
         }
 
         let links_nr = self.data_links.len() as u64 + 1;
@@ -186,14 +198,16 @@ impl DataListBlock {
         let block_len = 24 + links_nr * 8 + extra as u64;
 
         if self.header.links_nr != links_nr {
-            return Err(MdfError::BlockSerializationError(
-                format!("DataListBlock links_nr mismatch: header {} vs actual {}", self.header.links_nr, links_nr)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "DataListBlock links_nr mismatch: header {} vs actual {}",
+                self.header.links_nr, links_nr
+            )));
         }
         if self.header.block_len != block_len {
-            return Err(MdfError::BlockSerializationError(
-                format!("DataListBlock block_len mismatch: header {} vs actual {}", self.header.block_len, block_len)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "DataListBlock block_len mismatch: header {} vs actual {}",
+                self.header.block_len, block_len
+            )));
         }
 
         let mut buf = Vec::with_capacity(block_len as usize);

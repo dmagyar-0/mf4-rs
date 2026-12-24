@@ -8,42 +8,42 @@
 // native build reports code that is unused everywhere.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+pub(crate) mod attachment;
+pub mod block_layout;
 pub mod blocks;
-pub mod error;
-pub mod writer;
+pub mod column;
 /// File-cutting utilities (native only; not available on `wasm32-unknown-unknown`).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cut;
+pub mod error;
+pub(crate) mod fragments;
+pub mod index;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mapping;
 /// File-merging utilities (native only; not available on `wasm32-unknown-unknown`).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod merge;
-pub mod index;
-pub(crate) mod attachment;
-pub(crate) mod fragments;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod mapping;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod output_file;
 pub mod signal;
 pub mod types;
-pub mod block_layout;
-pub mod column;
+pub mod writer;
 
 pub mod parsing {
     pub mod decoder;
     pub mod mdf_file;
+    pub mod raw_channel;
     pub mod raw_channel_group;
     pub mod raw_data_group;
-    pub mod raw_channel;
-    pub mod source_info;
     pub(crate) mod reader_walk;
     pub(crate) mod record_stream;
+    pub mod source_info;
 }
 
 pub mod api {
-    pub mod mdf;
-    pub mod channel_group;
     pub mod channel;
+    pub mod channel_group;
+    pub mod mdf;
 }
 
 // ---------------------------------------------------------------------------

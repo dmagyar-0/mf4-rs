@@ -8,11 +8,10 @@ use crate::parsing::record_stream::{RecordCursor, VlsdStream};
 /// A channel with lazy access to its raw record bytes (fixed-length or VLSD).
 #[derive(Debug)]
 pub struct RawChannel {
-    pub block:  ChannelBlock,
+    pub block: ChannelBlock,
 }
 
 impl<'a> RawChannel {
-
     /// Return an iterator over raw record bytes for this channel.
     ///
     /// The iterator yields one `Result` per record:
@@ -95,9 +94,9 @@ impl<'a> RawChannel {
                 ));
             }
         };
-        let record_id_len       = data_group.block.record_id_len as usize;
-        let sample_byte_len     = channel_group.block.samples_byte_nr as usize;
-        let record_size         = record_id_len + sample_byte_len + invalidation_bytes;
+        let record_id_len = data_group.block.record_id_len as usize;
+        let sample_byte_len = channel_group.block.samples_byte_nr as usize;
+        let record_size = record_id_len + sample_byte_len + invalidation_bytes;
 
         // A record size of zero (malformed channel group) would make the
         // chunking below divide by zero / panic — there are no records.
@@ -144,7 +143,6 @@ impl<'a> RawChannel {
         Ok(Box::new(iter))
     }
 }
-
 
 /// `RawChannel::records` hands out slices of the file, which compressed
 /// data is not.

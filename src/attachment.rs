@@ -5,10 +5,8 @@ use std::collections::HashSet;
 
 use md5::{Digest, Md5};
 
-use crate::blocks::attachment_block::{
-    AttachmentBlock, AT_FLAG_COMPRESSED, AT_FLAG_EMBEDDED, AT_FLAG_MD5_VALID,
-};
-use crate::blocks::common::{read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::attachment_block::{AT_FLAG_COMPRESSED, AT_FLAG_EMBEDDED, AT_FLAG_MD5_VALID, AttachmentBlock};
+use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
 use crate::error::MdfError;
 use crate::index::{ByteRangeReader, IndexedAttachment};
 use crate::types::AttachmentInfo;
@@ -36,11 +34,7 @@ where
 /// [`walk`], keeping the attachments read before a broken block: the list,
 /// and the error that stopped the walk, if any. Index builds use this so a
 /// corrupt attachment chain never makes the rest of the file unreadable.
-pub(crate) fn walk_lenient<R>(
-    reader: &mut R,
-    first: u64,
-    file_size: u64,
-) -> (Vec<IndexedAttachment>, Option<MdfError>)
+pub(crate) fn walk_lenient<R>(reader: &mut R, first: u64, file_size: u64) -> (Vec<IndexedAttachment>, Option<MdfError>)
 where
     R: ByteRangeReader<Error = MdfError>,
 {
@@ -49,12 +43,7 @@ where
     (out, error)
 }
 
-fn walk_into<R>(
-    reader: &mut R,
-    first: u64,
-    file_size: u64,
-    out: &mut Vec<IndexedAttachment>,
-) -> Result<(), MdfError>
+fn walk_into<R>(reader: &mut R, first: u64, file_size: u64, out: &mut Vec<IndexedAttachment>) -> Result<(), MdfError>
 where
     R: ByteRangeReader<Error = MdfError>,
 {
@@ -83,7 +72,10 @@ where
         };
         let header = BlockHeader::from_bytes(&head)?;
         if header.id != AttachmentBlock::ID {
-            return Err(MdfError::BlockIDError { actual: header.id, expected: AttachmentBlock::ID.to_string() });
+            return Err(MdfError::BlockIDError {
+                actual: header.id,
+                expected: AttachmentBlock::ID.to_string(),
+            });
         }
         if header.links_nr > MAX_AT_LINKS {
             return Err(MdfError::BlockSerializationError(format!(
@@ -111,7 +103,10 @@ where
             embedded_size: if block.is_embedded() { block.embedded_size } else { 0 },
             md5: block.has_md5().then(|| hex(&block.md5)),
         };
-        out.push(IndexedAttachment { info, data_offset: addr + block.payload_offset() });
+        out.push(IndexedAttachment {
+            info,
+            data_offset: addr + block.payload_offset(),
+        });
         addr = block.next_at_addr;
     }
     Ok(())
@@ -191,7 +186,11 @@ pub(crate) fn decode(info: &AttachmentInfo, stored: Vec<u8>) -> Result<Vec<u8>, 
 /// An `##AT` block (links left at 0) and its payload for embedding `data`,
 /// zlib-compressed when `compress`, with a valid MD5 checksum.
 pub(crate) fn encode(data: &[u8], compress: bool) -> (AttachmentBlock, Vec<u8>) {
-    let payload = if compress { miniz_oxide::deflate::compress_to_vec_zlib(data, 6) } else { data.to_vec() };
+    let payload = if compress {
+        miniz_oxide::deflate::compress_to_vec_zlib(data, 6)
+    } else {
+        data.to_vec()
+    };
     let mut flags = AT_FLAG_EMBEDDED | AT_FLAG_MD5_VALID;
     if compress {
         flags |= AT_FLAG_COMPRESSED;

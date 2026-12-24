@@ -7,8 +7,8 @@ use crate::index::{BorrowedSliceReader, ByteRangeReader, IndexedAttachment};
 use crate::parsing::mdf_file::MdfFile;
 use crate::signal::Signal;
 use crate::types::{
-    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo, ConversionInfo,
-    GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
+    AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
+    logical_group_members, merge_group_infos, resolve_records, search_time_window,
 };
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -54,10 +54,17 @@ impl Lookup {
             }
         }
         let has_master = |g: &ChannelGroup<'_>| {
-            g.raw_channel_group().raw_channels.iter().any(|c| matches!(c.block.channel_type, 2 | 3))
+            g.raw_channel_group()
+                .raw_channels
+                .iter()
+                .any(|c| matches!(c.block.channel_type, 2 | 3))
         };
-        let by_addr: HashMap<u64, usize> =
-            groups.iter().enumerate().rev().map(|(i, g)| (g.raw_channel_group().addr, i)).collect();
+        let by_addr: HashMap<u64, usize> = groups
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, g)| (g.raw_channel_group().addr, i))
+            .collect();
         let time_groups = (0..groups.len())
             .map(|i| {
                 if has_master(&groups[i]) {
@@ -67,7 +74,10 @@ impl Lookup {
                 if target == 0 {
                     return None;
                 }
-                by_addr.get(&target).copied().filter(|&m| m != i && has_master(&groups[m]))
+                by_addr
+                    .get(&target)
+                    .copied()
+                    .filter(|&m| m != i && has_master(&groups[m]))
             })
             .collect();
         let group_names: Vec<Option<Option<String>>> = groups.iter().map(|g| g.name().ok()).collect();
@@ -77,8 +87,10 @@ impl Lookup {
             true => None,
             false => c.name().ok().filter(|name| budget.texts([name, &None, &None]).is_ok()),
         };
-        let channel_names: Vec<Vec<Option<Option<String>>>> =
-            groups.iter().map(|g| g.channels().iter().map(&mut name_of).collect()).collect();
+        let channel_names: Vec<Vec<Option<Option<String>>>> = groups
+            .iter()
+            .map(|g| g.channels().iter().map(&mut name_of).collect())
+            .collect();
 
         let mut groups_by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (g, name) in group_names.iter().enumerate() {
@@ -170,13 +182,19 @@ impl Mdf {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(path: &str) -> Result<Self, MdfError> {
         let raw = MdfFile::parse_from_file(path)?;
-        Ok(Mdf { raw, lookup: OnceLock::new() })
+        Ok(Mdf {
+            raw,
+            lookup: OnceLock::new(),
+        })
     }
 
     /// Parse an MDF 4 file from an owned byte buffer.
     pub fn from_bytes(data: Vec<u8>) -> Result<Self, MdfError> {
         let raw = MdfFile::parse_from_bytes(data)?;
-        Ok(Mdf { raw, lookup: OnceLock::new() })
+        Ok(Mdf {
+            raw,
+            lookup: OnceLock::new(),
+        })
     }
 
     /// Download an MDF 4 file in full over HTTP(S) and parse it.
@@ -194,7 +212,10 @@ impl Mdf {
     /// Metadata of every channel group, in file order.
     pub fn groups(&self) -> Result<Vec<GroupInfo>, MdfError> {
         let mut budget = CopyBudget::new(self.raw.mmap.len() as u64);
-        self.channel_groups().iter().map(|g| g.info_within(&mut budget)).collect()
+        self.channel_groups()
+            .iter()
+            .map(|g| g.info_within(&mut budget))
+            .collect()
     }
 
     /// Metadata of the first channel group named `name`, or `None`.
@@ -210,9 +231,15 @@ impl Mdf {
         let Some(first) = names.iter().position(|n| *n == Some(name)) else {
             return Ok(None);
         };
-        let channel_counts: Vec<usize> = groups.iter().map(|g| g.raw_channel_group().raw_channels.len()).collect();
+        let channel_counts: Vec<usize> = groups
+            .iter()
+            .map(|g| g.raw_channel_group().raw_channels.len())
+            .collect();
         let members = logical_group_members(&names, &self.lookup().time_groups, &channel_counts, first);
-        let infos = members.iter().map(|&m| groups[m].info()).collect::<Result<Vec<_>, _>>()?;
+        let infos = members
+            .iter()
+            .map(|&m| groups[m].info())
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(merge_group_infos(groups[first].info()?, infos)))
     }
 
@@ -247,11 +274,7 @@ impl Mdf {
     /// if the file header does not record one.
     pub fn start_time_ns(&self) -> Option<u64> {
         let abs_time = self.raw.header.abs_time;
-        if abs_time == 0 {
-            None
-        } else {
-            Some(abs_time)
-        }
+        if abs_time == 0 { None } else { Some(abs_time) }
     }
 
     // ----- data -----------------------------------------------------------
@@ -332,8 +355,7 @@ impl Mdf {
         let prepared = channel.prepare(raw)?;
         let master_prepared = master.as_ref().map(|m| m.prepare(false)).transpose()?;
         let name = channel.name()?.unwrap_or_default();
-        let (start, count) =
-            Self::record_window(channel, &name, &prepared, master_prepared.as_ref(), raw, window)?;
+        let (start, count) = Self::record_window(channel, &name, &prepared, master_prepared.as_ref(), raw, window)?;
         let values = prepared.decoded(start, start + count)?;
         let timestamps = match (&master, &master_prepared) {
             (Some(m), Some(mp)) if mp.record_count() > 0 => {
@@ -354,7 +376,12 @@ impl Mdf {
             }
             _ => Vec::new(),
         };
-        Ok(Signal { name, unit: channel.unit()?, timestamps, values })
+        Ok(Signal {
+            name,
+            unit: channel.unit()?,
+            timestamps,
+            values,
+        })
     }
 
     /// Records `(start, count)` a window selects in `channel` (prepared as
@@ -432,14 +459,17 @@ impl Mdf {
             None => {
                 return Err(MdfError::InvalidArgument(format!(
                     "channel '{name}' has no master (time) channel"
-                )))
+                )));
             }
         };
         let n = axis.record_count();
         if n == 0 {
             return Ok(None);
         }
-        Ok(Some(TimeRange { start: axis.value_at(0)?, end: axis.value_at(n - 1)? }))
+        Ok(Some(TimeRange {
+            start: axis.value_at(0)?,
+            end: axis.value_at(n - 1)?,
+        }))
     }
 
     /// The conversion `read` / `values` apply to channel `name`, fully
@@ -463,14 +493,18 @@ impl Mdf {
     pub fn attachment_data(&self, index: usize) -> Result<Vec<u8>, MdfError> {
         let entries = self.attachment_entries()?;
         let entry = crate::attachment::embedded(&entries, index)?;
-        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let mut reader = BorrowedSliceReader {
+            data: &self.raw.mmap[..],
+        };
         let stored = reader.read_range(entry.data_offset, entry.info.embedded_size)?;
         crate::attachment::decode(&entry.info, stored)
     }
 
     /// Every attachment with the location of its data.
     pub(crate) fn attachment_entries(&self) -> Result<Vec<IndexedAttachment>, MdfError> {
-        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let mut reader = BorrowedSliceReader {
+            data: &self.raw.mmap[..],
+        };
         let file_size = self.raw.mmap.len() as u64;
         crate::attachment::walk(&mut reader, self.raw.header.first_attachment_addr, file_size)
     }
@@ -478,7 +512,9 @@ impl Mdf {
     /// [`attachment_entries`](Self::attachment_entries), keeping what was
     /// read before a broken block (for index builds).
     pub(crate) fn attachment_entries_lenient(&self) -> (Vec<IndexedAttachment>, Option<MdfError>) {
-        let mut reader = BorrowedSliceReader { data: &self.raw.mmap[..] };
+        let mut reader = BorrowedSliceReader {
+            data: &self.raw.mmap[..],
+        };
         let file_size = self.raw.mmap.len() as u64;
         crate::attachment::walk_lenient(&mut reader, self.raw.header.first_attachment_addr, file_size)
     }
@@ -517,7 +553,9 @@ impl Mdf {
     /// `group` to look only in the group(s) with that name, or in the group at
     /// that position (see [`GroupRef`]).
     pub fn find_channel(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<Channel<'_>>, MdfError> {
-        Ok(self.find(name, &group.into())?.map(|(g, ci)| g.channels().swap_remove(ci)))
+        Ok(self
+            .find(name, &group.into())?
+            .map(|(g, ci)| g.channels().swap_remove(ci)))
     }
 
     /// First `(group, channel position)` matching `name`. With `group`, every

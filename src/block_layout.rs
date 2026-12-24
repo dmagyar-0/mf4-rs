@@ -17,15 +17,15 @@ use crate::blocks::attachment_block::AttachmentBlock;
 use crate::blocks::channel_array_block::ChannelArrayBlock;
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse, CopyBudget};
+use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, bytes_from, read_string_block, slice_at};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::data_list_block::DataListBlock;
-use crate::blocks::dz_block::{DzInfo, HeaderListBlock, DZ_HEADER_LEN};
-use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::dz_block::{DZ_HEADER_LEN, DzInfo, HeaderListBlock};
 use crate::blocks::file_history_block::FileHistoryBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
+use crate::blocks::list_data_block::ListDataBlock;
 use crate::blocks::metadata_block::MetadataBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::blocks::text_block::TextBlock;
@@ -118,11 +118,7 @@ impl FileLayout {
             "{:<12}  {:<12}  {:>10}  {:<6}  description",
             "offset", "end", "size", "type"
         );
-        let _ = writeln!(
-            out,
-            "{:-<12}  {:-<12}  {:->10}  {:-<6}  {:-<60}",
-            "", "", "", "", ""
-        );
+        let _ = writeln!(out, "{:-<12}  {:-<12}  {:->10}  {:-<6}  {:-<60}", "", "", "", "", "");
         for b in &self.blocks {
             let _ = writeln!(
                 out,
@@ -138,11 +134,7 @@ impl FileLayout {
             let _ = writeln!(out);
             let _ = writeln!(out, "Unreferenced byte ranges (gaps):");
             for g in &self.gaps {
-                let _ = writeln!(
-                    out,
-                    "  0x{:010x} .. 0x{:010x}  ({} bytes)",
-                    g.start, g.end, g.size
-                );
+                let _ = writeln!(out, "  0x{:010x} .. 0x{:010x}  ({} bytes)", g.start, g.end, g.size);
             }
         }
 
@@ -152,21 +144,13 @@ impl FileLayout {
             if b.links.is_empty() {
                 continue;
             }
-            let _ = writeln!(
-                out,
-                "  {} @ 0x{:010x} ({})",
-                b.block_type, b.offset, b.description
-            );
+            let _ = writeln!(out, "  {} @ 0x{:010x} ({})", b.block_type, b.offset, b.description);
             for link in &b.links {
                 if link.target == 0 {
                     let _ = writeln!(out, "    {:<28} -> (null)", link.name);
                 } else {
                     let type_label = link.target_type.as_deref().unwrap_or("?");
-                    let _ = writeln!(
-                        out,
-                        "    {:<28} -> 0x{:010x} ({})",
-                        link.name, link.target, type_label
-                    );
+                    let _ = writeln!(out, "    {:<28} -> 0x{:010x} ({})", link.name, link.target, type_label);
                 }
             }
         }
@@ -175,8 +159,7 @@ impl FileLayout {
 
     /// Render the link graph as an indented tree starting at `##ID`.
     pub fn to_tree(&self) -> String {
-        let by_offset: HashMap<u64, &BlockInfo> =
-            self.blocks.iter().map(|b| (b.offset, b)).collect();
+        let by_offset: HashMap<u64, &BlockInfo> = self.blocks.iter().map(|b| (b.offset, b)).collect();
         let mut out = String::new();
         let mut visited = HashSet::new();
         if let Some(root) = by_offset.get(&0) {
@@ -194,8 +177,7 @@ impl FileLayout {
 
     /// Serialize the layout to a pretty JSON string.
     pub fn to_json(&self) -> Result<String, MdfError> {
-        serde_json::to_string_pretty(self)
-            .map_err(|e| MdfError::BlockSerializationError(format!("layout JSON: {e}")))
+        serde_json::to_string_pretty(self).map_err(|e| MdfError::BlockSerializationError(format!("layout JSON: {e}")))
     }
 
     /// Write the text listing to `path`.
@@ -558,8 +540,7 @@ impl<'a> Walker<'a> {
         let mut cg_addr = dg.first_cg_addr;
         let mut cg_count = 0;
         while cg_addr != 0 {
-            let (next, record_size, inval) =
-                self.walk_channel_group(cg_addr, dg.record_id_len)?;
+            let (next, record_size, inval) = self.walk_channel_group(cg_addr, dg.record_id_len)?;
             if cg_count == 0 {
                 first_cg_record_size = Some(record_size);
                 first_cg_invalidation = inval;
@@ -580,11 +561,7 @@ impl<'a> Walker<'a> {
         Ok(dg.next_dg_addr)
     }
 
-    fn walk_channel_group(
-        &mut self,
-        offset: u64,
-        record_id_len: u8,
-    ) -> Result<(u64, usize, u32), MdfError> {
+    fn walk_channel_group(&mut self, offset: u64, record_id_len: u8) -> Result<(u64, usize, u32), MdfError> {
         if !self.visited.insert(offset) {
             return Ok((0, 0, 0));
         }
@@ -615,12 +592,7 @@ impl<'a> Walker<'a> {
             block_type: "##CG".to_string(),
             description: format!(
                 "Channel Group #{} (cycles={}, record={}B = {}B data + {}B inval + {}B record_id)",
-                index,
-                cg.cycles_nr,
-                record_size,
-                cg.samples_byte_nr,
-                cg.invalidation_bytes_nr,
-                record_id_len
+                index, cg.cycles_nr, record_size, cg.samples_byte_nr, cg.invalidation_bytes_nr, record_id_len
             ),
             links,
             extra: Some(format!("flags=0x{:04x}, record_id={}", cg.flags, cg.record_id)),
@@ -677,14 +649,7 @@ impl<'a> Walker<'a> {
             block_type: "##CN".to_string(),
             description: format!(
                 "Channel #{} '{}' (ch_type={}, sync={}, dtype={:?}, {}b @ byte={} bit={})",
-                index,
-                name,
-                cn.channel_type,
-                cn.sync_type,
-                cn.data_type,
-                cn.bit_count,
-                cn.byte_offset,
-                cn.bit_offset
+                index, name, cn.channel_type, cn.sync_type, cn.data_type, cn.bit_count, cn.byte_offset, cn.bit_offset
             ),
             links,
             extra: Some(format!(
@@ -768,7 +733,11 @@ impl<'a> Walker<'a> {
         // A `##CA` the readers cannot parse leaves its channel unexpanded
         // there; here it stays unlisted (its bytes show up as a gap) rather
         // than failing the whole layout.
-        let Some(ca) = self.bytes_at(offset, 24).ok().and_then(|b| ChannelArrayBlock::from_bytes(b).ok()) else {
+        let Some(ca) = self
+            .bytes_at(offset, 24)
+            .ok()
+            .and_then(|b| ChannelArrayBlock::from_bytes(b).ok())
+        else {
             return Ok(());
         };
         let size = ca.header.block_len;
@@ -946,18 +915,19 @@ impl<'a> Walker<'a> {
             other => {
                 // Unrecognised data block id - record it flat.
                 if self.visited.insert(offset)
-                                && let Ok(block) = self.bytes_at(offset, 24) {
-                        let header = BlockHeader::from_bytes(block)?;
-                        self.blocks.push(BlockInfo {
-                            offset,
-                            end_offset: offset.saturating_add(header.block_len),
-                            size: header.block_len,
-                            block_type: other.to_string(),
-                            description: "Unknown data block".to_string(),
-                            links: Vec::new(),
-                            extra: None,
-                        });
-                    }
+                    && let Ok(block) = self.bytes_at(offset, 24)
+                {
+                    let header = BlockHeader::from_bytes(block)?;
+                    self.blocks.push(BlockInfo {
+                        offset,
+                        end_offset: offset.saturating_add(header.block_len),
+                        size: header.block_len,
+                        block_type: other.to_string(),
+                        description: "Unknown data block".to_string(),
+                        links: Vec::new(),
+                        extra: None,
+                    });
+                }
             }
         }
         Ok(0)
@@ -1091,7 +1061,11 @@ impl<'a> Walker<'a> {
         let desc = format!(
             "List Data ({} data blocks{}{})",
             ld.data_links.len(),
-            if ld.has_invalidation() { " + invalidation blocks" } else { "" },
+            if ld.has_invalidation() {
+                " + invalidation blocks"
+            } else {
+                ""
+            },
             match ld.equal_sample_count {
                 Some(n) => format!(", equal_samples={}", n),
                 None => String::new(),

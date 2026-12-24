@@ -1,23 +1,29 @@
+use super::linear::extract_numeric;
+use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
-use crate::blocks::common::{bytes_from, read_string_block, slice_at, BlockHeader, BlockParse};
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
-use super::linear::extract_numeric;
 
 /// Given `cc_val = [min0, max0, min1, max1, …]`, return the first index where
 /// `raw` falls into `[min_i, max_i]`.
 /// If no range matches, returns `n` (the default index).
 pub fn find_range_to_text_index(cc_val: &[f64], raw: f64, inclusive_upper: bool) -> usize {
     let len = cc_val.len();
-    if len < 2 || !len.is_multiple_of(2) { return 0; }
+    if len < 2 || !len.is_multiple_of(2) {
+        return 0;
+    }
     let n = len / 2;
     for i in 0..n {
-        let min = cc_val[2*i];
-        let max = cc_val[2*i + 1];
+        let min = cc_val[2 * i];
+        let max = cc_val[2 * i + 1];
         if inclusive_upper {
-            if raw >= min && raw <= max { return i; }
+            if raw >= min && raw <= max {
+                return i;
+            }
         } else {
-            if raw >= min && raw <  max { return i; }
+            if raw >= min && raw < max {
+                return i;
+            }
         }
     }
     n
@@ -59,8 +65,15 @@ pub(super) fn nested_at(file_data: &[u8], link: u64) -> Result<ConversionBlock, 
     Ok(nested)
 }
 
-pub fn apply_value_to_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
-    let raw = match extract_numeric(&value) { Some(x) => x, None => return Ok(value) };
+pub fn apply_value_to_text(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
+    let raw = match extract_numeric(&value) {
+        Some(x) => x,
+        None => return Ok(value),
+    };
     let matched = block.cc_val.iter().position(|&k| k == raw);
     let is_match = matched.is_some();
     // On no match, fall through to the default entry (index cc_val.len()).
@@ -76,10 +89,9 @@ pub fn apply_value_to_text(block: &ConversionBlock, value: DecodedValue, file_da
     }
 
     // If no match found and we have a default conversion, use it
-    if !is_match
-        && let Some(default_conversion) = block.get_default_conversion() {
-            return default_conversion.apply_decoded(value, &[]);
-        }
+    if !is_match && let Some(default_conversion) = block.get_default_conversion() {
+        return default_conversion.apply_decoded(value, &[]);
+    }
 
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
     let link = *block.cc_ref.get(idx).unwrap_or(&0);
@@ -100,8 +112,15 @@ pub fn apply_value_to_text(block: &ConversionBlock, value: DecodedValue, file_da
     apply_unresolved_reference(block, link, value, file_data)
 }
 
-pub fn apply_range_to_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
-    let raw = match extract_numeric(&value) { Some(x) => x, None => return Ok(value) };
+pub fn apply_range_to_text(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
+    let raw = match extract_numeric(&value) {
+        Some(x) => x,
+        None => return Ok(value),
+    };
     let inclusive_upper = matches!(value, DecodedValue::UnsignedInteger(_) | DecodedValue::SignedInteger(_));
     let idx = find_range_to_text_index(&block.cc_val, raw, inclusive_upper);
     let n_ranges = block.cc_val.len() / 2;
@@ -117,10 +136,9 @@ pub fn apply_range_to_text(block: &ConversionBlock, value: DecodedValue, file_da
     }
 
     // If no range matched (idx == n_ranges) and we have a default conversion, use it
-    if !is_match
-        && let Some(default_conversion) = block.get_default_conversion() {
-            return default_conversion.apply_decoded(value, &[]);
-        }
+    if !is_match && let Some(default_conversion) = block.get_default_conversion() {
+        return default_conversion.apply_decoded(value, &[]);
+    }
 
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
     let link = *block.cc_ref.get(idx).unwrap_or(&0);
@@ -141,23 +159,31 @@ pub fn apply_range_to_text(block: &ConversionBlock, value: DecodedValue, file_da
     apply_unresolved_reference(block, link, value, file_data)
 }
 
-pub fn apply_text_to_value(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
-    let input = match value { DecodedValue::String(s) => s, other => return Ok(other) };
+pub fn apply_text_to_value(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
+    let input = match value {
+        DecodedValue::String(s) => s,
+        other => return Ok(other),
+    };
     let n = block.cc_ref.len();
-    
+
     // First try to use resolved data if available.
     // Iterate in cc_ref index order (0..n) so the FIRST matching reference
     // wins deterministically (the HashMap has arbitrary iteration order).
     if let Some(resolved_texts) = &block.resolved_texts {
         for i in 0..n {
             if let Some(resolved_text) = resolved_texts.get(&i)
-                && input == *resolved_text {
-                    if i < block.cc_val.len() {
-                        return Ok(DecodedValue::Float(block.cc_val[i]));
-                    } else {
-                        return Ok(DecodedValue::Unknown);
-                    }
+                && input == *resolved_text
+            {
+                if i < block.cc_val.len() {
+                    return Ok(DecodedValue::Float(block.cc_val[i]));
+                } else {
+                    return Ok(DecodedValue::Unknown);
                 }
+            }
         }
         // If we have resolved texts but no match found, return default or unknown
         if block.cc_val.len() > n {
@@ -166,19 +192,22 @@ pub fn apply_text_to_value(block: &ConversionBlock, value: DecodedValue, file_da
             return Ok(DecodedValue::Unknown);
         }
     }
-    
+
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
     for i in 0..n {
         let link = block.cc_ref[i];
-        if link == 0 { continue; }
+        if link == 0 {
+            continue;
+        }
         if let Some(key_str) = read_string_block(file_data, link)?
-            && input == key_str {
-                if i < block.cc_val.len() {
-                    return Ok(DecodedValue::Float(block.cc_val[i]));
-                } else {
-                    return Ok(DecodedValue::Unknown);
-                }
+            && input == key_str
+        {
+            if i < block.cc_val.len() {
+                return Ok(DecodedValue::Float(block.cc_val[i]));
+            } else {
+                return Ok(DecodedValue::Unknown);
             }
+        }
     }
     if block.cc_val.len() > n {
         Ok(DecodedValue::Float(block.cc_val[n]))
@@ -187,24 +216,32 @@ pub fn apply_text_to_value(block: &ConversionBlock, value: DecodedValue, file_da
     }
 }
 
-pub fn apply_text_to_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
-    let input = match value { DecodedValue::String(s) => s, other => return Ok(other) };
+pub fn apply_text_to_text(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
+    let input = match value {
+        DecodedValue::String(s) => s,
+        other => return Ok(other),
+    };
     let pairs = block.cc_ref.len().saturating_sub(1) / 2;
-    
+
     // First try to use resolved data if available
     if let Some(resolved_texts) = &block.resolved_texts {
         for i in 0..pairs {
             let key_idx = 2 * i;
             let output_idx = 2 * i + 1;
-            
+
             if let Some(key_str) = resolved_texts.get(&key_idx)
-                && *key_str == input {
-                    return if let Some(output_str) = resolved_texts.get(&output_idx) {
-                        Ok(DecodedValue::String(output_str.clone()))
-                    } else {
-                        Ok(DecodedValue::String(input))
-                    };
-                }
+                && *key_str == input
+            {
+                return if let Some(output_str) = resolved_texts.get(&output_idx) {
+                    Ok(DecodedValue::String(output_str.clone()))
+                } else {
+                    Ok(DecodedValue::String(input))
+                };
+            }
         }
         // Default case with resolved texts
         let default_idx = 2 * pairs;
@@ -214,24 +251,29 @@ pub fn apply_text_to_text(block: &ConversionBlock, value: DecodedValue, file_dat
             return Ok(DecodedValue::String(input));
         }
     }
-    
+
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
     for i in 0..pairs {
-        let key_link = block.cc_ref[2*i];
-        let output_link = block.cc_ref[2*i + 1];
+        let key_link = block.cc_ref[2 * i];
+        let output_link = block.cc_ref[2 * i + 1];
         if let Some(key_str) = read_string_block(file_data, key_link)?
-            && key_str == input {
-                return if output_link == 0 {
-                    Ok(DecodedValue::String(input))
-                } else {
-                    Ok(read_string_block(file_data, output_link)?.map(DecodedValue::String).unwrap_or(DecodedValue::String(input)))
-                };
-            }
+            && key_str == input
+        {
+            return if output_link == 0 {
+                Ok(DecodedValue::String(input))
+            } else {
+                Ok(read_string_block(file_data, output_link)?
+                    .map(DecodedValue::String)
+                    .unwrap_or(DecodedValue::String(input)))
+            };
+        }
     }
-    let default_link = *block.cc_ref.get(2*pairs).unwrap_or(&0);
+    let default_link = *block.cc_ref.get(2 * pairs).unwrap_or(&0);
     if default_link == 0 {
         Ok(DecodedValue::String(input))
     } else {
-        Ok(read_string_block(file_data, default_link)?.map(DecodedValue::String).unwrap_or(DecodedValue::String(input)))
+        Ok(read_string_block(file_data, default_link)?
+            .map(DecodedValue::String)
+            .unwrap_or(DecodedValue::String(input)))
     }
 }

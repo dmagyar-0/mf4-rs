@@ -1,10 +1,10 @@
-use crate::blocks::common::read_string_block;
-use crate::parsing::raw_data_group::RawDataGroup;
-use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::source_info::SourceInfo;
 use crate::api::channel::Channel;
 use crate::blocks::common::CopyBudget;
+use crate::blocks::common::read_string_block;
 use crate::error::MdfError;
+use crate::parsing::raw_channel_group::RawChannelGroup;
+use crate::parsing::raw_data_group::RawDataGroup;
+use crate::parsing::source_info::SourceInfo;
 use crate::signal::Signal;
 
 /// High level wrapper for a channel group.
@@ -12,13 +12,13 @@ use crate::signal::Signal;
 /// The struct references raw channel group data and provides ergonomic access
 /// to its metadata and channels without decoding any actual samples.
 pub struct ChannelGroup<'a> {
-    raw_data_group:    &'a RawDataGroup,
+    raw_data_group: &'a RawDataGroup,
     raw_channel_group: &'a RawChannelGroup,
-    mmap:              &'a [u8],
+    mmap: &'a [u8],
     /// Every data group of the file, used to resolve an MDF 4.2 remote master
     /// (a master channel stored in another channel group). Empty when the
     /// group was built standalone via [`ChannelGroup::new`].
-    file_groups:       &'a [RawDataGroup],
+    file_groups: &'a [RawDataGroup],
 }
 
 impl<'a> ChannelGroup<'a> {
@@ -31,12 +31,13 @@ impl<'a> ChannelGroup<'a> {
     ///
     /// # Returns
     /// A [`ChannelGroup`] handle with no decoded data.
-    pub fn new(
-        raw_data_group: &'a RawDataGroup,
-        raw_channel_group: &'a RawChannelGroup,
-        mmap: &'a [u8],
-    ) -> Self {
-        ChannelGroup { raw_data_group, raw_channel_group, mmap, file_groups: &[] }
+    pub fn new(raw_data_group: &'a RawDataGroup, raw_channel_group: &'a RawChannelGroup, mmap: &'a [u8]) -> Self {
+        ChannelGroup {
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups: &[],
+        }
     }
 
     /// Like [`ChannelGroup::new`], but aware of the file's other data groups so
@@ -47,7 +48,12 @@ impl<'a> ChannelGroup<'a> {
         mmap: &'a [u8],
         file_groups: &'a [RawDataGroup],
     ) -> Self {
-        ChannelGroup { raw_data_group, raw_channel_group, mmap, file_groups }
+        ChannelGroup {
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups,
+        }
     }
 
     /// The channel holding this group's time axis: the group's own master
@@ -62,7 +68,13 @@ impl<'a> ChannelGroup<'a> {
             .iter()
             .find(|c| matches!(c.block.channel_type, 2 | 3))
         {
-            return Some(Channel::in_file(&raw.block, self.raw_data_group, self.raw_channel_group, self.mmap, self.file_groups));
+            return Some(Channel::in_file(
+                &raw.block,
+                self.raw_data_group,
+                self.raw_channel_group,
+                self.mmap,
+                self.file_groups,
+            ));
         }
         let target = self.raw_channel_group.block.master_cg_addr;
         if target == 0 {
@@ -100,7 +112,6 @@ impl<'a> ChannelGroup<'a> {
     /// No channel data is decoded; the returned channels simply reference the
     /// raw blocks.
     pub fn channels(&self) -> Vec<Channel<'a>> {
-
         let mut channels = Vec::new();
         for raw_channel in &self.raw_channel_group.raw_channels {
             let channel = Channel::in_file(
@@ -204,7 +215,7 @@ impl<'a> ChannelGroup<'a> {
         self.raw_data_group
     }
 
-    /// Get the raw channel group (for internal use) 
+    /// Get the raw channel group (for internal use)
     pub fn raw_channel_group(&self) -> &RawChannelGroup {
         self.raw_channel_group
     }

@@ -44,12 +44,15 @@ fn write_f64_file(path: &std::path::Path, n: usize) -> Result<(), MdfError> {
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
         let v = i as f64 * 0.001;
-        w.write_record(&cg, &[
-            DecodedValue::Float(v),
-            DecodedValue::Float(v * 2.0),
-            DecodedValue::Float(v * 3.0),
-            DecodedValue::Float(v * 4.0),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::Float(v),
+                DecodedValue::Float(v * 2.0),
+                DecodedValue::Float(v * 3.0),
+                DecodedValue::Float(v * 4.0),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -84,12 +87,15 @@ fn write_mixed_file(path: &std::path::Path, n: usize) -> Result<(), MdfError> {
 
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
-        w.write_record(&cg, &[
-            DecodedValue::UnsignedInteger(i as u64),
-            DecodedValue::Float(i as f64 * 0.1),
-            DecodedValue::SignedInteger(-(i as i64)),
-            DecodedValue::UnsignedInteger(i as u64 * 1000),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::UnsignedInteger(i as u64),
+                DecodedValue::Float(i as f64 * 0.1),
+                DecodedValue::SignedInteger(-(i as i64)),
+                DecodedValue::UnsignedInteger(i as u64 * 1000),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -128,7 +134,9 @@ fn bench_read_f64_100k() -> Result<(), MdfError> {
     let best = times[0];
     eprintln!(
         "bench_read_f64_100k: median={:.4}s, best={:.4}s ({} records x 4 channels)",
-        median.as_secs_f64(), best.as_secs_f64(), n,
+        median.as_secs_f64(),
+        best.as_secs_f64(),
+        n,
     );
     eprintln!(
         "  throughput: {:.1}M values/sec (median)",
@@ -166,7 +174,8 @@ fn bench_read_f64_1m() -> Result<(), MdfError> {
     let median = times[iterations / 2];
     eprintln!(
         "bench_read_f64_1m: median={:.4}s ({} records x 4 channels)",
-        median.as_secs_f64(), n,
+        median.as_secs_f64(),
+        n,
     );
     eprintln!(
         "  throughput: {:.1}M values/sec",
@@ -204,7 +213,8 @@ fn bench_read_mixed_100k() -> Result<(), MdfError> {
     let median = times[iterations / 2];
     eprintln!(
         "bench_read_mixed_100k: median={:.4}s ({} records x 4 mixed channels)",
-        median.as_secs_f64(), n,
+        median.as_secs_f64(),
+        n,
     );
     eprintln!(
         "  throughput: {:.1}M values/sec",
@@ -245,7 +255,8 @@ fn bench_read_f64_fast_100k() -> Result<(), MdfError> {
     let median = times[iterations / 2];
     eprintln!(
         "bench_read_f64_fast_100k (values_as_f64): median={:.4}s ({} records x 4 channels)",
-        median.as_secs_f64(), n,
+        median.as_secs_f64(),
+        n,
     );
     eprintln!(
         "  throughput: {:.1}M values/sec",
@@ -284,7 +295,8 @@ fn bench_read_f64_fast_1m() -> Result<(), MdfError> {
     let median = times[iterations / 2];
     eprintln!(
         "bench_read_f64_fast_1m (values_as_f64): median={:.4}s ({} records x 4 channels)",
-        median.as_secs_f64(), n,
+        median.as_secs_f64(),
+        n,
     );
     eprintln!(
         "  throughput: {:.1}M values/sec",

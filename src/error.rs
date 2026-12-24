@@ -21,10 +21,10 @@ pub enum MdfError {
 
     #[error("Buffer too small at {file}:{line}: need at least {expected} bytes, got {actual}")]
     TooShortBuffer {
-        actual:   usize,
+        actual: usize,
         expected: usize,
-        file:     &'static str,
-        line:     u32,
+        file: &'static str,
+        line: u32,
     },
 
     #[error(r#"Invalid file identifier: Expected "MDF     ", found {0}"#)]
@@ -34,10 +34,7 @@ pub enum MdfError {
     FileVersioningError(String),
 
     #[error("Invalid block identifier: Expected {expected:?}, got {actual:?}")]
-    BlockIDError {
-        actual: String,
-        expected: String,
-    },
+    BlockIDError { actual: String, expected: String },
 
     #[error("I/O error: {0}")]
     IOError(#[from] std::io::Error),
@@ -68,12 +65,18 @@ fn channel_not_found_message(name: &str, group: &Option<String>) -> String {
 impl MdfError {
     /// Build a [`MdfError::ChannelNotFound`].
     pub fn channel_not_found(name: &str, group: Option<&str>) -> Self {
-        MdfError::ChannelNotFound { name: name.to_string(), group: group.map(str::to_string) }
+        MdfError::ChannelNotFound {
+            name: name.to_string(),
+            group: group.map(str::to_string),
+        }
     }
 
     /// [`MdfError::ChannelNotFound`] for a lookup in `group` (a position is
     /// reported as `#<position>`).
     pub(crate) fn channel_not_found_in(name: &str, group: &crate::types::GroupRef) -> Self {
-        MdfError::ChannelNotFound { name: name.to_string(), group: group.label() }
+        MdfError::ChannelNotFound {
+            name: name.to_string(),
+            group: group.label(),
+        }
     }
 }

@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use crate::blocks::common::{block_at, BlockParse};
+use crate::blocks::common::{BlockParse, block_at};
 use crate::blocks::conversion::ConversionBlock;
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
 use crate::output_file::replace_file;
-use crate::parsing::decoder::{decode_channel_value, DecodedValue};
+use crate::parsing::decoder::{DecodedValue, decode_channel_value};
 use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::vlsd_payload;
 use crate::parsing::record_stream::VlsdStream;
@@ -40,7 +40,9 @@ fn clone_nested(
     depth: usize,
 ) -> Result<u64, MdfError> {
     if depth > MAX_CLONE_DEPTH {
-        return Err(MdfError::ConversionChainTooDeep { max_depth: MAX_CLONE_DEPTH });
+        return Err(MdfError::ConversionChainTooDeep {
+            max_depth: MAX_CLONE_DEPTH,
+        });
     }
     if src_addr == 0 {
         return Ok(0);
@@ -49,7 +51,9 @@ fn clone_nested(
         return Ok(dst);
     }
     // A link outside the file is dropped.
-    let Ok((header, block)) = block_at(mmap, src_addr) else { return Ok(0) };
+    let Ok((header, block)) = block_at(mmap, src_addr) else {
+        return Ok(0);
+    };
 
     let dst = match header.id.as_str() {
         "##TX" | "##MD" => {
@@ -62,8 +66,7 @@ fn clone_nested(
             cache.insert(src_addr, 0);
             let new_name = clone_nested(writer, mmap, src_block.name_addr, cache, depth + 1)?;
             let new_path = clone_nested(writer, mmap, src_block.path_addr, cache, depth + 1)?;
-            let new_comment =
-                clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
+            let new_comment = clone_nested(writer, mmap, src_block.comment_addr, cache, depth + 1)?;
             // SourceBlock has no `to_bytes`, so patch the original block's
             // bytes in place. The link layout is fixed: name/path/comment at
             // offsets 24/32/40 (only the slots actually referenced by
@@ -128,7 +131,15 @@ fn clone_nested(
 
 /// What makes two attachments the same (for de-duplicating merged files):
 /// their texts, flags, sizes, checksum and the MD5 of the stored payload.
-pub(crate) type AttachmentKey = (Option<String>, Option<String>, Option<String>, u16, u64, [u8; 16], [u8; 16]);
+pub(crate) type AttachmentKey = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    u16,
+    u64,
+    [u8; 16],
+    [u8; 16],
+);
 
 /// Copy a source file's `##FH` history chain (with each entry's `##MD`
 /// comment) into the writer and put it in front of the writer's own entry,
@@ -152,8 +163,12 @@ pub(crate) fn copy_file_history_to_writer(
     let (mut out_first, mut out_last) = (0u64, 0u64);
     let mut addr = first;
     while addr != 0 && seen.insert(addr) {
-        let Some(bytes) = usize::try_from(addr).ok().and_then(|a| mmap.get(a..)) else { break };
-        let Ok(block) = FileHistoryBlock::from_bytes(bytes) else { break };
+        let Some(bytes) = usize::try_from(addr).ok().and_then(|a| mmap.get(a..)) else {
+            break;
+        };
+        let Ok(block) = FileHistoryBlock::from_bytes(bytes) else {
+            break;
+        };
         addr = block.next_fh_addr;
         // An entry must carry an ##MD (or plain ##TX) comment; one without a
         // readable comment is skipped rather than copied with a NIL link.
@@ -164,7 +179,11 @@ pub(crate) fn copy_file_history_to_writer(
             Ok(0) | Err(_) => continue,
             Ok(pos) => pos,
         };
-        let copy = FileHistoryBlock { next_fh_addr: 0, comment_addr: comment, ..block };
+        let copy = FileHistoryBlock {
+            next_fh_addr: 0,
+            comment_addr: comment,
+            ..block
+        };
         let pos = writer.write_block(&copy.to_bytes()?)?;
         if out_last != 0 {
             writer.update_link(out_last + 24, pos)?;
@@ -228,7 +247,9 @@ pub(crate) fn copy_attachments_to_writer(
     let mut written = Vec::new();
     let mut addr = first;
     while addr != 0 && !map.contains_key(&addr) {
-        let Some(Source { block, payload, key }) = read(addr) else { break };
+        let Some(Source { block, payload, key }) = read(addr) else {
+            break;
+        };
         let out = match reuse.iter().position(|(k, _)| *k == key) {
             Some(i) => reuse.swap_remove(i).1,
             None => {
@@ -266,12 +287,7 @@ pub(crate) fn copy_attachments_to_writer(
 /// * `output_path` - Destination path for the trimmed file
 /// * `start_ns` - Start of the window in UNIX-epoch nanoseconds (inclusive)
 /// * `end_ns` - End of the window in UNIX-epoch nanoseconds (inclusive)
-pub fn cut_mdf_by_utc(
-    input_path: &str,
-    output_path: &str,
-    start_ns: i64,
-    end_ns: i64,
-) -> Result<(), MdfError> {
+pub fn cut_mdf_by_utc(input_path: &str, output_path: &str, start_ns: i64, end_ns: i64) -> Result<(), MdfError> {
     // Peek at the source file just to read its absolute start time. This
     // mirrors the parse the main cut routine performs immediately after, but
     // we keep the two parses separate so the time math is self-contained.
@@ -322,27 +338,17 @@ pub fn cut_mdf_by_utc(
 ///
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] if reading or writing fails.
-pub fn cut_mdf_by_time(
-    input_path: &str,
-    output_path: &str,
-    start_time: f64,
-    end_time: f64,
-) -> Result<(), MdfError> {
-    replace_file(output_path.as_ref(), &[input_path.as_ref()], |file| cut_to_file(input_path, file, start_time, end_time))
+pub fn cut_mdf_by_time(input_path: &str, output_path: &str, start_time: f64, end_time: f64) -> Result<(), MdfError> {
+    replace_file(output_path.as_ref(), &[input_path.as_ref()], |file| {
+        cut_to_file(input_path, file, start_time, end_time)
+    })
 }
 
-fn cut_to_file(
-    input_path: &str,
-    output: std::fs::File,
-    start_time: f64,
-    end_time: f64,
-) -> Result<(), MdfError> {
+fn cut_to_file(input_path: &str, output: std::fs::File, start_time: f64, end_time: f64) -> Result<(), MdfError> {
     let mdf = MdfFile::parse_from_file(input_path)?;
     mdf.reject_remote_masters("cut")?;
     let mut writer = MdfWriter::from_file(output);
-    writer.init_mdf_file_with_history(&format!(
-        "cut to the time window [{start_time}, {end_time}] s"
-    ))?;
+    writer.init_mdf_file_with_history(&format!("cut to the time window [{start_time}, {end_time}] s"))?;
 
     // Anchor the cut output to the same wall-clock as the source. Without this
     // the writer's default HD timestamp (a fixed non-epoch value) would be
@@ -361,12 +367,7 @@ fn cut_to_file(
     // emitted once.
     let mut block_cache: HashMap<u64, u64> = HashMap::new();
 
-    copy_file_history_to_writer(
-        &mut writer,
-        &mdf.mmap,
-        mdf.header.file_history_addr,
-        &mut block_cache,
-    )?;
+    copy_file_history_to_writer(&mut writer, &mdf.mmap, mdf.header.file_history_addr, &mut block_cache)?;
 
     // Attachments are kept whole (they are not time-based); copied first so
     // channels referencing one can be linked to the copy.
@@ -388,8 +389,7 @@ fn cut_to_file(
         // block — refuse loudly instead of writing a broken file.
         if dg.channel_groups.len() > 1 {
             return Err(MdfError::BlockSerializationError(
-                "cut: data groups with multiple channel groups (unsorted files) are not supported"
-                    .into(),
+                "cut: data groups with multiple channel groups (unsorted files) are not supported".into(),
             ));
         }
 
@@ -413,17 +413,12 @@ fn cut_to_file(
             let cg_pos = writer
                 .get_block_position(&cg_id)
                 .ok_or_else(|| MdfError::BlockLinkError(format!("cg '{}' not found", cg_id)))?;
-            let new_acq_name =
-                clone_block_to_writer(&mut writer, &mdf.mmap, cg.block.acq_name_addr, &mut block_cache)?;
+            let new_acq_name = clone_block_to_writer(&mut writer, &mdf.mmap, cg.block.acq_name_addr, &mut block_cache)?;
             if new_acq_name != 0 {
                 writer.update_link(cg_pos + 40, new_acq_name)?;
             }
-            let new_acq_source = clone_block_to_writer(
-                &mut writer,
-                &mdf.mmap,
-                cg.block.acq_source_addr,
-                &mut block_cache,
-            )?;
+            let new_acq_source =
+                clone_block_to_writer(&mut writer, &mdf.mmap, cg.block.acq_source_addr, &mut block_cache)?;
             if new_acq_source != 0 {
                 writer.update_link(cg_pos + 48, new_acq_source)?;
             }
@@ -465,8 +460,11 @@ fn cut_to_file(
                 block.comment_addr = 0;
                 block.component_addr = 0;
                 block.data = 0;
-                block.attachment_addrs =
-                    block.attachment_addrs.iter().filter_map(|a| attachment_map.get(a).copied()).collect();
+                block.attachment_addrs = block
+                    .attachment_addrs
+                    .iter()
+                    .filter_map(|a| attachment_map.get(a).copied())
+                    .collect();
 
                 // Preserve the source record layout exactly — records are
                 // copied verbatim, so a cloned channel legitimately at byte
@@ -479,30 +477,22 @@ fn cut_to_file(
                 // following nested links) and patch the channel's links.
                 // Channel block link offsets: source 48, conversion 56,
                 // unit 72, comment 80.
-                let cn_pos = writer.get_block_position(&cn_id).ok_or_else(|| {
-                    MdfError::BlockLinkError(format!("cn '{}' not found", cn_id))
-                })?;
-                let new_source =
-                    clone_block_to_writer(&mut writer, &mdf.mmap, src_source_addr, &mut block_cache)?;
+                let cn_pos = writer
+                    .get_block_position(&cn_id)
+                    .ok_or_else(|| MdfError::BlockLinkError(format!("cn '{}' not found", cn_id)))?;
+                let new_source = clone_block_to_writer(&mut writer, &mdf.mmap, src_source_addr, &mut block_cache)?;
                 if new_source != 0 {
                     writer.update_link(cn_pos + 48, new_source)?;
                 }
-                let new_conv = clone_block_to_writer(
-                    &mut writer,
-                    &mdf.mmap,
-                    src_conversion_addr,
-                    &mut block_cache,
-                )?;
+                let new_conv = clone_block_to_writer(&mut writer, &mdf.mmap, src_conversion_addr, &mut block_cache)?;
                 if new_conv != 0 {
                     writer.update_link(cn_pos + 56, new_conv)?;
                 }
-                let new_unit =
-                    clone_block_to_writer(&mut writer, &mdf.mmap, src_unit_addr, &mut block_cache)?;
+                let new_unit = clone_block_to_writer(&mut writer, &mdf.mmap, src_unit_addr, &mut block_cache)?;
                 if new_unit != 0 {
                     writer.update_link(cn_pos + 72, new_unit)?;
                 }
-                let new_comment =
-                    clone_block_to_writer(&mut writer, &mdf.mmap, src_comment_addr, &mut block_cache)?;
+                let new_comment = clone_block_to_writer(&mut writer, &mdf.mmap, src_comment_addr, &mut block_cache)?;
                 if new_comment != 0 {
                     writer.update_link(cn_pos + 80, new_comment)?;
                 }
@@ -515,18 +505,11 @@ fn cut_to_file(
             // layout (including invalidation bytes), and open one ##SD chain
             // per VLSD channel. We must remember the channel ids before the
             // mutable borrow of the writer ends.
-            writer.start_data_block_for_cg_raw(
-                &cg_id,
-                record_id_len,
-                samples_byte_nr,
-                invalidation_bytes_nr,
-            )?;
+            writer.start_data_block_for_cg_raw(&cg_id, record_id_len, samples_byte_nr, invalidation_bytes_nr)?;
 
             let vlsd_out_ids: Vec<String> = out_channels
                 .iter()
-                .filter_map(|(cn_id, _, is_vlsd)| {
-                    if *is_vlsd { Some(cn_id.clone()) } else { None }
-                })
+                .filter_map(|(cn_id, _, is_vlsd)| if *is_vlsd { Some(cn_id.clone()) } else { None })
                 .collect();
             for cn_id in &vlsd_out_ids {
                 writer.start_signal_data_block(cn_id)?;
@@ -571,106 +554,101 @@ fn cut_to_file(
             }
 
             // Identify the master/time channel in the source CG.
-            let time_idx = cg.raw_channels.iter().position(|c| {
-                c.block.channel_type == 2 && c.block.sync_type == 1
-            });
+            let time_idx = cg
+                .raw_channels
+                .iter()
+                .position(|c| c.block.channel_type == 2 && c.block.sync_type == 1);
 
             // Iterate raw parent records from the source DT/DL chain (records
             // split between two data blocks are reassembled).
             let sections = dg.record_sections(cg, &mdf.mmap)?;
             sections.for_each(0, sections.record_count(), |record_chunk| {
-                    // Pull one VLSD entry per VLSD channel in lockstep with
-                    // the parent record, regardless of whether we keep the
-                    // record. This keeps the iterators aligned.
-                    let mut vlsd_payloads: Vec<Vec<u8>> = Vec::with_capacity(vlsd_states.len());
-                    for state in vlsd_states.iter() {
-                        let payload = vlsd_payload(
-                            state.block,
-                            record_chunk,
-                            record_id_len as usize,
-                            samples_byte_nr,
-                            &state.stream,
-                        )?;
-                        vlsd_payloads.push(payload.to_vec());
-                    }
+                // Pull one VLSD entry per VLSD channel in lockstep with
+                // the parent record, regardless of whether we keep the
+                // record. This keeps the iterators aligned.
+                let mut vlsd_payloads: Vec<Vec<u8>> = Vec::with_capacity(vlsd_states.len());
+                for state in vlsd_states.iter() {
+                    let payload = vlsd_payload(
+                        state.block,
+                        record_chunk,
+                        record_id_len as usize,
+                        samples_byte_nr,
+                        &state.stream,
+                    )?;
+                    vlsd_payloads.push(payload.to_vec());
+                }
 
-                    // Decide whether this record falls in the time window.
-                    let keep = if let Some(ti) = time_idx {
-                        let ch = &cg.raw_channels[ti].block;
-                        let raw_val = decode_channel_value(
-                            record_chunk,
-                            record_id_len as usize,
-                            ch,
-                        )
-                        .unwrap_or(DecodedValue::Unknown);
-                        let phys = if let Some(conv) = ch.load_conversion(&mdf.mmap)? {
-                            conv.apply_decoded(raw_val, &mdf.mmap)?
-                        } else {
-                            raw_val
-                        };
-                        let t = match phys {
-                            DecodedValue::Float(f) => f,
-                            DecodedValue::UnsignedInteger(u) => u as f64,
-                            DecodedValue::SignedInteger(i) => i as f64,
-                            _ => return Ok(()),
-                        };
-                        // Scale-aware tolerance keeps timestamps produced by
-                        // `i * 0.1`-style accumulation inclusive at both
-                        // bounds (an absolute f64::EPSILON is meaningless
-                        // once t >> 2). Records outside the window are
-                        // skipped rather than aborting the scan, so files
-                        // with a non-monotonic master remain correct.
-                        let tol_lo = start_time.abs().max(1.0) * 1e-12;
-                        let tol_hi = end_time.abs().max(1.0) * 1e-12;
-                        t >= start_time - tol_lo && t <= end_time + tol_hi
+                // Decide whether this record falls in the time window.
+                let keep = if let Some(ti) = time_idx {
+                    let ch = &cg.raw_channels[ti].block;
+                    let raw_val =
+                        decode_channel_value(record_chunk, record_id_len as usize, ch).unwrap_or(DecodedValue::Unknown);
+                    let phys = if let Some(conv) = ch.load_conversion(&mdf.mmap)? {
+                        conv.apply_decoded(raw_val, &mdf.mmap)?
                     } else {
-                        // No master channel — copy everything.
-                        true
+                        raw_val
                     };
+                    let t = match phys {
+                        DecodedValue::Float(f) => f,
+                        DecodedValue::UnsignedInteger(u) => u as f64,
+                        DecodedValue::SignedInteger(i) => i as f64,
+                        _ => return Ok(()),
+                    };
+                    // Scale-aware tolerance keeps timestamps produced by
+                    // `i * 0.1`-style accumulation inclusive at both
+                    // bounds (an absolute f64::EPSILON is meaningless
+                    // once t >> 2). Records outside the window are
+                    // skipped rather than aborting the scan, so files
+                    // with a non-monotonic master remain correct.
+                    let tol_lo = start_time.abs().max(1.0) * 1e-12;
+                    let tol_hi = end_time.abs().max(1.0) * 1e-12;
+                    t >= start_time - tol_lo && t <= end_time + tol_hi
+                } else {
+                    // No master channel — copy everything.
+                    true
+                };
 
-                    if keep {
-                        // Patch each VLSD inline slot in the parent record so
-                        // the offset points at the entry's location in the
-                        // freshly written ##SD block. Without this fix-up,
-                        // mf4-rs's own reader still works (it walks SD entries
-                        // sequentially) but spec-conformant readers like
-                        // asammdf — which use the inline offset to locate the
-                        // entry — will produce wrong/short results.
-                        let needs_patch = vlsd_states
-                            .iter()
-                            .any(|s| s.slot_size > 0 && s.slot_off + s.slot_size <= record_chunk.len());
-                        if needs_patch {
-                            let mut patched: Vec<u8> = record_chunk.to_vec();
-                            for (state, payload) in vlsd_states.iter().zip(vlsd_payloads.iter()) {
-                                if state.slot_size == 0 {
-                                    continue;
-                                }
-                                let end = state.slot_off + state.slot_size;
-                                if end > patched.len() {
-                                    continue;
-                                }
-                                let off_bytes = state.next_offset.to_le_bytes();
-                                let copy_len = state.slot_size.min(off_bytes.len());
-                                patched[state.slot_off..state.slot_off + copy_len]
-                                    .copy_from_slice(&off_bytes[..copy_len]);
-                                // Zero any trailing bytes when the slot is
-                                // wider than 8 (extremely unusual for VLSD).
-                                for b in &mut patched[state.slot_off + copy_len..end] {
-                                    *b = 0;
-                                }
-                                let _ = payload; // not used here; advance below
+                if keep {
+                    // Patch each VLSD inline slot in the parent record so
+                    // the offset points at the entry's location in the
+                    // freshly written ##SD block. Without this fix-up,
+                    // mf4-rs's own reader still works (it walks SD entries
+                    // sequentially) but spec-conformant readers like
+                    // asammdf — which use the inline offset to locate the
+                    // entry — will produce wrong/short results.
+                    let needs_patch = vlsd_states
+                        .iter()
+                        .any(|s| s.slot_size > 0 && s.slot_off + s.slot_size <= record_chunk.len());
+                    if needs_patch {
+                        let mut patched: Vec<u8> = record_chunk.to_vec();
+                        for (state, payload) in vlsd_states.iter().zip(vlsd_payloads.iter()) {
+                            if state.slot_size == 0 {
+                                continue;
                             }
-                            writer.write_raw_record(&cg_id, &patched)?;
-                        } else {
-                            writer.write_raw_record(&cg_id, record_chunk)?;
+                            let end = state.slot_off + state.slot_size;
+                            if end > patched.len() {
+                                continue;
+                            }
+                            let off_bytes = state.next_offset.to_le_bytes();
+                            let copy_len = state.slot_size.min(off_bytes.len());
+                            patched[state.slot_off..state.slot_off + copy_len].copy_from_slice(&off_bytes[..copy_len]);
+                            // Zero any trailing bytes when the slot is
+                            // wider than 8 (extremely unusual for VLSD).
+                            for b in &mut patched[state.slot_off + copy_len..end] {
+                                *b = 0;
+                            }
+                            let _ = payload; // not used here; advance below
                         }
-                        for (state, payload) in vlsd_states.iter_mut().zip(vlsd_payloads.iter()) {
-                            writer.write_signal_data(&state.cn_id, payload)?;
-                            state.next_offset =
-                                state.next_offset.saturating_add(4 + payload.len() as u64);
-                        }
+                        writer.write_raw_record(&cg_id, &patched)?;
+                    } else {
+                        writer.write_raw_record(&cg_id, record_chunk)?;
                     }
-                    Ok(())
+                    for (state, payload) in vlsd_states.iter_mut().zip(vlsd_payloads.iter()) {
+                        writer.write_signal_data(&state.cn_id, payload)?;
+                        state.next_offset = state.next_offset.saturating_add(4 + payload.len() as u64);
+                    }
+                }
+                Ok(())
             })?;
 
             for cn_id in &vlsd_out_ids {

@@ -1,7 +1,7 @@
+use super::linear::extract_numeric;
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
-use super::linear::extract_numeric;
 
 /// General table lookup: either interpolated or nearest neighbour.
 /// `cc_val` must be `[key0, val0, key1, val1, …]` with ascending keys (as
@@ -17,15 +17,23 @@ use super::linear::extract_numeric;
 pub fn lookup_table(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
     let len = cc_val.len();
     // A single key/value pair is spec-valid: every input clamps to that value.
-    if len < 2 || !len.is_multiple_of(2) { return None; }
+    if len < 2 || !len.is_multiple_of(2) {
+        return None;
+    }
     let n = len / 2;
     let key = |i: usize| cc_val[2 * i];
     let val = |i: usize| cc_val[2 * i + 1];
-    if raw <= key(0) { return Some(val(0)); }
-    if raw >= key(n - 1) { return Some(val(n - 1)); }
+    if raw <= key(0) {
+        return Some(val(0));
+    }
+    if raw >= key(n - 1) {
+        return Some(val(n - 1));
+    }
     // NaN, or a malformed table (a NaN key) that clamps nothing: no result
     // (the raw value passes through), as the linear scan this replaces gave.
-    if raw.is_nan() || n < 2 { return None; }
+    if raw.is_nan() || n < 2 {
+        return None;
+    }
     let holds = |i: usize| key(i) <= raw && raw <= key(i + 1);
     // First segment [k_i, k_i+1] holding `raw`: the first i whose upper key
     // k_i+1 >= raw (key(0) < raw < key(n-1) here, so 0 <= i < n-1).
@@ -50,7 +58,11 @@ pub fn lookup_table(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
     }
 }
 
-pub fn apply_table_lookup(block: &ConversionBlock, value: DecodedValue, interp: bool) -> Result<DecodedValue, MdfError> {
+pub fn apply_table_lookup(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    interp: bool,
+) -> Result<DecodedValue, MdfError> {
     if let Some(raw) = extract_numeric(&value) {
         let phys = lookup_table(&block.cc_val, raw, interp).unwrap_or(raw);
         Ok(DecodedValue::Float(phys))
@@ -69,13 +81,17 @@ pub fn apply_range_lookup(block: &ConversionBlock, value: DecodedValue) -> Resul
         let n = (v.len() - 1) / 3;
         let default = v[3 * n];
         for i in 0..n {
-            let key_min = v[3*i];
-            let key_max = v[3*i + 1];
-            let phys    = v[3*i + 2];
+            let key_min = v[3 * i];
+            let key_max = v[3 * i + 1];
+            let phys = v[3 * i + 2];
             if inclusive_upper {
-                if raw >= key_min && raw <= key_max { return Ok(DecodedValue::Float(phys)); }
+                if raw >= key_min && raw <= key_max {
+                    return Ok(DecodedValue::Float(phys));
+                }
             } else {
-                if raw >= key_min && raw <  key_max { return Ok(DecodedValue::Float(phys)); }
+                if raw >= key_min && raw < key_max {
+                    return Ok(DecodedValue::Float(phys));
+                }
             }
         }
         Ok(DecodedValue::Float(default))

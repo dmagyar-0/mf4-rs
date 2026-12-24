@@ -40,7 +40,9 @@ pub(crate) fn replace_file<T>(
     }
     let may_overwrite = |e: &std::io::Error| {
         e.kind() == std::io::ErrorKind::PermissionDenied
-            && existing.as_ref().is_some_and(|m| !inputs.iter().any(|i| may_be_same_file(i, m)))
+            && existing
+                .as_ref()
+                .is_some_and(|m| !inputs.iter().any(|i| may_be_same_file(i, m)))
     };
 
     let (file, temp) = match TempFile::create_in(directory_of(&target)) {

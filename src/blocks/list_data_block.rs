@@ -56,7 +56,11 @@ impl BlockParse<'_> for ListDataBlock {
             file: file!(),
             line: line!(),
         };
-        let links_end = header.links_nr.checked_mul(8).and_then(|l| l.checked_add(24)).ok_or_else(|| short(u64::MAX))?;
+        let links_end = header
+            .links_nr
+            .checked_mul(8)
+            .and_then(|l| l.checked_add(24))
+            .ok_or_else(|| short(u64::MAX))?;
         let fixed_end = links_end.checked_add(8).ok_or_else(|| short(u64::MAX))?;
         if (bytes.len() as u64) < fixed_end || header.block_len < fixed_end {
             return Err(short(fixed_end));
@@ -76,8 +80,11 @@ impl BlockParse<'_> for ListDataBlock {
         let link = |i: u64| u64_at(24 + i as usize * 8);
         let next = link(0);
         let data_links: Vec<u64> = (1..=count).map(link).collect();
-        let invalidation_links: Vec<u64> =
-            if with_inval { (count + 1..=2 * count).map(link).collect() } else { Vec::new() };
+        let invalidation_links: Vec<u64> = if with_inval {
+            (count + 1..=2 * count).map(link).collect()
+        } else {
+            Vec::new()
+        };
 
         let mut off = fixed_end;
         let (equal_sample_count, sample_offsets) = if flags & LD_FLAG_EQUAL_SAMPLE_COUNT != 0 {
@@ -106,7 +113,15 @@ impl BlockParse<'_> for ListDataBlock {
         if (bytes.len() as u64) < end {
             return Err(short(end));
         }
-        Ok(ListDataBlock { header, next, data_links, invalidation_links, flags, equal_sample_count, sample_offsets })
+        Ok(ListDataBlock {
+            header,
+            next,
+            data_links,
+            invalidation_links,
+            flags,
+            equal_sample_count,
+            sample_offsets,
+        })
     }
 }
 
@@ -188,11 +203,20 @@ impl ListDataBlock {
             }
         }
         let block_len = 24 + links_nr * 8 + data.len() as u64;
-        let header = BlockHeader { id: "##LD".to_string(), reserved0: 0, block_len, links_nr };
+        let header = BlockHeader {
+            id: "##LD".to_string(),
+            reserved0: 0,
+            block_len,
+            links_nr,
+        };
         let mut buf = Vec::with_capacity(block_len as usize);
         buf.extend_from_slice(&header.to_bytes()?);
         buf.extend_from_slice(&self.next.to_le_bytes());
-        for l in self.data_links.iter().chain(if with_inval { &self.invalidation_links[..] } else { &[] }) {
+        for l in self
+            .data_links
+            .iter()
+            .chain(if with_inval { &self.invalidation_links[..] } else { &[] })
+        {
             buf.extend_from_slice(&l.to_le_bytes());
         }
         buf.extend_from_slice(&data);

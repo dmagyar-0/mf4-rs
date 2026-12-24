@@ -4,22 +4,25 @@
 //! that can be serialized to JSON and used later to read specific channel data
 //! without parsing the entire file structure.
 
-use serde::{Deserialize, Serialize};
 use crate::api::mdf::Mdf;
-use crate::blocks::common::{check_stored_lengths, CopyBudget, DataType, BlockHeader, BlockParse};
-use crate::blocks::dz_block::{DzBlock, DzInfo, HeaderListBlock, DZ_HEADER_LEN};
-use crate::blocks::list_data_block::ListDataBlock;
+use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, DataType, check_stored_lengths};
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
+use crate::blocks::dz_block::{DZ_HEADER_LEN, DzBlock, DzInfo, HeaderListBlock};
+use crate::blocks::list_data_block::ListDataBlock;
 use crate::error::MdfError;
 #[cfg(feature = "http")]
-use crate::fragments::{merge_ranges_bridging, FragmentStore, RecordingRangeReader};
-use crate::parsing::decoder::{check_value_validity, decode_channel_value, decode_channel_value_with_validity, decode_f64_from_record, vlsd_offset, DecodedValue};
+use crate::fragments::{FragmentStore, RecordingRangeReader, merge_ranges_bridging};
+use crate::parsing::decoder::{
+    DecodedValue, check_value_validity, decode_channel_value, decode_channel_value_with_validity,
+    decode_f64_from_record, vlsd_offset,
+};
 use crate::parsing::record_stream::RecordCarry;
 use crate::signal::Signal;
 use crate::types::{
-    logical_group_members, merge_group_infos, resolve_records, search_time_window, AttachmentInfo, ChannelInfo, SourceInfo,
-    ConversionInfo, GroupInfo, GroupRef, ReadOptions, TimeRange, Window,
+    AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, ReadOptions, SourceInfo, TimeRange, Window,
+    logical_group_members, merge_group_infos, resolve_records, search_time_window,
 };
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -45,7 +48,12 @@ pub struct DataBlockInfo {
 impl DataBlockInfo {
     /// An uncompressed block of `size` bytes (header included) at `file_offset`.
     fn plain(file_offset: u64, size: u64) -> Self {
-        DataBlockInfo { file_offset, size, is_compressed: false, uncompressed_size: None }
+        DataBlockInfo {
+            file_offset,
+            size,
+            is_compressed: false,
+            uncompressed_size: None,
+        }
     }
 
     /// The block at `addr` whose 24-byte header is `header`: a `##DZ` block
@@ -76,7 +84,10 @@ struct GroupData {
 
 impl GroupData {
     fn check_stored_lengths(&self, file_size: u64) -> Result<(), MdfError> {
-        check_stored_lengths(self.data_blocks.iter().chain(&self.invalidation_blocks).map(|b| b.size), file_size)
+        check_stored_lengths(
+            self.data_blocks.iter().chain(&self.invalidation_blocks).map(|b| b.size),
+            file_size,
+        )
     }
 }
 
@@ -92,13 +103,26 @@ struct BlockCheck {
 
 impl BlockCheck {
     const ANY: Self = BlockCheck { id: None, exact: false };
-    const DV_EXACT: Self = BlockCheck { id: Some("##DV"), exact: true };
-    const DI_EXACT: Self = BlockCheck { id: Some("##DI"), exact: true };
+    const DV_EXACT: Self = BlockCheck {
+        id: Some("##DV"),
+        exact: true,
+    };
+    const DI_EXACT: Self = BlockCheck {
+        id: Some("##DI"),
+        exact: true,
+    };
 
     /// The check for a group's `data_blocks` read on their own: an `##LD`
     /// list holds only `##DV` blocks.
     fn data(group: &IndexedChannelGroup) -> Self {
-        if group.list_data { BlockCheck { id: Some("##DV"), exact: false } } else { Self::ANY }
+        if group.list_data {
+            BlockCheck {
+                id: Some("##DV"),
+                exact: false,
+            }
+        } else {
+            Self::ANY
+        }
     }
 }
 
@@ -318,7 +342,11 @@ impl IndexedChannelGroup {
     /// Invalidation bytes each record actually stores (none for an `##LD`
     /// list without `##DI` blocks).
     pub(crate) fn stored_invalidation_bytes(&self) -> u32 {
-        if self.list_data && self.invalidation_blocks.is_empty() { 0 } else { self.invalidation_bytes }
+        if self.list_data && self.invalidation_blocks.is_empty() {
+            0
+        } else {
+            self.invalidation_bytes
+        }
     }
 
     /// Whether the invalidation bytes are stored apart from the data bytes
@@ -368,23 +396,22 @@ impl IndexedChannelGroup {
 
     /// Bytes per record in the [`data_blocks`](Self::data_blocks) stream.
     pub(crate) fn data_stream_record_size(&self) -> u64 {
-        let inval = if self.list_data { 0 } else { self.invalidation_bytes as u64 };
+        let inval = if self.list_data {
+            0
+        } else {
+            self.invalidation_bytes as u64
+        };
         self.record_id_len as u64 + self.record_size as u64 + inval
     }
 
     /// Find a channel in this group by name (first match).
     pub fn channel(&self, name: &str) -> Option<&IndexedChannel> {
-        self.channels
-            .iter()
-            .find(|c| c.name.as_deref() == Some(name))
+        self.channels.iter().find(|c| c.name.as_deref() == Some(name))
     }
 
     /// Names of every named channel in this group, in record order.
     pub fn channel_names(&self) -> Vec<&str> {
-        self.channels
-            .iter()
-            .filter_map(|c| c.name.as_deref())
-            .collect()
+        self.channels.iter().filter_map(|c| c.name.as_deref()).collect()
     }
 
     /// The group's master channel (channel type 2), if any.
@@ -493,7 +520,9 @@ impl ByteRangeReader for ChunkedUrlReader {
         if length <= PARALLEL_CHUNK_BYTES {
             return self.http.read_range(offset, length);
         }
-        let parts = self.http.read_ranges_parallel(&split_spans(vec![(offset, length)], PARALLEL_CHUNK_BYTES))?;
+        let parts = self
+            .http
+            .read_ranges_parallel(&split_spans(vec![(offset, length)], PARALLEL_CHUNK_BYTES))?;
         let mut out = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
         for part in parts {
             out.extend_from_slice(&part);
@@ -646,11 +675,7 @@ pub trait ByteRangeReader {
     /// absent for this pass. Structural reads (block headers whose bytes yield
     /// the next link address) must keep using [`read_range`](Self::read_range) —
     /// the walk cannot continue past those without the real bytes.
-    fn read_range_optional(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Option<Vec<u8>>, Self::Error> {
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, Self::Error> {
         self.read_range(offset, length).map(Some)
     }
 
@@ -678,8 +703,7 @@ pub struct FileRangeReader {
 #[cfg(not(target_arch = "wasm32"))]
 impl FileRangeReader {
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
-        let file = std::fs::File::open(file_path)
-            .map_err(MdfError::IOError)?;
+        let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
         Ok(Self { file })
     }
 }
@@ -707,12 +731,10 @@ impl ByteRangeReader for FileRangeReader {
             }
         }
 
-        self.file.seek(SeekFrom::Start(offset))
-            .map_err(MdfError::IOError)?;
+        self.file.seek(SeekFrom::Start(offset)).map_err(MdfError::IOError)?;
 
         let mut buffer = vec![0u8; length as usize];
-        self.file.read_exact(&mut buffer)
-            .map_err(MdfError::IOError)?;
+        self.file.read_exact(&mut buffer).map_err(MdfError::IOError)?;
 
         Ok(buffer)
     }
@@ -747,10 +769,7 @@ impl ByteRangeReader for MmapRangeReader {
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
         // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset
-            .checked_add(length)
-            .and_then(|e| usize::try_from(e).ok())
-        {
+        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
             Some(end) if end <= self.mmap.len() => end,
             _ => {
                 return Err(MdfError::TooShortBuffer {
@@ -785,10 +804,7 @@ impl ByteRangeReader for SliceRangeReader {
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
         // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset
-            .checked_add(length)
-            .and_then(|e| usize::try_from(e).ok())
-        {
+        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
             Some(end) if end <= self.data.len() => end,
             _ => {
                 return Err(MdfError::TooShortBuffer {
@@ -815,10 +831,7 @@ impl<'a> ByteRangeReader for BorrowedSliceReader<'a> {
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, Self::Error> {
         // Checked arithmetic: a forged offset/length must error, not wrap.
-        let end = match offset
-            .checked_add(length)
-            .and_then(|e| usize::try_from(e).ok())
-        {
+        let end = match offset.checked_add(length).and_then(|e| usize::try_from(e).ok()) {
             Some(end) if end <= self.data.len() => end,
             _ => {
                 return Err(MdfError::TooShortBuffer {
@@ -1019,17 +1032,12 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
                     // and retry clamped.
                     let clamp_to = match &e {
                         MdfError::TooShortBuffer { actual, .. }
-                            if (*actual as u64) > read_offset
-                                && (*actual as u64) < read_offset + read_len =>
+                            if (*actual as u64) > read_offset && (*actual as u64) < read_offset + read_len =>
                         {
                             self.known_size = Some(*actual as u64);
                             *actual as u64
                         }
-                        _ if requested_end > read_offset
-                            && requested_end < read_offset + read_len =>
-                        {
-                            requested_end
-                        }
+                        _ if requested_end > read_offset && requested_end < read_offset + read_len => requested_end,
                         _ => return Err(e),
                     };
                     let b = self.inner.read_range(read_offset, clamp_to - read_offset)?;
@@ -1200,7 +1208,9 @@ impl HttpRangeReader {
                     .into_iter()
                     .map(|h| {
                         h.join().unwrap_or_else(|_| {
-                            Err(MdfError::BlockSerializationError("HTTP fetch thread panicked".to_string()))
+                            Err(MdfError::BlockSerializationError(
+                                "HTTP fetch thread panicked".to_string(),
+                            ))
                         })
                     })
                     .collect()
@@ -1240,7 +1250,13 @@ impl HttpRangeReader {
         use std::io::Read;
 
         let (agent, url) = (&self.agent, self.url.as_str());
-        let resp = with_retries(|| agent.get(url).set("Range", "bytes=0-0").call().map_err(classify_call_error))?;
+        let resp = with_retries(|| {
+            agent
+                .get(url)
+                .set("Range", "bytes=0-0")
+                .call()
+                .map_err(classify_call_error)
+        })?;
         self.request_count += 1;
 
         // Preferred: total size from the Content-Range header of a 206 response.
@@ -1253,9 +1269,7 @@ impl HttpRangeReader {
         // Fallback: a server that ignores the Range header replies 200 with the
         // full body, in which case Content-Length is the total size. Drain the
         // body so the connection can be reused for keep-alive.
-        let content_length = resp
-            .header("Content-Length")
-            .and_then(|s| s.parse::<u64>().ok());
+        let content_length = resp.header("Content-Length").and_then(|s| s.parse::<u64>().ok());
         let status = resp.status();
         let mut sink = Vec::new();
         let _ = resp.into_reader().take(1).read_to_end(&mut sink);
@@ -1264,9 +1278,7 @@ impl HttpRangeReader {
             Ok(len)
         } else if status == 200 {
             content_length.ok_or_else(|| {
-                MdfError::BlockSerializationError(
-                    "size probe: server ignored Range and sent no Content-Length".into(),
-                )
+                MdfError::BlockSerializationError("size probe: server ignored Range and sent no Content-Length".into())
             })
         } else {
             Err(MdfError::BlockSerializationError(
@@ -1321,9 +1333,8 @@ fn shared_http_agent() -> Result<ureq::Agent, MdfError> {
     // ureq's native-tls feature is not auto-wired (unlike rustls): the
     // connector must be constructed and attached explicitly, otherwise
     // HTTPS requests fail with "no TLS backend is configured".
-    let connector = native_tls::TlsConnector::new().map_err(|e| {
-        MdfError::BlockSerializationError(format!("failed to init TLS backend: {e}"))
-    })?;
+    let connector = native_tls::TlsConnector::new()
+        .map_err(|e| MdfError::BlockSerializationError(format!("failed to init TLS backend: {e}")))?;
     let agent = ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(connector))
         .max_idle_connections_per_host(MAX_PARALLEL_REQUESTS)
@@ -1379,7 +1390,11 @@ fn is_transient_status(status: u16) -> bool {
 /// A `Retry-After: <seconds>` header (the HTTP-date form is ignored).
 #[cfg(feature = "http")]
 fn retry_after(resp: &ureq::Response) -> Option<std::time::Duration> {
-    resp.header("Retry-After")?.trim().parse::<u64>().ok().map(std::time::Duration::from_secs)
+    resp.header("Retry-After")?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(std::time::Duration::from_secs)
 }
 
 /// Classify a failed `call()`: connection/IO errors and transient statuses
@@ -1394,9 +1409,9 @@ fn classify_call_error(error: ureq::Error) -> HttpFailure {
                 after,
             )
         }
-        ureq::Error::Status(status, _) => {
-            HttpFailure::Fatal(MdfError::BlockSerializationError(format!("HTTP request failed with status {status}")))
-        }
+        ureq::Error::Status(status, _) => HttpFailure::Fatal(MdfError::BlockSerializationError(format!(
+            "HTTP request failed with status {status}"
+        ))),
         ureq::Error::Transport(transport) => {
             let error = MdfError::BlockSerializationError(format!("HTTP request failed: {transport}"));
             // A dropped or refused connection is worth another try; a bad
@@ -1493,8 +1508,8 @@ fn http_get_range_once(
     length: u64,
     expected_size: Option<u64>,
 ) -> Result<Vec<u8>, HttpFailure> {
-    use std::io::Read;
     use HttpFailure::Fatal;
+    use std::io::Read;
 
     let range_header = format!("bytes={}-{}", offset, offset + length - 1);
     let resp = match agent.get(url).set("Range", &range_header).call() {
@@ -1521,15 +1536,16 @@ fn http_get_range_once(
     // connection that answers with other bytes of the right length would
     // otherwise be decoded silently.
     if resp.status() == 206
-        && let Some((start, end)) = content_range_span(resp.header("Content-Range")) {
-            let want_end = offset + length - 1;
-            // (A shorter range at end-of-file is caught by the short-body check below.)
-            if start != offset || end > want_end {
-                return Err(Fatal(MdfError::BlockSerializationError(format!(
-                    "HTTP server returned bytes {start}-{end} for requested range {offset}-{want_end}"
-                ))));
-            }
+        && let Some((start, end)) = content_range_span(resp.header("Content-Range"))
+    {
+        let want_end = offset + length - 1;
+        // (A shorter range at end-of-file is caught by the short-body check below.)
+        if start != offset || end > want_end {
+            return Err(Fatal(MdfError::BlockSerializationError(format!(
+                "HTTP server returned bytes {start}-{end} for requested range {offset}-{want_end}"
+            ))));
         }
+    }
 
     // 206 Partial Content is the accepted path. A 200 means the server
     // ignored the Range header and sent the whole resource: that is only
@@ -1608,9 +1624,7 @@ impl MdfIndex {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(file_path: &str) -> Result<Self, MdfError> {
         let mdf = Mdf::from_file(file_path)?;
-        let file_size = std::fs::metadata(file_path)
-            .map_err(MdfError::IOError)?
-            .len();
+        let file_size = std::fs::metadata(file_path).map_err(MdfError::IOError)?.len();
         let mut index = Self::build_index(mdf, file_size)?;
         index.source = Some(Source::File(file_path.to_string()));
         Ok(index)
@@ -1801,10 +1815,7 @@ impl MdfIndex {
     /// `file_size` is stored on the resulting index for use by later byte-range
     /// calculations. Callers should obtain it from a HEAD request (e.g.
     /// [`HttpRangeReader::probe_size`]) or other out-of-band metadata.
-    pub fn from_range_reader<R>(
-        reader: &mut R,
-        file_size: u64,
-    ) -> Result<Self, MdfError>
+    pub fn from_range_reader<R>(reader: &mut R, file_size: u64) -> Result<Self, MdfError>
     where
         R: ByteRangeReader<Error = MdfError>,
     {
@@ -1820,8 +1831,7 @@ impl MdfIndex {
 
         let mut indexed_groups = Vec::with_capacity(walk.groups.len());
         let mut sources = SourceTable::default();
-        let cg_links: Vec<(u64, u64)> =
-            walk.groups.iter().map(|g| (g.cg_addr, g.cg.master_cg_addr)).collect();
+        let cg_links: Vec<(u64, u64)> = walk.groups.iter().map(|g| (g.cg_addr, g.cg.master_cg_addr)).collect();
         for group in walk.groups {
             let mut indexed_channels = Vec::with_capacity(group.channels.len());
             for ch in group.channels {
@@ -1869,12 +1879,7 @@ impl MdfIndex {
                 data_bytes: group.record_id_len as u64 + group.cg.samples_byte_nr as u64,
                 invalidation_bytes: group.cg.invalidation_bytes_nr as u64,
             };
-            let data = Self::extract_data_blocks_via_reader(
-                reader,
-                group.data_block_addr,
-                Some(layout),
-                file_size,
-            )?;
+            let data = Self::extract_data_blocks_via_reader(reader, group.data_block_addr, Some(layout), file_size)?;
             data.check_stored_lengths(file_size)?;
 
             let acq_source = group.cg.acq_source_addr;
@@ -1981,8 +1986,7 @@ impl MdfIndex {
                 )));
             }
             let header_bytes = probe_read!(current_block_address, 24);
-            let block_header =
-                crate::blocks::common::BlockHeader::from_bytes(&header_bytes)?;
+            let block_header = crate::blocks::common::BlockHeader::from_bytes(&header_bytes)?;
             // An ##LD chain continues with ##LD blocks only (as `Mdf` requires).
             if out.list_data && block_header.id != "##LD" {
                 return Err(MdfError::BlockSerializationError(format!(
@@ -1993,7 +1997,8 @@ impl MdfIndex {
 
             match block_header.id.as_str() {
                 "##DT" | "##DV" => {
-                    out.data_blocks.push(DataBlockInfo::plain(current_block_address, block_header.block_len));
+                    out.data_blocks
+                        .push(DataBlockInfo::plain(current_block_address, block_header.block_len));
                     current_block_address = 0;
                 }
                 "##DZ" => {
@@ -2015,27 +2020,26 @@ impl MdfIndex {
                 }
                 "##DL" => {
                     let dl_bytes = probe_read!(current_block_address, block_header.block_len);
-                    let data_list_block =
-                        crate::blocks::data_list_block::DataListBlock::from_bytes(&dl_bytes)?;
+                    let data_list_block = crate::blocks::data_list_block::DataListBlock::from_bytes(&dl_bytes)?;
 
-                    if current_block_address == data_block_addr && data_list_block.next == 0
+                    if current_block_address == data_block_addr
+                        && data_list_block.next == 0
                         && let Some(derived) = Self::derive_equal_length_fragments(
                             &data_list_block,
                             layout.and_then(|l| l.records.checked_mul(l.data_bytes + l.invalidation_bytes)),
                             file_size,
-                        ) {
-                            out.data_blocks.extend(derived);
-                            break;
-                        }
+                        )
+                    {
+                        out.data_blocks.extend(derived);
+                        break;
+                    }
 
                     for &fragment_address in &data_list_block.data_links {
                         if fragment_address == 0 {
                             continue; // NIL link (skipped by the in-memory reader too)
                         }
                         let frag_header_bytes = probe_read!(fragment_address, 24);
-                        let fragment_header = crate::blocks::common::BlockHeader::from_bytes(
-                            &frag_header_bytes,
-                        )?;
+                        let fragment_header = crate::blocks::common::BlockHeader::from_bytes(&frag_header_bytes)?;
                         let dz = match fragment_header.id.as_str() {
                             "##DZ" => Some(probe_read!(fragment_address, DZ_HEADER_LEN)),
                             "##DT" | "##DV" => None,
@@ -2080,7 +2084,8 @@ impl MdfIndex {
                             "##LD with a NIL data or ##DI link is not supported".to_string(),
                         ));
                     }
-                    if current_block_address == data_block_addr && list.next == 0
+                    if current_block_address == data_block_addr
+                        && list.next == 0
                         && let Some((dv, di)) = Self::derive_list_data_fragments(&list, layout, file_size)
                     {
                         out.data_blocks.extend(dv);
@@ -2093,11 +2098,22 @@ impl MdfIndex {
                             let header = crate::blocks::common::BlockHeader::from_bytes(&header)?;
                             let expected = if i == 0 { "##DV" } else { "##DI" };
                             if header.id != expected && header.id != "##DZ" {
-                                return Err(MdfError::BlockIDError { actual: header.id, expected: expected.to_string() });
+                                return Err(MdfError::BlockIDError {
+                                    actual: header.id,
+                                    expected: expected.to_string(),
+                                });
                             }
-                            let dz = if header.id == "##DZ" { Some(probe_read!(addr, DZ_HEADER_LEN)) } else { None };
+                            let dz = if header.id == "##DZ" {
+                                Some(probe_read!(addr, DZ_HEADER_LEN))
+                            } else {
+                                None
+                            };
                             let block = DataBlockInfo::from_header(addr, &header, dz.as_deref(), &[expected])?;
-                            if i == 0 { out.data_blocks.push(block) } else { out.invalidation_blocks.push(block) }
+                            if i == 0 {
+                                out.data_blocks.push(block)
+                            } else {
+                                out.invalidation_blocks.push(block)
+                            }
                         }
                     }
                     current_block_address = list.next;
@@ -2221,18 +2237,14 @@ impl MdfIndex {
         while i < blocks.len() {
             let start = blocks[i].file_offset;
             Self::data_section_size(&blocks[i])?;
-            let mut end = start.checked_add(blocks[i].size).ok_or_else(|| {
-                MdfError::BlockSerializationError("data block offset overflows".to_string())
-            })?;
+            let mut end = start
+                .checked_add(blocks[i].size)
+                .ok_or_else(|| MdfError::BlockSerializationError("data block offset overflows".to_string()))?;
             let mut j = i + 1;
             while j < blocks.len() {
                 let b = &blocks[j];
                 let b_end = b.file_offset.saturating_add(b.size);
-                if b.file_offset < end
-                    || b.file_offset - end > 7
-                    || b.size < 24
-                    || b_end - start > MAX_COALESCED_READ
-                {
+                if b.file_offset < end || b.file_offset - end > 7 || b.size < 24 || b_end - start > MAX_COALESCED_READ {
                     break;
                 }
                 end = b_end;
@@ -2270,7 +2282,10 @@ impl MdfIndex {
                         Self::data_section_size(b)?
                     )));
                 }
-                match usize::try_from(len).ok().and_then(|l| buf.get(data_start..data_start.checked_add(l)?)) {
+                match usize::try_from(len)
+                    .ok()
+                    .and_then(|l| buf.get(data_start..data_start.checked_add(l)?))
+                {
                     Some(data) => f(data)?,
                     None => f(&reader.read_range(b.file_offset + 24, len)?)?,
                 }
@@ -2287,7 +2302,11 @@ impl MdfIndex {
     /// uncompressed `##DT`/`##DV` block — or exactly the `expected` id — and
     /// return the length of its data section according to the header (which
     /// wins over the indexed size).
-    fn verified_data_len(header: Option<&[u8]>, block: &DataBlockInfo, expected: Option<&str>) -> Result<u64, MdfError> {
+    fn verified_data_len(
+        header: Option<&[u8]>,
+        block: &DataBlockInfo,
+        expected: Option<&str>,
+    ) -> Result<u64, MdfError> {
         let h = BlockHeader::from_bytes(header.unwrap_or(&[]))?;
         let id_ok = match expected {
             Some(id) => h.id == id,
@@ -2324,10 +2343,7 @@ impl MdfIndex {
     /// error — see the identical rationale on
     /// [`Self::extract_data_blocks_via_reader`]. Non-probing readers keep
     /// today's fatal-on-first-miss behavior.
-    fn extract_vlsd_data_blocks<R>(
-        reader: &mut R,
-        data_addr: u64,
-    ) -> Result<Vec<DataBlockInfo>, MdfError>
+    fn extract_vlsd_data_blocks<R>(reader: &mut R, data_addr: u64) -> Result<Vec<DataBlockInfo>, MdfError>
     where
         R: ByteRangeReader<Error = MdfError>,
     {
@@ -2397,8 +2413,7 @@ impl MdfIndex {
                             continue;
                         }
                         let frag_header_bytes = probe_read!(fragment_address, 24);
-                        let frag_header =
-                            crate::blocks::common::BlockHeader::from_bytes(&frag_header_bytes)?;
+                        let frag_header = crate::blocks::common::BlockHeader::from_bytes(&frag_header_bytes)?;
                         let dz = match frag_header.id.as_str() {
                             "##SD" => None,
                             "##DZ" => Some(probe_read!(fragment_address, DZ_HEADER_LEN)),
@@ -2417,14 +2432,15 @@ impl MdfIndex {
                         // silently mislocate entries — reject it here.
                         if let Some(offsets) = &dl.offsets
                             && let Some(&declared) = offsets.get(i)
-                                && declared != running_offset {
-                                    return Err(MdfError::BlockSerializationError(format!(
-                                        "non-contiguous VLSD ##SD chain is unsupported: \
+                            && declared != running_offset
+                        {
+                            return Err(MdfError::BlockSerializationError(format!(
+                                "non-contiguous VLSD ##SD chain is unsupported: \
                                          fragment at offset {} declares virtual start {} \
                                          but the running data-section sum is {}",
-                                        fragment_address, declared, running_offset
-                                    )));
-                                }
+                                fragment_address, declared, running_offset
+                            )));
+                        }
 
                         let block =
                             DataBlockInfo::from_header(fragment_address, &frag_header, dz.as_deref(), &["##SD"])?;
@@ -2441,8 +2457,7 @@ impl MdfIndex {
                         })?;
                         running_offset = running_offset.checked_add(data_section).ok_or_else(|| {
                             MdfError::BlockSerializationError(
-                                "VLSD ##SD chain total size overflows the address space"
-                                    .to_string(),
+                                "VLSD ##SD chain total size overflows the address space".to_string(),
                             )
                         })?;
 
@@ -2469,8 +2484,7 @@ impl MdfIndex {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, index_path: &str) -> Result<(), MdfError> {
         let json = self.to_json()?;
-        std::fs::write(index_path, json)
-            .map_err(MdfError::IOError)?;
+        std::fs::write(index_path, json).map_err(MdfError::IOError)?;
         Ok(())
     }
 
@@ -2479,8 +2493,7 @@ impl MdfIndex {
     /// Not available on `wasm32-unknown-unknown`; use [`from_json`](Self::from_json) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load(index_path: &str) -> Result<Self, MdfError> {
-        let json = std::fs::read_to_string(index_path)
-            .map_err(MdfError::IOError)?;
+        let json = std::fs::read_to_string(index_path).map_err(MdfError::IOError)?;
         Self::from_json(&json)
     }
 
@@ -2530,7 +2543,11 @@ impl MdfIndex {
             }
             group.check_list_data()?;
             check_stored_lengths(
-                group.data_blocks.iter().chain(&group.invalidation_blocks).map(|b| b.size),
+                group
+                    .data_blocks
+                    .iter()
+                    .chain(&group.invalidation_blocks)
+                    .map(|b| b.size),
                 self.file_size,
             )?;
             let sources = self.sources.len();
@@ -2572,9 +2589,8 @@ impl MdfIndex {
     /// it. For `##LD` storage with `##DI` blocks this is the record joined
     /// from both streams (see [`Self::for_each_whole_records`]).
     fn checked_record_size(group: &IndexedChannelGroup) -> Result<usize, MdfError> {
-        let size = group.record_id_len as usize
-            + group.record_size as usize
-            + group.stored_invalidation_bytes() as usize;
+        let size =
+            group.record_id_len as usize + group.record_size as usize + group.stored_invalidation_bytes() as usize;
         if size == 0 {
             return Err(MdfError::BlockSerializationError(format!(
                 "invalid index: channel group '{}' has record size 0",
@@ -2701,12 +2717,16 @@ impl MdfIndex {
         group_index: usize,
         channel_index: usize,
         raw: bool,
-        reader: &mut R
+        reader: &mut R,
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        
-        let channel = group.channels.get(channel_index)
+
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let conversion = self.read_conversion(channel, reader, raw)?;
@@ -2821,7 +2841,17 @@ impl MdfIndex {
         let linear_coeffs = Self::get_linear_coeffs(conversion);
         let mut values = Vec::with_capacity((count as usize).min(1 << 24));
         Self::for_each_window_records(reader, group, start, count, |data| {
-            Self::decode_records_to_f64(data, record_size, group, channel, conversion, &temp_cb, linear_coeffs, conversion.is_some(), &mut values)
+            Self::decode_records_to_f64(
+                data,
+                record_size,
+                group,
+                channel,
+                conversion,
+                &temp_cb,
+                linear_coeffs,
+                conversion.is_some(),
+                &mut values,
+            )
         })?;
         Ok(values)
     }
@@ -2855,7 +2885,10 @@ impl MdfIndex {
         let size = record_size as u64;
         let overflow = || MdfError::BlockSerializationError("record window overflows".to_string());
         let window_start = start.checked_mul(size).ok_or_else(overflow)?;
-        let window_end = start.checked_add(count).and_then(|e| e.checked_mul(size)).ok_or_else(overflow)?;
+        let window_end = start
+            .checked_add(count)
+            .and_then(|e| e.checked_mul(size))
+            .ok_or_else(overflow)?;
         // The part of each block the window covers: (block, offset in its data, length).
         let mut pieces: Vec<(&DataBlockInfo, u64, u64)> = Vec::new();
         // Stream offset of the current block's first data byte.
@@ -2929,11 +2962,19 @@ impl MdfIndex {
             // One read from the first block's header (or, for a window that
             // starts inside it, from its first wanted byte plus a separate
             // header read).
-            let base = if first_rel == 0 { first.file_offset } else { first.file_offset + 24 + first_rel };
+            let base = if first_rel == 0 {
+                first.file_offset
+            } else {
+                first.file_offset + 24 + first_rel
+            };
             // Both reads are attempted even when the first fails, so a probing
             // reader records both gaps in one pass.
             let data = reader.read_range(base, end - base);
-            let header = if first_rel == 0 { Ok(None) } else { reader.read_range(first.file_offset, 24).map(Some) };
+            let header = if first_rel == 0 {
+                Ok(None)
+            } else {
+                reader.read_range(first.file_offset, 24).map(Some)
+            };
             let read = data.and_then(|buf| header.map(|h| (buf, h)));
             match read {
                 Ok((buf, first_header)) if first_err.is_none() => {
@@ -2956,7 +2997,9 @@ impl MdfIndex {
                             // Indexed as uncompressed (a derived fragment) but
                             // stored compressed: inflate it whole.
                             let data = Self::read_inflated(reader, block, header.unwrap_or(&[]), None, check)?;
-                            let slice = usize::try_from(rel + len).ok().and_then(|end| data.get(rel as usize..end));
+                            let slice = usize::try_from(rel + len)
+                                .ok()
+                                .and_then(|end| data.get(rel as usize..end));
                             let Some(slice) = slice else {
                                 return Err(MdfError::BlockSerializationError(format!(
                                     "compressed data block at offset {} holds {} data bytes but the index \
@@ -2976,7 +3019,11 @@ impl MdfIndex {
                                  expects {} (inconsistent file; rebuild the index)",
                                 block.file_offset,
                                 real_len,
-                                if check.exact { Self::data_section_size(block)? } else { rel + len }
+                                if check.exact {
+                                    Self::data_section_size(block)?
+                                } else {
+                                    rel + len
+                                }
                             )));
                         }
                         let at = (block.file_offset + 24 + rel - base) as usize;
@@ -3054,7 +3101,12 @@ impl MdfIndex {
 
     /// [`Self::for_each_whole_records`] for `##LD` + `##DI` storage, joining
     /// `step` records per slice.
-    fn for_each_joined_slice<R, F>(reader: &mut R, group: &IndexedChannelGroup, step: u64, mut f: F) -> Result<(), MdfError>
+    fn for_each_joined_slice<R, F>(
+        reader: &mut R,
+        group: &IndexedChannelGroup,
+        step: u64,
+        mut f: F,
+    ) -> Result<(), MdfError>
     where
         R: ByteRangeReader<Error = MdfError>,
         F: FnMut(&[u8]) -> Result<(), MdfError>,
@@ -3095,17 +3147,27 @@ impl MdfIndex {
     {
         let record_size = Self::checked_record_size(group)?;
         if !group.separate_invalidation() {
-            return Self::for_each_window_section(reader, &group.data_blocks, record_size, start, count, BlockCheck::data(group), f);
+            return Self::for_each_window_section(
+                reader,
+                &group.data_blocks,
+                record_size,
+                start,
+                count,
+                BlockCheck::data(group),
+                f,
+            );
         }
         let data_size = group.data_stream_record_size() as usize;
         let mut data = Vec::new();
         let mut bits = Vec::new();
         let first = match data_size {
             0 => Ok(()),
-            n => Self::for_each_window_section(reader, &group.data_blocks, n, start, count, BlockCheck::DV_EXACT, |s| {
-            data.extend_from_slice(s);
-            Ok(())
-        }),
+            n => {
+                Self::for_each_window_section(reader, &group.data_blocks, n, start, count, BlockCheck::DV_EXACT, |s| {
+                    data.extend_from_slice(s);
+                    Ok(())
+                })
+            }
         };
         let second = Self::for_each_window_section(
             reader,
@@ -3115,9 +3177,9 @@ impl MdfIndex {
             count,
             BlockCheck::DI_EXACT,
             |s| {
-            bits.extend_from_slice(s);
-            Ok(())
-        },
+                bits.extend_from_slice(s);
+                Ok(())
+            },
         );
         first?;
         second?;
@@ -3152,9 +3214,13 @@ impl MdfIndex {
     }
 
     fn group_and_channel(&self, g: usize, c: usize) -> Result<(&IndexedChannelGroup, &IndexedChannel), MdfError> {
-        let group = self.channel_groups.get(g)
+        let group = self
+            .channel_groups
+            .get(g)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        let channel = group.channels.get(c)
+        let channel = group
+            .channels
+            .get(c)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
         Ok((group, channel))
     }
@@ -3172,12 +3238,16 @@ impl MdfIndex {
             let records = Self::stored_records(group)?;
             return Ok((records, Self::confirmed(group, records)));
         }
-        let user = self.channel_groups.iter().position(|g| std::ptr::eq(g, group)).and_then(|me| {
-            self.channel_groups
-                .iter()
-                .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
-                .find_map(|g| Self::stored_records(g).ok().map(|n| (g, n)))
-        });
+        let user = self
+            .channel_groups
+            .iter()
+            .position(|g| std::ptr::eq(g, group))
+            .and_then(|me| {
+                self.channel_groups
+                    .iter()
+                    .filter(|g| g.master_group == Some(me) && !g.data_blocks.is_empty())
+                    .find_map(|g| Self::stored_records(g).ok().map(|n| (g, n)))
+            });
         Ok(match user {
             Some((user, records)) => {
                 let records = group.record_count.min(records);
@@ -3228,7 +3298,13 @@ impl MdfIndex {
     fn time_axis_location(&self, g: usize, c: usize) -> Option<(usize, usize)> {
         match self.master_location(g, c) {
             Some(m) => Some(m),
-            None => self.channel_groups.get(g)?.channels.get(c)?.is_master().then_some((g, c)),
+            None => self
+                .channel_groups
+                .get(g)?
+                .channels
+                .get(c)?
+                .is_master()
+                .then_some((g, c)),
         }
     }
 
@@ -3339,9 +3415,7 @@ impl MdfIndex {
             .channel_groups
             .get(g)
             .and_then(|grp| grp.channels.get(c))
-            .ok_or_else(|| {
-                MdfError::BlockSerializationError("Invalid channel index".to_string())
-            })?;
+            .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
         Ok(self.resolve_conversion(channel, reader)?.map(Cow::into_owned))
     }
 
@@ -3428,8 +3502,7 @@ impl MdfIndex {
                 let record = &block_data[i * record_size..(i + 1) * record_size];
 
                 if all_invalid
-                    || (has_invalidation
-                        && !check_value_validity(record, record_id_len, cg_data_bytes, &validity_cb))
+                    || (has_invalidation && !check_value_validity(record, record_id_len, cg_data_bytes, &validity_cb))
                 {
                     values.push(None);
                     continue;
@@ -3572,7 +3645,10 @@ impl MdfIndex {
             let p = (off - lo) as usize;
             u32::from_le_bytes(buf[p..p + 4].try_into().unwrap()) as usize
         };
-        let end = present().map(|off| off + 4 + entry_len(&buf, off) as u64).max().unwrap_or(prefix_end);
+        let end = present()
+            .map(|off| off + 4 + entry_len(&buf, off) as u64)
+            .max()
+            .unwrap_or(prefix_end);
         if end > stream_len {
             return Err(MdfError::BlockSerializationError(format!(
                 "VLSD entry ending at virtual offset {end} is past the end of the {stream_len}-byte signal-data stream"
@@ -3715,9 +3791,7 @@ impl MdfIndex {
 
         for i in 0..record_count {
             let record = &block_data[i * record_size..(i + 1) * record_size];
-            if let Some(decoded) = decode_channel_value_with_validity(
-                record, record_id_len, cg_data_bytes, temp_cb,
-            ) {
+            if let Some(decoded) = decode_channel_value_with_validity(record, record_id_len, cg_data_bytes, temp_cb) {
                 if decoded.is_valid {
                     let final_value = if let Some(conversion) = conversion {
                         conversion.apply_decoded(decoded.value, &[])?
@@ -3778,9 +3852,8 @@ impl MdfIndex {
         // Each record is decoded once: straight to f64 (with a linear
         // conversion applied inline), or through `DecodedValue` when a
         // non-linear conversion needs it.
-        let valid = |record: &[u8]| {
-            !has_invalidation || check_value_validity(record, record_id_len, cg_data_bytes, temp_cb)
-        };
+        let valid =
+            |record: &[u8]| !has_invalidation || check_value_validity(record, record_id_len, cg_data_bytes, temp_cb);
         let records = block_data.chunks_exact(record_size);
         match (linear_coeffs, conversion.filter(|_| has_conversion)) {
             (Some((a, b)), _) => {
@@ -3864,9 +3937,13 @@ impl MdfIndex {
         if group.master_channel().is_some() {
             return Some(g);
         }
-        group
-            .master_group
-            .filter(|&m| m != g && self.channel_groups.get(m).is_some_and(|mg| mg.master_channel().is_some()))
+        group.master_group.filter(|&m| {
+            m != g
+                && self
+                    .channel_groups
+                    .get(m)
+                    .is_some_and(|mg| mg.master_channel().is_some())
+        })
     }
 
     /// Metadata of the first channel named `name`, or `None`. Pass `group` to
@@ -4008,7 +4085,12 @@ impl MdfIndex {
             return (m != c).then_some((g, m));
         }
         let mg = grp.master_group?;
-        let m = self.channel_groups.get(mg)?.channels.iter().position(|ch| ch.is_master())?;
+        let m = self
+            .channel_groups
+            .get(mg)?
+            .channels
+            .iter()
+            .position(|ch| ch.is_master())?;
         Some((mg, m))
     }
 
@@ -4026,7 +4108,9 @@ impl MdfIndex {
     /// Not available on `wasm32-unknown-unknown`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_file(&self, path: &str) -> Result<MdfReader<'_, MmapRangeReader>, MdfError> {
-        Ok(self.open(MmapRangeReader { mmap: self.map_source_file(path)? }))
+        Ok(self.open(MmapRangeReader {
+            mmap: self.map_source_file(path)?,
+        }))
     }
 
     /// The data source `read` / `values` fetch sample bytes from, if any.
@@ -4076,7 +4160,9 @@ impl MdfIndex {
         #[cfg(feature = "http")]
         if let Source::Url(url) = self.require_source()? {
             let mut signals = self.read_many_url(url, &[(g, c)], window, options.raw)?;
-            return signals.pop().ok_or_else(|| MdfError::BlockSerializationError("no signal read".to_string()));
+            return signals
+                .pop()
+                .ok_or_else(|| MdfError::BlockSerializationError("no signal read".to_string()));
         }
         if window == Window::All {
             return self.read_signal(g, c, options.raw);
@@ -4187,7 +4273,8 @@ impl MdfIndex {
         }
         let (mut http, fetched) = cached.into_parts();
         let mut store = FragmentStore::from_pairs(fetched)?;
-        let (start, count) = self.batched_reads_seeded(&mut http, &mut store, |r| self.resolve_window(g, c, window, r))?;
+        let (start, count) =
+            self.batched_reads_seeded(&mut http, &mut store, |r| self.resolve_window(g, c, window, r))?;
 
         let group = &self.channel_groups[g];
         // Only sizes the read: a byte-less group (a virtual master) fetches
@@ -4198,7 +4285,9 @@ impl MdfIndex {
             let mut reader = ChunkedUrlReader { http, store };
             return self.values_f64_window(g, c, start, count, raw, &mut reader);
         }
-        self.batched_reads_seeded(&mut http, &mut store, |r| self.values_f64_window(g, c, start, count, raw, r))
+        self.batched_reads_seeded(&mut http, &mut store, |r| {
+            self.values_f64_window(g, c, start, count, raw, r)
+        })
     }
 
     /// First and last master (time) value of the group holding `name`, or
@@ -4265,7 +4354,11 @@ impl MdfIndex {
         mut op: impl FnMut(&mut RecordingRangeReader<'_>) -> Result<T, MdfError>,
     ) -> Result<T, MdfError> {
         for _ in 0..MAX_BATCH_ROUNDS {
-            let mut recorder = RecordingRangeReader { store: &*store, misses: Vec::new(), whole_request: true };
+            let mut recorder = RecordingRangeReader {
+                store: &*store,
+                misses: Vec::new(),
+                whole_request: true,
+            };
             let result = op(&mut recorder);
             let misses = std::mem::take(&mut recorder.misses);
             if misses.is_empty() {
@@ -4343,20 +4436,37 @@ impl MdfIndex {
 
     /// Locate every name (in the group(s) named `group`, when given), failing
     /// with `ChannelNotFound` on the first unknown one.
-    pub(crate) fn locate_all<S: AsRef<str>>(&self, names: &[S], group: &GroupRef) -> Result<Vec<(usize, usize)>, MdfError> {
-        names.iter().map(|name| self.locate_checked(name.as_ref(), group)).collect()
+    pub(crate) fn locate_all<S: AsRef<str>>(
+        &self,
+        names: &[S],
+        group: &GroupRef,
+    ) -> Result<Vec<(usize, usize)>, MdfError> {
+        names
+            .iter()
+            .map(|name| self.locate_checked(name.as_ref(), group))
+            .collect()
     }
 
     /// A [`Signal`] for channel `(g, c)` from its decoded parts.
     fn make_signal(&self, g: usize, c: usize, timestamps: Vec<f64>, values: Vec<Option<DecodedValue>>) -> Signal {
         let channel = &self.channel_groups[g].channels[c];
-        Signal { name: channel.name.clone().unwrap_or_default(), unit: channel.unit.clone(), timestamps, values }
+        Signal {
+            name: channel.name.clone().unwrap_or_default(),
+            unit: channel.unit.clone(),
+            timestamps,
+            values,
+        }
     }
 
     /// `read_many` of whole channels from an in-memory file (a mapped file
     /// source): the same decoding as [`read`](Self::read), each time axis once.
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_many_from_slice(&self, targets: &[(usize, usize)], raw: bool, data: &[u8]) -> Result<Vec<Signal>, MdfError> {
+    fn read_many_from_slice(
+        &self,
+        targets: &[(usize, usize)],
+        raw: bool,
+        data: &[u8],
+    ) -> Result<Vec<Signal>, MdfError> {
         let mut axes: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
         let mut out = Vec::with_capacity(targets.len());
         for &(g, c) in targets {
@@ -4565,7 +4675,10 @@ impl MdfIndex {
             }
             for (tg, tc) in conversions {
                 let channel = &self.channel_groups[tg].channels[tc];
-                if channel.conversion.is_none() && channel.conversion_addr != 0 && primed.insert(channel.conversion_addr) {
+                if channel.conversion.is_none()
+                    && channel.conversion_addr != 0
+                    && primed.insert(channel.conversion_addr)
+                {
                     self.resolve_channel_conversion(tg, tc, &mut cached)?;
                 }
             }
@@ -4638,11 +4751,21 @@ impl MdfIndex {
                 *widest = (*widest).max(count);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
+            total = total.saturating_add(
+                channel
+                    .vlsd_data_blocks
+                    .iter()
+                    .fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))),
+            );
         }
         records.into_iter().fold(total, |sum, (g, count)| {
             let group = &self.channel_groups[g];
-            if group.data_blocks.iter().chain(&group.invalidation_blocks).any(|b| b.is_compressed) {
+            if group
+                .data_blocks
+                .iter()
+                .chain(&group.invalidation_blocks)
+                .any(|b| b.is_compressed)
+            {
                 // A window fetches and inflates every compressed block it
                 // touches whole: count the group whole.
                 return group
@@ -4669,11 +4792,21 @@ impl MdfIndex {
                 groups.insert(mg);
             }
             let channel = &self.channel_groups[g].channels[c];
-            total = total.saturating_add(channel.vlsd_data_blocks.iter().fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))));
+            total = total.saturating_add(
+                channel
+                    .vlsd_data_blocks
+                    .iter()
+                    .fold(0u64, |s, b| s.saturating_add(Self::block_memory(b))),
+            );
         }
         groups
             .iter()
-            .flat_map(|&g| self.channel_groups[g].data_blocks.iter().chain(&self.channel_groups[g].invalidation_blocks))
+            .flat_map(|&g| {
+                self.channel_groups[g]
+                    .data_blocks
+                    .iter()
+                    .chain(&self.channel_groups[g].invalidation_blocks)
+            })
             .fold(total, |sum, b| sum.saturating_add(Self::block_memory(b)))
     }
 
@@ -4742,7 +4875,10 @@ impl MdfIndex {
         // Attempt the second read even when the first failed, so a probing
         // reader records both gaps in one pass.
         let last = self.values_f64_window(mg, m, n - 1, 1, false, reader)?;
-        Ok(Some(TimeRange { start: first?[0], end: last[0] }))
+        Ok(Some(TimeRange {
+            start: first?[0],
+            end: last[0],
+        }))
     }
 
     /// Memory-map a file source, naming it in the error when it cannot be
@@ -4767,7 +4903,10 @@ impl MdfIndex {
             )));
         }
         let file = std::fs::File::open(path).map_err(|e| {
-            MdfError::IOError(std::io::Error::new(e.kind(), format!("cannot open source '{path}': {e}")))
+            MdfError::IOError(std::io::Error::new(
+                e.kind(),
+                format!("cannot open source '{path}': {e}"),
+            ))
         })?;
         let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         check_resource_size(path, self.file_size, mmap.len() as u64)?;
@@ -4794,7 +4933,9 @@ impl MdfIndex {
         let _ = (g, c, raw, with_master);
         match self.require_source()? {
             #[cfg(not(target_arch = "wasm32"))]
-            Source::File(path) => Ok(SourceReader::File(MmapRangeReader { mmap: self.map_source_file(path)? })),
+            Source::File(path) => Ok(SourceReader::File(MmapRangeReader {
+                mmap: self.map_source_file(path)?,
+            })),
             #[cfg(target_arch = "wasm32")]
             Source::File(_) => Err(MdfError::BlockSerializationError(
                 "file sources are not available on wasm32".to_string(),
@@ -4802,7 +4943,13 @@ impl MdfIndex {
             #[cfg(feature = "http")]
             Source::Url(url) => {
                 let http = self.http_source(url)?;
-                Ok(SourceReader::Url(self.url_reader_with_conversion(http, g, c, raw, with_master)?))
+                Ok(SourceReader::Url(self.url_reader_with_conversion(
+                    http,
+                    g,
+                    c,
+                    raw,
+                    with_master,
+                )?))
             }
         }
     }
@@ -4822,7 +4969,12 @@ impl MdfIndex {
                 Some((mg, m)) => self.read_channel_values_from_slice_as_f64(mg, m, false, &mmap)?,
                 None => Vec::new(),
             };
-            return Ok(Signal { name, unit, timestamps, values });
+            return Ok(Signal {
+                name,
+                unit,
+                timestamps,
+                values,
+            });
         }
 
         let values = self.read_values_via_source(g, c, raw)?;
@@ -4831,7 +4983,12 @@ impl MdfIndex {
             None => Vec::new(),
         };
 
-        Ok(Signal { name, unit, timestamps, values })
+        Ok(Signal {
+            name,
+            unit,
+            timestamps,
+            values,
+        })
     }
 
     /// Wrap `http` for a value read of `(g, c)`: a deferred conversion is
@@ -4932,7 +5089,11 @@ impl MdfIndex {
     ///
     /// This returns the raw [`ConversionBlock`]; [`conversion`](Self::conversion)
     /// is the contract method returning a plain [`ConversionInfo`].
-    pub fn conversion_block(&self, name: &str, group: impl Into<GroupRef>) -> Result<Option<ConversionBlock>, MdfError> {
+    pub fn conversion_block(
+        &self,
+        name: &str,
+        group: impl Into<GroupRef>,
+    ) -> Result<Option<ConversionBlock>, MdfError> {
         let (g, c) = self.locate_checked(name, &group.into())?;
         let channel = &self.channel_groups[g].channels[c];
         if let Some(conv) = &channel.conversion {
@@ -4946,7 +5107,9 @@ impl MdfIndex {
             Source::File(path) => {
                 let mmap = self.map_source_file(path)?;
                 let mut slice_reader = BorrowedSliceReader { data: &mmap };
-                Ok(self.resolve_conversion(channel, &mut slice_reader)?.map(Cow::into_owned))
+                Ok(self
+                    .resolve_conversion(channel, &mut slice_reader)?
+                    .map(Cow::into_owned))
             }
             #[cfg(target_arch = "wasm32")]
             Source::File(_) => Err(MdfError::BlockSerializationError(
@@ -4962,12 +5125,7 @@ impl MdfIndex {
     }
 
     /// Read one channel's values as `f64` lazily through the attached source.
-    pub(crate) fn read_values_f64_via_source(
-        &self,
-        g: usize,
-        c: usize,
-        raw: bool,
-    ) -> Result<Vec<f64>, MdfError> {
+    pub(crate) fn read_values_f64_via_source(&self, g: usize, c: usize, raw: bool) -> Result<Vec<f64>, MdfError> {
         #[cfg(target_arch = "wasm32")]
         let _ = (g, c, raw);
         match self.require_source()? {
@@ -4990,14 +5148,14 @@ impl MdfIndex {
     }
 
     /// Get the exact byte ranges needed to read all data for a specific channel
-    /// 
+    ///
     /// Returns a vector of (file_offset, length) tuples representing the byte ranges
     /// that need to be read from the file to get all data for the specified channel.
-    /// 
+    ///
     /// # Arguments
     /// * `group_index` - Index of the channel group
     /// * `channel_index` - Index of the channel within the group
-    /// 
+    ///
     /// # Returns
     /// * `Ok(Vec<(u64, u64)>)` - Vector of (offset, length) byte ranges
     /// * `Err(MdfError)` - If indices are invalid or channel type not supported
@@ -5006,10 +5164,14 @@ impl MdfIndex {
         group_index: usize,
         channel_index: usize,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        
-        let channel = group.channels.get(channel_index)
+
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         // VLSD channels not supported for byte range calculation
@@ -5020,15 +5182,15 @@ impl MdfIndex {
     }
 
     /// Get the exact byte ranges for a specific record range of a channel
-    /// 
+    ///
     /// This is useful when you only want to read a subset of records rather than all data.
-    /// 
+    ///
     /// # Arguments
     /// * `group_index` - Index of the channel group
     /// * `channel_index` - Index of the channel within the group
     /// * `start_record` - Starting record index (0-based)
     /// * `record_count` - Number of records to read
-    /// 
+    ///
     /// # Returns
     /// * `Ok(Vec<(u64, u64)>)` - Vector of (offset, length) byte ranges
     /// * `Err(MdfError)` - If indices are invalid, range is out of bounds, or channel type not supported
@@ -5039,10 +5201,14 @@ impl MdfIndex {
         start_record: u64,
         record_count: u64,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        
-        let channel = group.channels.get(channel_index)
+
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         // Validate record range with checked arithmetic (forged inputs must
@@ -5055,9 +5221,9 @@ impl MdfIndex {
         })?;
         let total = self.records(group)?.0;
         if end_record > total {
-            return Err(MdfError::BlockSerializationError(
-                format!("Record range starting at {start_record} for {record_count} records exceeds total records {total}")
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "Record range starting at {start_record} for {record_count} records exceeds total records {total}"
+            )));
         }
 
         // VLSD channels not supported for byte range calculation
@@ -5088,15 +5254,23 @@ impl MdfIndex {
         Self::checked_record_size(group)?;
         let record_size = group.data_stream_record_size() as usize;
         let channel_offset_in_record = group.record_id_len as usize + channel.byte_offset as usize;
-        
+
         // Calculate how many bytes this channel needs per record
-        let channel_bytes_per_record = if matches!(channel.data_type,
-            DataType::StringLatin1 | DataType::StringUtf8 | DataType::StringUtf16LE | 
-            DataType::StringUtf16BE | DataType::ByteArray | DataType::MimeSample | DataType::MimeStream)
-        {
+        let channel_bytes_per_record = if matches!(
+            channel.data_type,
+            DataType::StringLatin1
+                | DataType::StringUtf8
+                | DataType::StringUtf16LE
+                | DataType::StringUtf16BE
+                | DataType::ByteArray
+                | DataType::MimeSample
+                | DataType::MimeStream
+        ) {
             channel.bit_count as usize / 8
         } else {
-            (channel.bit_offset as usize + channel.bit_count as usize).div_ceil(8).max(1)
+            (channel.bit_offset as usize + channel.bit_count as usize)
+                .div_ceil(8)
+                .max(1)
         };
 
         // The data blocks form one byte stream in which record `r`'s field
@@ -5113,7 +5287,7 @@ impl MdfIndex {
         for data_block in &group.data_blocks {
             if data_block.is_compressed {
                 return Err(MdfError::BlockSerializationError(
-                    "Compressed blocks not supported for byte range calculation".to_string()
+                    "Compressed blocks not supported for byte range calculation".to_string(),
                 ));
             }
             let block_end = block_start.saturating_add(Self::data_section_size(data_block)?);
@@ -5122,7 +5296,9 @@ impl MdfIndex {
             }
             // Selected records whose field intersects [block_start, block_end):
             // r·size + offset < block_end and r·size + offset + len > block_start.
-            let first = (block_start + 1).saturating_sub(field_offset + field_len).div_ceil(size);
+            let first = (block_start + 1)
+                .saturating_sub(field_offset + field_len)
+                .div_ceil(size);
             let first = first.max(start_record);
             let last = match block_end.checked_sub(field_offset + 1) {
                 Some(v) => (v / size).min(end_record - 1),
@@ -5195,9 +5371,13 @@ impl MdfIndex {
         raw: bool,
         reader: &mut R,
     ) -> Result<Vec<f64>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        let channel = group.channels.get(channel_index)
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let conversion = self.read_conversion(channel, reader, raw)?;
@@ -5224,7 +5404,17 @@ impl MdfIndex {
 
         // Records split between two blocks are reassembled.
         Self::for_each_whole_records(reader, group, |run| {
-            Self::decode_records_to_f64(run, record_size, group, channel, conversion.as_deref(), &temp_cb, linear_coeffs, has_conversion, &mut values)
+            Self::decode_records_to_f64(
+                run,
+                record_size,
+                group,
+                channel,
+                conversion.as_deref(),
+                &temp_cb,
+                linear_coeffs,
+                has_conversion,
+                &mut values,
+            )
         })?;
 
         Ok(values)
@@ -5242,9 +5432,13 @@ impl MdfIndex {
         raw: bool,
         file_data: &[u8],
     ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        let channel = group.channels.get(channel_index)
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let mut slice_reader = BorrowedSliceReader { data: file_data };
@@ -5292,9 +5486,13 @@ impl MdfIndex {
         raw: bool,
         file_data: &[u8],
     ) -> Result<Vec<f64>, MdfError> {
-        let group = self.channel_groups.get(group_index)
+        let group = self
+            .channel_groups
+            .get(group_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid group index".to_string()))?;
-        let channel = group.channels.get(channel_index)
+        let channel = group
+            .channels
+            .get(channel_index)
             .ok_or_else(|| MdfError::BlockSerializationError("Invalid channel index".to_string()))?;
 
         let mut slice_reader = BorrowedSliceReader { data: file_data };
@@ -5327,7 +5525,17 @@ impl MdfIndex {
         for data_block in &group.data_blocks {
             let block_data = Self::slice_data_block(file_data, data_block, BlockCheck::data(group))?;
             records.feed(block_data, |run| {
-                Self::decode_records_to_f64(run, record_size, group, channel, conversion.as_deref(), &temp_cb, linear_coeffs, has_conversion, &mut values)
+                Self::decode_records_to_f64(
+                    run,
+                    record_size,
+                    group,
+                    channel,
+                    conversion.as_deref(),
+                    &temp_cb,
+                    linear_coeffs,
+                    has_conversion,
+                    &mut values,
+                )
             })?;
         }
 
@@ -5349,7 +5557,11 @@ impl MdfIndex {
     /// Slice a data block from file_data, skipping the 24-byte block header.
     /// Uses checked arithmetic so a forged offset/size errors instead of
     /// wrapping or panicking.
-    fn slice_data_block<'a>(file_data: &'a [u8], data_block: &DataBlockInfo, check: BlockCheck) -> Result<&'a [u8], MdfError> {
+    fn slice_data_block<'a>(
+        file_data: &'a [u8],
+        data_block: &DataBlockInfo,
+        check: BlockCheck,
+    ) -> Result<&'a [u8], MdfError> {
         Self::data_section_size(data_block)?;
         let too_short = |expected: usize| MdfError::TooShortBuffer {
             actual: file_data.len(),
@@ -5438,21 +5650,32 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
     }
 
     /// Read a numeric channel as plain `f64` values — see [`MdfIndex::values`].
-    pub fn values<'o>(&mut self, name: &str, options: impl Into<Option<&'o ReadOptions>>) -> Result<Vec<f64>, MdfError> {
+    pub fn values<'o>(
+        &mut self,
+        name: &str,
+        options: impl Into<Option<&'o ReadOptions>>,
+    ) -> Result<Vec<f64>, MdfError> {
         let default = ReadOptions::default();
         let options = options.into().unwrap_or(&default);
         let window = options.window()?;
         let (g, c) = self.index.locate_checked(name, options.group_ref())?;
         if window == Window::All {
-            return self.index.read_channel_values_as_f64(g, c, options.raw, &mut self.reader);
+            return self
+                .index
+                .read_channel_values_as_f64(g, c, options.raw, &mut self.reader);
         }
         let (start, count) = self.index.resolve_window(g, c, window, &mut self.reader)?;
-        self.index.values_f64_window(g, c, start, count, options.raw, &mut self.reader)
+        self.index
+            .values_f64_window(g, c, start, count, options.raw, &mut self.reader)
     }
 
     /// Rust-only: all samples of a channel as decoded values (no time axis),
     /// keeping text and byte values that `values` would turn into `NaN`.
-    pub fn decoded_values(&mut self, name: &str, group: impl Into<GroupRef>) -> Result<Vec<Option<DecodedValue>>, MdfError> {
+    pub fn decoded_values(
+        &mut self,
+        name: &str,
+        group: impl Into<GroupRef>,
+    ) -> Result<Vec<Option<DecodedValue>>, MdfError> {
         let (g, c) = self.index.locate_checked(name, &group.into())?;
         self.index.read_channel_values(g, c, false, &mut self.reader)
     }
@@ -5472,11 +5695,17 @@ impl<'a, R: ByteRangeReader<Error = MdfError>> MdfReader<'a, R> {
         let timestamps = match self.index.master_location(g, c) {
             Some((mg, m)) => {
                 let axis = self.index.read_channel_values_as_f64(mg, m, false, &mut self.reader)?;
-                self.index.complete_axis(axis, (mg, m), g, values.len(), &mut self.reader)?
+                self.index
+                    .complete_axis(axis, (mg, m), g, values.len(), &mut self.reader)?
             }
             None => Vec::new(),
         };
-        Ok(Signal { name, unit, timestamps, values })
+        Ok(Signal {
+            name,
+            unit,
+            timestamps,
+            values,
+        })
     }
 }
 
@@ -5502,7 +5731,12 @@ pub(crate) fn read_signal_window<R: ByteRangeReader<Error = MdfError>>(
         Some((mg, m)) => index.values_f64_window(mg, m, start, count, false, reader)?,
         None => Vec::new(),
     };
-    Ok(Signal { name, unit, timestamps, values: values? })
+    Ok(Signal {
+        name,
+        unit,
+        timestamps,
+        values: values?,
+    })
 }
 
 #[cfg(all(test, feature = "http"))]
@@ -5568,15 +5802,26 @@ mod http_retry_tests {
     #[test]
     fn retries_are_bounded() {
         let (url, count) = serve(&[BUSY, BUSY, BUSY, BUSY, BUSY, OK]);
-        let error = HttpRangeReader::new(url).unwrap().read_range(0, 4).unwrap_err().to_string();
-        assert!(error.contains("503") && error.contains("gave up after 4 attempts"), "{error}");
+        let error = HttpRangeReader::new(url)
+            .unwrap()
+            .read_range(0, 4)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("503") && error.contains("gave up after 4 attempts"),
+            "{error}"
+        );
         assert_eq!(count.load(Ordering::SeqCst), 4);
     }
 
     #[test]
     fn permanent_failures_are_not_retried() {
         let (url, count) = serve(&[MISSING, OK]);
-        let error = HttpRangeReader::new(url).unwrap().read_range(0, 4).unwrap_err().to_string();
+        let error = HttpRangeReader::new(url)
+            .unwrap()
+            .read_range(0, 4)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("404"), "{error}");
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
@@ -5651,7 +5896,8 @@ mod url_read_tests {
         let t: Vec<f64> = (0..n).map(|i| i as f64 * 1e-3).collect();
         let x: Vec<f64> = (0..n).map(|i| (i % 977) as f64).collect();
         w.start_data_block(&g).unwrap();
-        w.write_columns(&g, &[ColumnData::F64(&t), ColumnData::F64(&x), ColumnData::F64(&x)]).unwrap();
+        w.write_columns(&g, &[ColumnData::F64(&t), ColumnData::F64(&x), ColumnData::F64(&x)])
+            .unwrap();
         w.finish_data_block(&g).unwrap();
         w.finalize().unwrap();
     }
@@ -5664,12 +5910,18 @@ mod url_read_tests {
         let dir = tempfile::tempdir().unwrap();
         let (row, col) = (dir.path().join("row.mf4"), dir.path().join("col.mf4"));
         build(&row);
-        let opts = crate::ColumnOptions { block_size: 256 * 1024, ..Default::default() };
+        let opts = crate::ColumnOptions {
+            block_size: 256 * 1024,
+            ..Default::default()
+        };
         crate::to_column_oriented(&row, &col, &opts).unwrap();
         for path in [&row, &col] {
             let mdf = Mdf::from_file(path.to_str().unwrap()).unwrap();
             let index = MdfIndex::from_file(path.to_str().unwrap()).unwrap();
-            assert!(index.channel_groups.iter().any(|g| g.data_blocks.len() > 1), "several data blocks");
+            assert!(
+                index.channel_groups.iter().any(|g| g.data_blocks.len() > 1),
+                "several data blocks"
+            );
             let url = serve(std::fs::read(path).unwrap());
             let names = ["A", "t", "B", "A"];
             let targets = index.locate_all(&names, &crate::GroupRef::Any).unwrap();
@@ -5684,16 +5936,26 @@ mod url_read_tests {
                 let want = mdf.read_many(&names, options).unwrap();
                 let window = options.window().unwrap();
                 for limit in [0, u64::MAX] {
-                    let got = index.read_many_url_limited(&url, &targets, window, options.raw, limit).unwrap();
+                    let got = index
+                        .read_many_url_limited(&url, &targets, window, options.raw, limit)
+                        .unwrap();
                     for (g, w) in got.iter().zip(&want) {
-                        assert_eq!((&g.values, &g.timestamps), (&w.values, &w.timestamps), "limit {limit} {options:?}");
+                        assert_eq!(
+                            (&g.values, &g.timestamps),
+                            (&w.values, &w.timestamps),
+                            "limit {limit} {options:?}"
+                        );
                     }
                     // Windowed `values` takes the same two paths.
                     if window != Window::All {
                         for (&(g, c), name) in targets.iter().zip(names) {
                             let got = index.values_window_url(&url, g, c, window, options.raw, limit).unwrap();
                             let want = mdf.values(name, options).unwrap();
-                            assert_eq!(format!("{got:?}"), format!("{want:?}"), "values limit {limit} {options:?}");
+                            assert_eq!(
+                                format!("{got:?}"),
+                                format!("{want:?}"),
+                                "values limit {limit} {options:?}"
+                            );
                         }
                     }
                 }
@@ -5709,7 +5971,11 @@ mod url_read_tests {
             .map(|&o| DataBlockInfo::plain(o, 24 + 800))
             .collect();
         let store = FragmentStore::new();
-        let mut reader = RecordingRangeReader { store: &store, misses: Vec::new(), whole_request: true };
+        let mut reader = RecordingRangeReader {
+            store: &store,
+            misses: Vec::new(),
+            whole_request: true,
+        };
         let result = MdfIndex::for_each_data_section(&mut reader, &blocks, super::BlockCheck::ANY, |_| Ok(()));
         assert!(result.is_err());
         assert_eq!(reader.misses, vec![(0, 824), (10_000, 824), (20_000, 824)]);
@@ -5720,7 +5986,7 @@ mod url_read_tests {
 mod list_data_tests {
     use super::{BorrowedSliceReader, MdfIndex};
     use crate::blocks::common::DataType;
-    use crate::column::{to_column_oriented_bytes, ColumnOptions};
+    use crate::column::{ColumnOptions, to_column_oriented_bytes};
     use crate::writer::MdfWriter;
 
     /// A column file whose `Temp` column is `##LD` + `##DV` + `##DI`.
@@ -5756,14 +6022,26 @@ mod list_data_tests {
         w.finish_data_block(&cg).unwrap();
         w.finalize().unwrap();
         let bytes = std::fs::read(&path).unwrap();
-        to_column_oriented_bytes(&bytes, &ColumnOptions { block_size: 256, ..Default::default() }).unwrap().0
+        to_column_oriented_bytes(
+            &bytes,
+            &ColumnOptions {
+                block_size: 256,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0
     }
 
     #[test]
     fn joined_slices_do_not_depend_on_the_slice_size() {
         let bytes = column_file();
         let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
-        let group = index.channel_groups.iter().find(|g| g.separate_invalidation()).expect("an ##LD + ##DI group");
+        let group = index
+            .channel_groups
+            .iter()
+            .find(|g| g.separate_invalidation())
+            .expect("an ##LD + ##DI group");
         assert!(group.data_blocks.len() > 1, "several ##DV blocks");
         let joined = |step: u64| {
             let mut out = Vec::new();
@@ -5793,8 +6071,13 @@ mod list_data_tests {
     fn a_probe_inside_a_block_records_header_and_data_in_one_pass() {
         use crate::fragments::{FragmentStore, RecordingRangeReader};
         let store = FragmentStore::new();
-        let mut reader = RecordingRangeReader { store: &store, misses: Vec::new(), whole_request: false };
-        let result = MdfIndex::for_each_window_section(&mut reader, &one_block(), 8, 10, 1, super::BlockCheck::ANY, |_| Ok(()));
+        let mut reader = RecordingRangeReader {
+            store: &store,
+            misses: Vec::new(),
+            whole_request: false,
+        };
+        let result =
+            MdfIndex::for_each_window_section(&mut reader, &one_block(), 8, 10, 1, super::BlockCheck::ANY, |_| Ok(()));
         assert!(result.is_err());
         let mut misses = reader.misses.clone();
         misses.sort();
@@ -5806,7 +6089,15 @@ mod list_data_tests {
         let blocks = vec![super::DataBlockInfo::plain(u64::MAX - 10, 824)];
         let mut reader = BorrowedSliceReader { data: &[] };
         for start in [0, 10] {
-            let result = MdfIndex::for_each_window_section(&mut reader, &blocks, 8, start, 1, super::BlockCheck::ANY, |_| Ok(()));
+            let result = MdfIndex::for_each_window_section(
+                &mut reader,
+                &blocks,
+                8,
+                start,
+                1,
+                super::BlockCheck::ANY,
+                |_| Ok(()),
+            );
             assert!(result.is_err(), "window at record {start}");
         }
     }

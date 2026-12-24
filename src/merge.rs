@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 
-use byteorder::{ByteOrder, BigEndian, LittleEndian};
+use byteorder::{BigEndian, ByteOrder, LittleEndian};
 use md5::{Digest, Md5};
 
+use crate::blocks::common::{BlockParse, DataType, block_at, read_string_block};
+use crate::blocks::conversion::ConversionBlock;
 use crate::cut::{clone_block_to_writer, copy_attachments_to_writer, copy_file_history_to_writer};
 use crate::error::MdfError;
 use crate::output_file::replace_file;
-use crate::writer::MdfWriter;
+use crate::parsing::decoder::{DecodedValue, decode_channel_value};
 use crate::parsing::mdf_file::MdfFile;
 use crate::parsing::raw_channel::vlsd_payload;
 use crate::parsing::record_stream::VlsdStream;
-use crate::parsing::decoder::{decode_channel_value, DecodedValue};
-use crate::blocks::common::{BlockParse, DataType, block_at, read_string_block};
-use crate::blocks::conversion::ConversionBlock;
+use crate::writer::MdfWriter;
 
 #[derive(Debug, Clone)]
 struct ChannelMeta {
@@ -71,7 +71,11 @@ impl GroupMeta {
     fn matches(&self, other: &Self) -> bool {
         self.record_id_len == other.record_id_len
             && self.channels.len() == other.channels.len()
-            && self.channels.iter().zip(other.channels.iter()).all(|(a, b)| a.matches(b))
+            && self
+                .channels
+                .iter()
+                .zip(other.channels.iter())
+                .all(|(a, b)| a.matches(b))
     }
 }
 
@@ -96,7 +100,10 @@ type Fingerprint = [u8; 16];
 
 impl<'a> Fingerprints<'a> {
     fn new(mmap: &'a [u8]) -> Self {
-        Fingerprints { mmap, known: HashMap::new() }
+        Fingerprints {
+            mmap,
+            known: HashMap::new(),
+        }
     }
 
     /// A digest of the block at `addr`: a conversion's type, the bit patterns
@@ -265,7 +272,6 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
     Ok(groups)
 }
 
-
 /// Merge two MDF files into a new file.
 ///
 /// Channel groups that share the same layout — channel names, data types,
@@ -294,7 +300,9 @@ fn collect_groups(file: &MdfFile, src_file: usize) -> Result<Vec<MergedGroup>, M
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] otherwise.
 pub fn merge_files(output: &str, first: &str, second: &str) -> Result<(), MdfError> {
-    replace_file(output.as_ref(), &[first.as_ref(), second.as_ref()], |file| merge_to_file(file, first, second))
+    replace_file(output.as_ref(), &[first.as_ref(), second.as_ref()], |file| {
+        merge_to_file(file, first, second)
+    })
 }
 
 fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(), MdfError> {
@@ -381,8 +389,11 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
                     cn.name = Some(n.clone());
                 }
                 cn.sync_type = ch.sync_type;
-                cn.attachment_addrs =
-                    ch.attachment_addrs.iter().filter_map(|a| attachment_map.get(a).copied()).collect();
+                cn.attachment_addrs = ch
+                    .attachment_addrs
+                    .iter()
+                    .filter_map(|a| attachment_map.get(a).copied())
+                    .collect();
                 if ch.is_vlsd {
                     cn.channel_type = 1;
                     // Non-zero placeholder so `start_data_block` recognises this
@@ -403,15 +414,14 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
             // Clone conversion/unit/comment/source blocks from the source
             // file and patch the channel's links (CN link offsets: source 48,
             // conversion 56, unit 72, comment 80 — same as cut).
-            let cn_pos = writer.get_block_position(&id).ok_or_else(|| {
-                MdfError::BlockLinkError(format!("cn '{}' not found", id))
-            })?;
+            let cn_pos = writer
+                .get_block_position(&id)
+                .ok_or_else(|| MdfError::BlockLinkError(format!("cn '{}' not found", id)))?;
             let new_source = clone_block_to_writer(&mut writer, src_mmap, ch.source_addr, cache)?;
             if new_source != 0 {
                 writer.update_link(cn_pos + 48, new_source)?;
             }
-            let new_conv =
-                clone_block_to_writer(&mut writer, src_mmap, ch.conversion_addr, cache)?;
+            let new_conv = clone_block_to_writer(&mut writer, src_mmap, ch.conversion_addr, cache)?;
             if new_conv != 0 {
                 writer.update_link(cn_pos + 56, new_conv)?;
             }

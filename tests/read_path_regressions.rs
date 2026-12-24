@@ -105,7 +105,8 @@ fn time_val_file(path: &str, n: usize) {
     w.start_data_block(&g).unwrap();
     let t: Vec<f64> = (0..n).map(|i| i as f64 * 0.01).collect();
     let v: Vec<f64> = (0..n).map(|i| i as f64 * 10.0).collect();
-    w.write_columns(&g, &[ColumnData::F64(&t), ColumnData::F64(&v)]).unwrap();
+    w.write_columns(&g, &[ColumnData::F64(&t), ColumnData::F64(&v)])
+        .unwrap();
     w.finish_data_block(&g).unwrap();
     w.finalize().unwrap();
 }
@@ -264,7 +265,12 @@ fn raw_record_iterator_refuses_split_records_instead_of_dropping_them() -> Resul
 fn mdf_vlsd_honours_invalidation_bits() -> Result<(), MdfError> {
     // Record 1 is invalid but still has its own ##SD entry (asammdf style).
     let path = tmp("vlsd_invalid.mf4");
-    vlsd_file(&path, DataType::StringUtf8, &[b"a", b"b", b"c"], &[(true, 0), (false, 1), (true, 2)]);
+    vlsd_file(
+        &path,
+        DataType::StringUtf8,
+        &[b"a", b"b", b"c"],
+        &[(true, 0), (false, 1), (true, 2)],
+    );
     let mdf = Mdf::from_file(&path)?;
     let index = MdfIndex::from_file(&path)?;
     let want = strs(&[Some("a"), None, Some("c")]);
@@ -278,7 +284,12 @@ fn mdf_vlsd_follows_each_records_offset() -> Result<(), MdfError> {
     // Records 0 and 2 share one entry; record 1 points at an entry stored
     // before the one record 0 uses.
     let path = tmp("vlsd_offsets.mf4");
-    vlsd_file(&path, DataType::StringUtf8, &[b"other", b"same"], &[(true, 1), (true, 0), (true, 1)]);
+    vlsd_file(
+        &path,
+        DataType::StringUtf8,
+        &[b"other", b"same"],
+        &[(true, 1), (true, 0), (true, 1)],
+    );
     let mdf = Mdf::from_file(&path)?;
     let index = MdfIndex::from_file(&path)?;
     let want = strs(&[Some("same"), Some("other"), Some("same")]);
@@ -299,7 +310,12 @@ fn mdf_vlsd_follows_each_records_offset() -> Result<(), MdfError> {
 fn mdf_vlsd_records_split_across_data_blocks() -> Result<(), MdfError> {
     // 3 records of 17 bytes (16 data + 1 invalidation byte) over 20 + 31 bytes.
     let path = tmp("vlsd_split.mf4");
-    vlsd_file(&path, DataType::StringUtf8, &[b"x", b"y", b"z"], &[(true, 2), (false, 1), (true, 0)]);
+    vlsd_file(
+        &path,
+        DataType::StringUtf8,
+        &[b"x", b"y", b"z"],
+        &[(true, 2), (false, 1), (true, 0)],
+    );
     split_data_block(&path, &[20, 31]);
     let mdf = Mdf::from_file(&path)?;
     assert_eq!(texts(&mdf.read("Msg", None)?), strs(&[Some("z"), None, Some("x")]));
@@ -312,13 +328,20 @@ fn raw_records_and_cut_reassemble_split_vlsd_records() -> Result<(), MdfError> {
     // fragments. `RawChannel::records` (and `cut`, which uses it) follow the
     // offsets of reassembled records too.
     let path = tmp("vlsd_split_raw.mf4");
-    vlsd_file(&path, DataType::StringUtf8, &[b"x", b"y", b"z"], &[(true, 2), (false, 1), (true, 0), (true, 1)]);
+    vlsd_file(
+        &path,
+        DataType::StringUtf8,
+        &[b"x", b"y", b"z"],
+        &[(true, 2), (false, 1), (true, 0), (true, 1)],
+    );
     split_data_block(&path, &[20, 7, 41]);
 
     let file = mf4_rs::parsing::mdf_file::MdfFile::parse_from_file(&path)?;
     let dg = &file.data_groups[0];
     let cg = &dg.channel_groups[0];
-    let payloads = cg.raw_channels[1].records(dg, cg, &file.mmap)?.collect::<Result<Vec<_>, _>>()?;
+    let payloads = cg.raw_channels[1]
+        .records(dg, cg, &file.mmap)?
+        .collect::<Result<Vec<_>, _>>()?;
     // The invalid record 1 still points at a real entry, which is returned.
     assert_eq!(payloads, vec![&b"z"[..], &b"y"[..], &b"x"[..], &b"y"[..]]);
 
@@ -343,13 +366,29 @@ fn malformed_vlsd_offset_fields_fail_only_when_read_in_both_readers() -> Result<
         std::fs::write(path, &b).unwrap();
     };
     let all_invalid = tmp("vlsd_bad_field_invalid.mf4");
-    vlsd_file(&all_invalid, DataType::StringUtf8, &[b"a", b"b"], &[(false, 0), (false, 1)]);
+    vlsd_file(
+        &all_invalid,
+        DataType::StringUtf8,
+        &[b"a", b"b"],
+        &[(false, 0), (false, 1)],
+    );
     patch_bit_count(&all_invalid, 0);
-    assert_eq!(Mdf::from_file(&all_invalid)?.read("Msg", None)?.values, vec![None, None]);
-    assert_eq!(MdfIndex::from_file(&all_invalid)?.read("Msg", None)?.values, vec![None, None]);
+    assert_eq!(
+        Mdf::from_file(&all_invalid)?.read("Msg", None)?.values,
+        vec![None, None]
+    );
+    assert_eq!(
+        MdfIndex::from_file(&all_invalid)?.read("Msg", None)?.values,
+        vec![None, None]
+    );
 
     let one_valid = tmp("vlsd_bad_field_valid.mf4");
-    vlsd_file(&one_valid, DataType::StringUtf8, &[b"a", b"b"], &[(false, 0), (true, 1)]);
+    vlsd_file(
+        &one_valid,
+        DataType::StringUtf8,
+        &[b"a", b"b"],
+        &[(false, 0), (true, 1)],
+    );
     patch_bit_count(&one_valid, 0);
     assert!(Mdf::from_file(&one_valid)?.read("Msg", None).is_err());
     assert!(MdfIndex::from_file(&one_valid)?.read("Msg", None).is_err());
@@ -361,7 +400,12 @@ fn mdf_values_decodes_numeric_vlsd() -> Result<(), MdfError> {
     let path = tmp("vlsd_numeric.mf4");
     let payloads: Vec<[u8; 8]> = (0..3u64).map(|i| (100 + i).to_le_bytes()).collect();
     let refs: Vec<&[u8]> = payloads.iter().map(|p| p.as_slice()).collect();
-    vlsd_file(&path, DataType::UnsignedIntegerLE, &refs, &[(true, 0), (true, 1), (true, 2)]);
+    vlsd_file(
+        &path,
+        DataType::UnsignedIntegerLE,
+        &refs,
+        &[(true, 0), (true, 1), (true, 2)],
+    );
     let mdf = Mdf::from_file(&path)?;
     let index = MdfIndex::from_file(&path)?;
     assert_eq!(mdf.read("Msg", None)?.values_f64(), vec![100.0, 101.0, 102.0]);
@@ -374,10 +418,18 @@ fn mdf_values_decodes_numeric_vlsd() -> Result<(), MdfError> {
 fn cut_follows_vlsd_record_offsets() -> Result<(), MdfError> {
     let path = tmp("vlsd_cut_in.mf4");
     let out = tmp("vlsd_cut_out.mf4");
-    vlsd_file(&path, DataType::StringUtf8, &[b"other", b"same"], &[(true, 1), (true, 0), (true, 1)]);
+    vlsd_file(
+        &path,
+        DataType::StringUtf8,
+        &[b"other", b"same"],
+        &[(true, 1), (true, 0), (true, 1)],
+    );
     mf4_rs::cut_mdf_by_time(&path, &out, 0.0, 10.0)?;
     let mdf = Mdf::from_file(&out)?;
-    assert_eq!(texts(&mdf.read("Msg", None)?), strs(&[Some("same"), Some("other"), Some("same")]));
+    assert_eq!(
+        texts(&mdf.read("Msg", None)?),
+        strs(&[Some("same"), Some("other"), Some("same")])
+    );
     Ok(())
 }
 
@@ -399,10 +451,16 @@ fn integers_spanning_more_than_64_bits_decode_correctly() {
     let be = (((unsigned as u128) << 4).to_be_bytes())[7..].to_vec();
 
     let cb = int_channel(DataType::UnsignedIntegerLE, 4, 62);
-    assert_eq!(decode_channel_value(&le, 0, &cb), Some(DecodedValue::UnsignedInteger(unsigned)));
+    assert_eq!(
+        decode_channel_value(&le, 0, &cb),
+        Some(DecodedValue::UnsignedInteger(unsigned))
+    );
     assert_eq!(decode_f64_from_record(&le, 0, &cb), unsigned as f64);
     let cb = int_channel(DataType::UnsignedIntegerBE, 4, 62);
-    assert_eq!(decode_channel_value(&be, 0, &cb), Some(DecodedValue::UnsignedInteger(unsigned)));
+    assert_eq!(
+        decode_channel_value(&be, 0, &cb),
+        Some(DecodedValue::UnsignedInteger(unsigned))
+    );
     assert_eq!(decode_f64_from_record(&be, 0, &cb), unsigned as f64);
 
     // -5 as a 62-bit two's complement value.
@@ -411,10 +469,16 @@ fn integers_spanning_more_than_64_bits_decode_correctly() {
     let le = (((raw62 as u128) << 4).to_le_bytes())[..9].to_vec();
     let be = (((raw62 as u128) << 4).to_be_bytes())[7..].to_vec();
     let cb = int_channel(DataType::SignedIntegerLE, 4, 62);
-    assert_eq!(decode_channel_value(&le, 0, &cb), Some(DecodedValue::SignedInteger(signed)));
+    assert_eq!(
+        decode_channel_value(&le, 0, &cb),
+        Some(DecodedValue::SignedInteger(signed))
+    );
     assert_eq!(decode_f64_from_record(&le, 0, &cb), signed as f64);
     let cb = int_channel(DataType::SignedIntegerBE, 4, 62);
-    assert_eq!(decode_channel_value(&be, 0, &cb), Some(DecodedValue::SignedInteger(signed)));
+    assert_eq!(
+        decode_channel_value(&be, 0, &cb),
+        Some(DecodedValue::SignedInteger(signed))
+    );
     assert_eq!(decode_f64_from_record(&be, 0, &cb), signed as f64);
 }
 
@@ -429,9 +493,16 @@ fn integers_wider_than_64_bits_are_rejected_without_panicking() {
     ] {
         let cb = int_channel(data_type.clone(), 0, 72);
         let decoded = std::panic::catch_unwind(|| decode_channel_value(&record, 0, &cb));
-        assert_eq!(decoded.ok(), Some(None), "{data_type:?}: a 72-bit integer is not decodable");
+        assert_eq!(
+            decoded.ok(),
+            Some(None),
+            "{data_type:?}: a 72-bit integer is not decodable"
+        );
         let f = std::panic::catch_unwind(|| decode_f64_from_record(&record, 0, &cb));
-        assert!(f.is_ok_and(f64::is_nan), "{data_type:?}: a 72-bit integer must decode as NaN");
+        assert!(
+            f.is_ok_and(f64::is_nan),
+            "{data_type:?}: a 72-bit integer must decode as NaN"
+        );
     }
 }
 
@@ -443,9 +514,17 @@ fn conversion_block_from_truncated_bytes_errors() {
     let bytes = block(b"##CC", &[], &[]);
     let mut header = bytes.clone();
     put_u64(&mut header, 16, 4);
-    for buf in [header.clone(), [header.clone(), vec![0u8; 32]].concat(), [header, vec![0u8; 36]].concat()] {
+    for buf in [
+        header.clone(),
+        [header.clone(), vec![0u8; 32]].concat(),
+        [header, vec![0u8; 36]].concat(),
+    ] {
         let result = std::panic::catch_unwind(|| ConversionBlock::from_bytes(&buf).map(|_| ()));
-        assert!(matches!(result, Ok(Err(_))), "a truncated ##CC of {} bytes must be an error", buf.len());
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "a truncated ##CC of {} bytes must be an error",
+            buf.len()
+        );
     }
 }
 
@@ -486,31 +565,67 @@ fn local_index_skips_nil_data_list_links_like_mdf() -> Result<(), MdfError> {
 // ----- the optimised read paths give what slicing a whole read gives --------------------------
 
 fn slice(s: &Signal, start: usize, count: usize) -> (Vec<Option<DecodedValue>>, Vec<f64>) {
-    let ts = if s.timestamps.is_empty() { vec![] } else { s.timestamps[start..start + count].to_vec() };
+    let ts = if s.timestamps.is_empty() {
+        vec![]
+    } else {
+        s.timestamps[start..start + count].to_vec()
+    };
     (s.values[start..start + count].to_vec(), ts)
 }
 
 /// Records of a time axis in `[t0, t1]`, by scanning.
 fn scan(axis: &[f64], t0: Option<f64>, t1: Option<f64>) -> (usize, usize) {
-    let start = axis.iter().position(|&t| t0.is_none_or(|t0| t >= t0)).unwrap_or(axis.len());
-    let end = axis.iter().position(|&t| t1.is_some_and(|t1| t > t1)).unwrap_or(axis.len()).max(start);
+    let start = axis
+        .iter()
+        .position(|&t| t0.is_none_or(|t0| t >= t0))
+        .unwrap_or(axis.len());
+    let end = axis
+        .iter()
+        .position(|&t| t1.is_some_and(|t1| t > t1))
+        .unwrap_or(axis.len())
+        .max(start);
     (start, end - start)
 }
 
 fn check_windows(mdf: &Mdf, name: &str, group: Option<&str>, raw: bool) -> Result<(), MdfError> {
-    let base = ReadOptions { group: group.into(), raw, ..Default::default() };
+    let base = ReadOptions {
+        group: group.into(),
+        raw,
+        ..Default::default()
+    };
     let whole = mdf.read(name, &base)?;
     let n = whole.values.len();
-    let axis = if whole.timestamps.is_empty() { mdf.values(name, &ReadOptions { raw: false, ..base.clone() })? } else { whole.timestamps.clone() };
+    let axis = if whole.timestamps.is_empty() {
+        mdf.values(
+            name,
+            &ReadOptions {
+                raw: false,
+                ..base.clone()
+            },
+        )?
+    } else {
+        whole.timestamps.clone()
+    };
     for (start, count) in [(0, 0), (0, 1), (0, n), (n / 3, 5.min(n - n / 3)), (n - 1, 1), (n, 0)] {
-        let opts = ReadOptions { start_record: Some(start as u64), record_count: Some(count as u64), ..base.clone() };
+        let opts = ReadOptions {
+            start_record: Some(start as u64),
+            record_count: Some(count as u64),
+            ..base.clone()
+        };
         let got = mdf.read(name, &opts)?;
         let (values, timestamps) = slice(&whole, start, count);
         assert_eq!(got.values, values, "{name} records({start}, {count})");
-        assert_eq!(got.timestamps, timestamps, "{name} records({start}, {count}) timestamps");
+        assert_eq!(
+            got.timestamps, timestamps,
+            "{name} records({start}, {count}) timestamps"
+        );
         let want_f64: Vec<f64> = got.values_f64();
         let got_f64 = mdf.values(name, &opts)?;
-        assert_eq!(format!("{got_f64:?}"), format!("{want_f64:?}"), "{name} values records({start}, {count})");
+        assert_eq!(
+            format!("{got_f64:?}"),
+            format!("{want_f64:?}"),
+            "{name} values records({start}, {count})"
+        );
     }
     let (lo, hi) = (axis[0], axis[n - 1]);
     let mid = axis[n / 2];
@@ -523,7 +638,11 @@ fn check_windows(mdf: &Mdf, name: &str, group: Option<&str>, raw: bool) -> Resul
         (Some(hi + 1.0), None),
         (None, Some(lo - 1.0)),
     ] {
-        let opts = ReadOptions { start_time: t0, end_time: t1, ..base.clone() };
+        let opts = ReadOptions {
+            start_time: t0,
+            end_time: t1,
+            ..base.clone()
+        };
         let got = mdf.read(name, &opts)?;
         let (start, count) = scan(&axis, t0, t1);
         let (values, timestamps) = slice(&whole, start, count);
@@ -572,7 +691,14 @@ fn mdf_windows_match_slices_on_column_oriented_files() -> Result<(), MdfError> {
     let src = tmp("windows_row.mf4");
     let out = tmp("windows_col.mf4");
     time_val_file(&src, 500);
-    mf4_rs::to_column_oriented(&src, &out, &ColumnOptions { block_size: 1024, ..Default::default() })?;
+    mf4_rs::to_column_oriented(
+        &src,
+        &out,
+        &ColumnOptions {
+            block_size: 1024,
+            ..Default::default()
+        },
+    )?;
     let mdf = Mdf::from_file(&out)?;
     check_windows(&mdf, "Val", Some("G"), false)?;
     check_windows(&mdf, "Time", Some("G"), false)?;
@@ -607,7 +733,10 @@ fn mdf_lookups_keep_their_error_behaviour() -> Result<(), MdfError> {
         Err(MdfError::TooShortBuffer { .. }) => {}
         other => panic!("{what}: expected the name read error, got {other:?}"),
     };
-    let in_group = |g: Option<&str>| ReadOptions { group: g.into(), ..Default::default() };
+    let in_group = |g: Option<&str>| ReadOptions {
+        group: g.into(),
+        ..Default::default()
+    };
 
     // `Val`'s name link points past the end of the file.
     let (path, mut b) = three_channels("broken_channel_name.mf4")?;
@@ -693,7 +822,10 @@ fn vlsd_offset_fields_narrower_than_64_bits_read_alike() -> Result<(), MdfError>
     assert_eq!(texts(&Mdf::from_file(&path)?.read("Msg", None)?), want);
     let index = MdfIndex::from_file(&path)?;
     assert_eq!(texts(&index.read("Msg", None)?), want);
-    assert_eq!(texts(&index.read("Msg", &ReadOptions::new().records(1, 2))?), want[1..].to_vec());
+    assert_eq!(
+        texts(&index.read("Msg", &ReadOptions::new().records(1, 2))?),
+        want[1..].to_vec()
+    );
     Ok(())
 }
 
@@ -740,12 +872,23 @@ fn algebraic_conversions_keep_their_results() {
     for _ in 0..3 {
         for &(formula, x, want) in cases {
             let cc = conversion(ConversionType::Algebraic, vec![], Some(formula));
-            assert_eq!(apply(&cc, DecodedValue::Float(x)), DecodedValue::Float(want), "{formula} at {x}");
-            assert_eq!(apply(&cc, DecodedValue::UnsignedInteger(x as u64)), DecodedValue::Float(want), "{formula}");
+            assert_eq!(
+                apply(&cc, DecodedValue::Float(x)),
+                DecodedValue::Float(want),
+                "{formula} at {x}"
+            );
+            assert_eq!(
+                apply(&cc, DecodedValue::UnsignedInteger(x as u64)),
+                DecodedValue::Float(want),
+                "{formula}"
+            );
         }
     }
     let cc = conversion(ConversionType::Algebraic, vec![], Some("X * 2"));
-    assert_eq!(apply(&cc, DecodedValue::String("s".into())), DecodedValue::String("s".into()));
+    assert_eq!(
+        apply(&cc, DecodedValue::String("s".into())),
+        DecodedValue::String("s".into())
+    );
 }
 
 /// The table lookup as it was implemented before (linear scan), as reference.
@@ -792,10 +935,17 @@ fn table_lookups_match_the_reference_scan() {
         vec![0.0, 0.0, 1.0, 10.0, 1.0, 20.0, 2.0, 30.0],
         (0..256).flat_map(|i| [i as f64 * 3.0, (i * i) as f64]).collect(),
     ];
-    let probes: Vec<f64> = (-20..=800).map(|i| i as f64 * 0.37).chain([f64::NAN, -1e300, 1e300, 0.0, 1.0, 2.5]).collect();
+    let probes: Vec<f64> = (-20..=800)
+        .map(|i| i as f64 * 0.37)
+        .chain([f64::NAN, -1e300, 1e300, 0.0, 1.0, 2.5])
+        .collect();
     for table in &tables {
         for interp in [true, false] {
-            let cc_type = if interp { ConversionType::TableLookupInterp } else { ConversionType::TableLookupNoInterp };
+            let cc_type = if interp {
+                ConversionType::TableLookupInterp
+            } else {
+                ConversionType::TableLookupNoInterp
+            };
             let cc = conversion(cc_type, table.clone(), None);
             for &x in &probes {
                 let want = reference_lookup(table, x, interp).unwrap_or(x);

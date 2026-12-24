@@ -5,7 +5,7 @@
 
 use mf4_rs::index::SliceRangeReader;
 use mf4_rs::{
-    to_column_oriented, ColumnOptions, DecodedValue, GroupRef, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions,
+    ColumnOptions, DecodedValue, GroupRef, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions, to_column_oriented,
 };
 
 /// Four groups — two named "CAN", two unnamed — each with `t` (master) and
@@ -23,7 +23,10 @@ fn build(path: &std::path::Path) -> Result<(), MdfError> {
     for (i, g) in groups.iter().enumerate() {
         w.start_data_block(g)?;
         for r in 0..3 {
-            w.write_record(g, &[DecodedValue::Float(r as f64), DecodedValue::Float((100 * i + r) as f64)])?;
+            w.write_record(
+                g,
+                &[DecodedValue::Float(r as f64), DecodedValue::Float((100 * i + r) as f64)],
+            )?;
         }
         w.finish_data_block(g)?;
     }
@@ -67,7 +70,11 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
         assert_eq!(signal.timestamps, vec![0.0, 1.0, 2.0]);
         for (label, idx) in [("index", &index), ("json index", &reloaded)] {
             assert_eq!(idx.values("Speed", &options)?, speed(g), "{label} values, group {g}");
-            assert_eq!(parts(&idx.read("Speed", &options)?), parts(&signal), "{label} read, group {g}");
+            assert_eq!(
+                parts(&idx.read("Speed", &options)?),
+                parts(&signal),
+                "{label} read, group {g}"
+            );
             let many: Vec<_> = idx.read_many(&["Speed", "t"], &options)?.iter().map(parts).collect();
             let want: Vec<_> = mdf.read_many(&["Speed", "t"], &options)?.iter().map(parts).collect();
             assert_eq!(many, want, "{label} read_many, group {g}");
@@ -91,7 +98,11 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
     for g in 0..4 {
         let options = ReadOptions::new().group(g);
         let mut bound = remote.open(SliceRangeReader::new(bytes.clone()));
-        assert_eq!(bound.values("Speed", &options)?, speed(g), "range-reader index, group {g}");
+        assert_eq!(
+            bound.values("Speed", &options)?,
+            speed(g),
+            "range-reader index, group {g}"
+        );
         assert_eq!(bound.time_range("Speed", g)?, mdf.time_range("Speed", g)?);
         assert_eq!(remote.conversion("Speed", g)?, None);
         assert_eq!(reader.values("Speed", &options)?, speed(g), "MdfReader, group {g}");
@@ -109,8 +120,10 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
     // A position past the last group finds nothing.
     assert_eq!(mdf.channel("Speed", 4)?, None);
     assert_eq!(index.channel("Speed", 4)?, None);
-    for result in [mdf.values("Speed", &ReadOptions::new().group(4)), index.values("Speed", &ReadOptions::new().group(4))]
-    {
+    for result in [
+        mdf.values("Speed", &ReadOptions::new().group(4)),
+        index.values("Speed", &ReadOptions::new().group(4)),
+    ] {
         match result {
             Err(MdfError::ChannelNotFound { name, group }) => {
                 assert_eq!((name.as_str(), group.as_deref()), ("Speed", Some("#4")));
@@ -123,7 +136,10 @@ fn a_position_reaches_every_group() -> Result<(), MdfError> {
     assert_eq!(GroupRef::from(Some("CAN")), GroupRef::Name("CAN".into()));
     assert_eq!(GroupRef::from(&"CAN".to_string()), GroupRef::Name("CAN".into()));
     assert_eq!(GroupRef::from(2usize), GroupRef::Index(2));
-    assert_eq!(GroupRef::from(std::borrow::Cow::Borrowed("CAN")), GroupRef::Name("CAN".into()));
+    assert_eq!(
+        GroupRef::from(std::borrow::Cow::Borrowed("CAN")),
+        GroupRef::Name("CAN".into())
+    );
     assert_eq!(GroupRef::from(Box::<str>::from("CAN")), GroupRef::Name("CAN".into()));
     Ok(())
 }

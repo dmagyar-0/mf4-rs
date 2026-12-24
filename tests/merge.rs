@@ -1,9 +1,9 @@
-use mf4_rs::writer::MdfWriter;
-use mf4_rs::parsing::decoder::DecodedValue;
 use mf4_rs::api::mdf::Mdf;
-use mf4_rs::merge::merge_files;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
+use mf4_rs::merge::merge_files;
+use mf4_rs::parsing::decoder::DecodedValue;
+use mf4_rs::writer::MdfWriter;
 
 #[test]
 fn merge_simple_files() -> Result<(), MdfError> {
@@ -11,13 +11,19 @@ fn merge_simple_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_1.mf4");
     let f2 = dir.join("mf4_merge_2.mf4");
     let out = dir.join("mf4_merge_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     // first file with one record value 1
     let mut w1 = MdfWriter::new(f1.to_str().unwrap())?;
     w1.init_mdf_file()?;
     let cg1 = w1.add_channel_group_with(None, |_| {})?;
-    w1.add_channel_with(&cg1, None, |ch| { ch.data_type = DataType::UnsignedIntegerLE; })?;
+    w1.add_channel_with(&cg1, None, |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+    })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
     w1.write_record(&cg1, &[DecodedValue::UnsignedInteger(1)])?;
     w1.finish_data_block(&cg1)?;
@@ -27,7 +33,9 @@ fn merge_simple_files() -> Result<(), MdfError> {
     let mut w2 = MdfWriter::new(f2.to_str().unwrap())?;
     w2.init_mdf_file()?;
     let cg2 = w2.add_channel_group_with(None, |_| {})?;
-    w2.add_channel_with(&cg2, None, |ch| { ch.data_type = DataType::UnsignedIntegerLE; })?;
+    w2.add_channel_with(&cg2, None, |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+    })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
     w2.write_record(&cg2, &[DecodedValue::UnsignedInteger(2)])?;
     w2.finish_data_block(&cg2)?;
@@ -42,7 +50,9 @@ fn merge_simple_files() -> Result<(), MdfError> {
     let values = channels[0].decoded_values()?;
     assert_eq!(values.len(), 2);
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -52,7 +62,11 @@ fn merge_float_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_f1.mf4");
     let f2 = dir.join("mf4_merge_f2.mf4");
     let out = dir.join("mf4_merge_f_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let v1 = [0.1f64, 0.2, 0.3];
     let v2 = [0.4f64, 0.5];
@@ -60,18 +74,28 @@ fn merge_float_files() -> Result<(), MdfError> {
     let mut w1 = MdfWriter::new(f1.to_str().unwrap())?;
     w1.init_mdf_file()?;
     let cg1 = w1.add_channel_group_with(None, |_| {})?;
-    w1.add_channel_with(&cg1, None, |ch| { ch.data_type = DataType::FloatLE; ch.bit_count = 64; })?;
+    w1.add_channel_with(&cg1, None, |ch| {
+        ch.data_type = DataType::FloatLE;
+        ch.bit_count = 64;
+    })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
-    for v in &v1 { w1.write_record(&cg1, &[DecodedValue::Float(*v)])?; }
+    for v in &v1 {
+        w1.write_record(&cg1, &[DecodedValue::Float(*v)])?;
+    }
     w1.finish_data_block(&cg1)?;
     w1.finalize()?;
 
     let mut w2 = MdfWriter::new(f2.to_str().unwrap())?;
     w2.init_mdf_file()?;
     let cg2 = w2.add_channel_group_with(None, |_| {})?;
-    w2.add_channel_with(&cg2, None, |ch| { ch.data_type = DataType::FloatLE; ch.bit_count = 64; })?;
+    w2.add_channel_with(&cg2, None, |ch| {
+        ch.data_type = DataType::FloatLE;
+        ch.bit_count = 64;
+    })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
-    for v in &v2 { w2.write_record(&cg2, &[DecodedValue::Float(*v)])?; }
+    for v in &v2 {
+        w2.write_record(&cg2, &[DecodedValue::Float(*v)])?;
+    }
     w2.finish_data_block(&cg2)?;
     w2.finalize()?;
 
@@ -91,7 +115,9 @@ fn merge_float_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -101,7 +127,11 @@ fn merge_signed_int_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_si1.mf4");
     let f2 = dir.join("mf4_merge_si2.mf4");
     let out = dir.join("mf4_merge_si_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let v1: [i64; 2] = [-2, -1];
     let v2: [i64; 3] = [0, 1, 2];
@@ -109,18 +139,28 @@ fn merge_signed_int_files() -> Result<(), MdfError> {
     let mut w1 = MdfWriter::new(f1.to_str().unwrap())?;
     w1.init_mdf_file()?;
     let cg1 = w1.add_channel_group_with(None, |_| {})?;
-    w1.add_channel_with(&cg1, None, |ch| { ch.data_type = DataType::SignedIntegerLE; ch.bit_count = 32; })?;
+    w1.add_channel_with(&cg1, None, |ch| {
+        ch.data_type = DataType::SignedIntegerLE;
+        ch.bit_count = 32;
+    })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
-    for v in &v1 { w1.write_record(&cg1, &[DecodedValue::SignedInteger(*v)])?; }
+    for v in &v1 {
+        w1.write_record(&cg1, &[DecodedValue::SignedInteger(*v)])?;
+    }
     w1.finish_data_block(&cg1)?;
     w1.finalize()?;
 
     let mut w2 = MdfWriter::new(f2.to_str().unwrap())?;
     w2.init_mdf_file()?;
     let cg2 = w2.add_channel_group_with(None, |_| {})?;
-    w2.add_channel_with(&cg2, None, |ch| { ch.data_type = DataType::SignedIntegerLE; ch.bit_count = 32; })?;
+    w2.add_channel_with(&cg2, None, |ch| {
+        ch.data_type = DataType::SignedIntegerLE;
+        ch.bit_count = 32;
+    })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
-    for v in &v2 { w2.write_record(&cg2, &[DecodedValue::SignedInteger(*v)])?; }
+    for v in &v2 {
+        w2.write_record(&cg2, &[DecodedValue::SignedInteger(*v)])?;
+    }
     w2.finish_data_block(&cg2)?;
     w2.finalize()?;
 
@@ -140,7 +180,9 @@ fn merge_signed_int_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -150,16 +192,31 @@ fn merge_mixed_float_uint_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_mix1.mf4");
     let f2 = dir.join("mf4_merge_mix2.mf4");
     let out = dir.join("mf4_merge_mix_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let mut w1 = MdfWriter::new(f1.to_str().unwrap())?;
     w1.init_mdf_file()?;
     let cg1 = w1.add_channel_group_with(None, |_| {})?;
-    let t1 = w1.add_channel_with(&cg1, None, |ch| { ch.data_type = DataType::FloatLE; ch.bit_count = 64; ch.name = Some("Time".into()); })?;
-    w1.add_channel_with(&cg1, Some(&t1), |ch| { ch.data_type = DataType::UnsignedIntegerLE; ch.bit_count = 32; ch.name = Some("Value".into()); })?;
+    let t1 = w1.add_channel_with(&cg1, None, |ch| {
+        ch.data_type = DataType::FloatLE;
+        ch.bit_count = 64;
+        ch.name = Some("Time".into());
+    })?;
+    w1.add_channel_with(&cg1, Some(&t1), |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+        ch.bit_count = 32;
+        ch.name = Some("Value".into());
+    })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
     for i in 0..3u64 {
-        w1.write_record(&cg1, &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)])?;
+        w1.write_record(
+            &cg1,
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
+        )?;
     }
     w1.finish_data_block(&cg1)?;
     w1.finalize()?;
@@ -167,11 +224,22 @@ fn merge_mixed_float_uint_files() -> Result<(), MdfError> {
     let mut w2 = MdfWriter::new(f2.to_str().unwrap())?;
     w2.init_mdf_file()?;
     let cg2 = w2.add_channel_group_with(None, |_| {})?;
-    let t2 = w2.add_channel_with(&cg2, None, |ch| { ch.data_type = DataType::FloatLE; ch.bit_count = 64; ch.name = Some("Time".into()); })?;
-    w2.add_channel_with(&cg2, Some(&t2), |ch| { ch.data_type = DataType::UnsignedIntegerLE; ch.bit_count = 32; ch.name = Some("Value".into()); })?;
+    let t2 = w2.add_channel_with(&cg2, None, |ch| {
+        ch.data_type = DataType::FloatLE;
+        ch.bit_count = 64;
+        ch.name = Some("Time".into());
+    })?;
+    w2.add_channel_with(&cg2, Some(&t2), |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+        ch.bit_count = 32;
+        ch.name = Some("Value".into());
+    })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
     for i in 3..6u64 {
-        w2.write_record(&cg2, &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)])?;
+        w2.write_record(
+            &cg2,
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
+        )?;
     }
     w2.finish_data_block(&cg2)?;
     w2.finalize()?;
@@ -197,7 +265,9 @@ fn merge_mixed_float_uint_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -207,7 +277,11 @@ fn merge_fixed_bytearray_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_ba1.mf4");
     let f2 = dir.join("mf4_merge_ba2.mf4");
     let out = dir.join("mf4_merge_ba_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let p1: Vec<[u8; 8]> = vec![[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14, 15, 16]];
     let p2: Vec<[u8; 8]> = vec![[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11]];
@@ -221,7 +295,9 @@ fn merge_fixed_bytearray_files() -> Result<(), MdfError> {
         ch.channel_type = 0;
     })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
-    for p in &p1 { w1.write_record(&cg1, &[DecodedValue::ByteArray(p.to_vec())])?; }
+    for p in &p1 {
+        w1.write_record(&cg1, &[DecodedValue::ByteArray(p.to_vec())])?;
+    }
     w1.finish_data_block(&cg1)?;
     w1.finalize()?;
 
@@ -234,7 +310,9 @@ fn merge_fixed_bytearray_files() -> Result<(), MdfError> {
         ch.channel_type = 0;
     })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
-    for p in &p2 { w2.write_record(&cg2, &[DecodedValue::ByteArray(p.to_vec())])?; }
+    for p in &p2 {
+        w2.write_record(&cg2, &[DecodedValue::ByteArray(p.to_vec())])?;
+    }
     w2.finish_data_block(&cg2)?;
     w2.finalize()?;
 
@@ -254,7 +332,9 @@ fn merge_fixed_bytearray_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -264,13 +344,20 @@ fn merge_different_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_a.mf4");
     let f2 = dir.join("mf4_merge_b.mf4");
     let out = dir.join("mf4_merge_out_diff.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     // file 1 with channel A
     let mut w1 = MdfWriter::new(f1.to_str().unwrap())?;
     w1.init_mdf_file()?;
     let cg1 = w1.add_channel_group_with(None, |_| {})?;
-    w1.add_channel_with(&cg1, None, |ch| { ch.data_type = DataType::UnsignedIntegerLE; ch.name = Some("A".into()); })?;
+    w1.add_channel_with(&cg1, None, |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+        ch.name = Some("A".into());
+    })?;
     w1.start_data_block_for_cg(&cg1, 0)?;
     w1.write_record(&cg1, &[DecodedValue::UnsignedInteger(1)])?;
     w1.finish_data_block(&cg1)?;
@@ -280,7 +367,10 @@ fn merge_different_files() -> Result<(), MdfError> {
     let mut w2 = MdfWriter::new(f2.to_str().unwrap())?;
     w2.init_mdf_file()?;
     let cg2 = w2.add_channel_group_with(None, |_| {})?;
-    w2.add_channel_with(&cg2, None, |ch| { ch.data_type = DataType::UnsignedIntegerLE; ch.name = Some("B".into()); })?;
+    w2.add_channel_with(&cg2, None, |ch| {
+        ch.data_type = DataType::UnsignedIntegerLE;
+        ch.name = Some("B".into());
+    })?;
     w2.start_data_block_for_cg(&cg2, 0)?;
     w2.write_record(&cg2, &[DecodedValue::UnsignedInteger(2)])?;
     w2.finish_data_block(&cg2)?;
@@ -292,7 +382,9 @@ fn merge_different_files() -> Result<(), MdfError> {
     let groups = mdf.channel_groups();
     assert_eq!(groups.len(), 2);
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -320,8 +412,7 @@ fn write_vlsd_file<P: AsRef<std::path::Path>>(
     w.start_data_block_for_cg(&cg, 0)?;
     for p in payloads {
         let value = match data_type {
-            DataType::StringUtf8 | DataType::StringLatin1
-            | DataType::StringUtf16LE | DataType::StringUtf16BE => {
+            DataType::StringUtf8 | DataType::StringLatin1 | DataType::StringUtf16LE | DataType::StringUtf16BE => {
                 DecodedValue::String(String::from_utf8(p.clone()).expect("utf8 test payload"))
             }
             _ => DecodedValue::ByteArray(p.clone()),
@@ -338,7 +429,11 @@ fn merge_vlsd_string_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_vs1.mf4");
     let f2 = dir.join("mf4_merge_vs2.mf4");
     let out = dir.join("mf4_merge_vs_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let s1: Vec<&str> = vec!["alpha", "bravo"];
     let s2: Vec<&str> = vec!["charlie", "delta", "echo"];
@@ -364,7 +459,9 @@ fn merge_vlsd_string_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -374,7 +471,11 @@ fn merge_vlsd_bytearray_files() -> Result<(), MdfError> {
     let f1 = dir.join("mf4_merge_vb1.mf4");
     let f2 = dir.join("mf4_merge_vb2.mf4");
     let out = dir.join("mf4_merge_vb_out.mf4");
-    for p in [&f1, &f2, &out] { if p.exists() { std::fs::remove_file(p)?; } }
+    for p in [&f1, &f2, &out] {
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+    }
 
     let p1: Vec<Vec<u8>> = vec![vec![1, 2], vec![3, 4, 5, 6]];
     let p2: Vec<Vec<u8>> = vec![vec![], vec![7], vec![8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]];
@@ -398,7 +499,9 @@ fn merge_vlsd_bytearray_files() -> Result<(), MdfError> {
         }
     }
 
-    for p in [&f1, &f2, &out] { std::fs::remove_file(p)?; }
+    for p in [&f1, &f2, &out] {
+        std::fs::remove_file(p)?;
+    }
     Ok(())
 }
 
@@ -426,8 +529,15 @@ fn merge_keeps_group_names() -> Result<(), MdfError> {
     let names: Vec<_> = merged.groups()?.into_iter().map(|g| (g.name, g.record_count)).collect();
     assert_eq!(
         names,
-        [(Some("Engine".to_string()), 2), (Some("Other".to_string()), 1), (Some("Third".to_string()), 1)]
+        [
+            (Some("Engine".to_string()), 2),
+            (Some("Other".to_string()), 1),
+            (Some("Third".to_string()), 1)
+        ]
     );
-    assert_eq!(merged.values("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?, [1.0, 1.0]);
+    assert_eq!(
+        merged.values("Speed", &mf4_rs::ReadOptions::new().group("Engine"))?,
+        [1.0, 1.0]
+    );
     Ok(())
 }

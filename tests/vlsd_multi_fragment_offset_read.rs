@@ -34,7 +34,7 @@ fn build_vlsd_with_uneven_fragments(path: &str) -> Result<Vec<Vec<u8>>, MdfError
     // the writer flushes the small leading entry as fragment 0, and emits
     // the big entry alone in fragment 1. Result: |F1| > |F0|.
     let payloads: Vec<Vec<u8>> = vec![
-        vec![0xAA; 1024 * 1024], // 1 MB
+        vec![0xAA; 1024 * 1024],     // 1 MB
         vec![0xBB; 5 * 1024 * 1024], // 5 MB (alone in its fragment)
         vec![0xCC; 256 * 1024],      // 256 KB (joins fragment 1 or starts F2)
     ];
@@ -76,11 +76,7 @@ fn build_vlsd_with_uneven_fragments(path: &str) -> Result<Vec<Vec<u8>>, MdfError
 /// Simulate a spec-conformant random-access VLSD reader (the way asammdf and
 /// Vector resolve inline offsets to entries). Returns each entry's payload as
 /// the offset-based reader would see it.
-fn read_vlsd_via_offsets(
-    bytes: &[u8],
-    dl_addr: u64,
-    inline_offsets: &[u64],
-) -> Result<Vec<Vec<u8>>, MdfError> {
+fn read_vlsd_via_offsets(bytes: &[u8], dl_addr: u64, inline_offsets: &[u64]) -> Result<Vec<Vec<u8>>, MdfError> {
     let dl = DataListBlock::from_bytes(&bytes[dl_addr as usize..])?;
     assert!(dl.next == 0, "test assumes a single DL node");
 
@@ -118,10 +114,7 @@ fn read_vlsd_via_offsets(
             }
         }
         let (frag_idx, intra) = chosen.ok_or_else(|| {
-            MdfError::BlockSerializationError(format!(
-                "virtual offset 0x{:x} not in any fragment",
-                virtual_offset
-            ))
+            MdfError::BlockSerializationError(format!("virtual offset 0x{:x} not in any fragment", virtual_offset))
         })?;
         let data = fragments[frag_idx].1;
         let intra = intra as usize;
@@ -235,11 +228,7 @@ fn vlsd_multi_fragment_offset_read_round_trip() -> Result<(), MdfError> {
             got.len(),
             want.len()
         );
-        assert_eq!(
-            got, want,
-            "offset-based read of entry {} returned wrong bytes",
-            i
-        );
+        assert_eq!(got, want, "offset-based read of entry {} returned wrong bytes", i);
     }
 
     std::fs::remove_file(&path)?;

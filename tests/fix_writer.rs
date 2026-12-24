@@ -89,13 +89,9 @@ fn type_mismatched_value_errors_on_write() -> Result<(), MdfError> {
     // Float into an unsigned integer channel: hard error.
     assert!(w.write_record(&cg, &[DecodedValue::Float(1.5)]).is_err());
     // String into a non-VLSD channel: hard error.
-    assert!(w
-        .write_record(&cg, &[DecodedValue::String("x".into())])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::String("x".into())]).is_err());
     // Negative signed value into an unsigned channel: hard error.
-    assert!(w
-        .write_record(&cg, &[DecodedValue::SignedInteger(-1)])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::SignedInteger(-1)]).is_err());
     // Non-negative signed value into an unsigned channel: accepted.
     w.write_record(&cg, &[DecodedValue::SignedInteger(7)])?;
     // Plain unsigned value: accepted.
@@ -128,9 +124,7 @@ fn unsigned_out_of_range_into_signed_errors() -> Result<(), MdfError> {
         ch.name = Some("I64".into());
     })?;
     w.start_data_block_for_cg(&cg, 0)?;
-    assert!(w
-        .write_record(&cg, &[DecodedValue::UnsignedInteger(u64::MAX)])
-        .is_err());
+    assert!(w.write_record(&cg, &[DecodedValue::UnsignedInteger(u64::MAX)]).is_err());
     w.write_record(&cg, &[DecodedValue::UnsignedInteger(42)])?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -434,8 +428,7 @@ fn vlsd_channel_gets_bit_count_64_and_null_data_link() -> Result<(), MdfError> {
     let (_, _, cg_addr) = first_dg(&bytes);
     let mut cgb = ChannelGroupBlock::from_bytes(&bytes[cg_addr as usize..]).unwrap();
     let channels = cgb.read_channels(&bytes).unwrap();
-    let vlsd: Vec<&ChannelBlock> =
-        channels.iter().filter(|c| c.channel_type == 1).collect();
+    let vlsd: Vec<&ChannelBlock> = channels.iter().filter(|c| c.channel_type == 1).collect();
     assert_eq!(vlsd.len(), 1);
     assert_eq!(vlsd[0].bit_count, 64, "VLSD slot is a u64 offset");
     assert_eq!(vlsd[0].data, 0, "no placeholder data link on disk");
@@ -465,10 +458,7 @@ fn vlsd_write_read_round_trip_without_sentinel() -> Result<(), MdfError> {
     for (i, m) in msgs.iter().enumerate() {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(i as f64 * 0.5),
-                DecodedValue::String((*m).into()),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.5), DecodedValue::String((*m).into())],
         )?;
     }
     w.finish_data_block(&cg)?;
@@ -516,9 +506,7 @@ fn init_mdf_file_sets_current_start_time() -> Result<(), MdfError> {
         .as_nanos() as u64;
 
     let mdf = Mdf::from_file(path.to_str().unwrap())?;
-    let start = mdf
-        .start_time_ns()
-        .expect("writer must stamp a non-zero start time");
+    let start = mdf.start_time_ns().expect("writer must stamp a non-zero start time");
     assert!(
         start >= before && start <= after,
         "start_time_ns {start} not within [{before}, {after}]"

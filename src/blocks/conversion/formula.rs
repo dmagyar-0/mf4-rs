@@ -140,7 +140,9 @@ impl Formula {
                         value_next = false;
                     }
                     'a'..='z' | 'A'..='Z' | '_' => {
-                        len = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+                        len = rest
+                            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .unwrap_or(rest.len());
                         let (name, after) = rest.split_at(len);
                         if let Some(arguments) = after.trim_start().strip_prefix('(') {
                             pending.push(Pending::Call(Function::named(name)?, 0));
@@ -212,7 +214,11 @@ impl Formula {
     /// The value at `X = x`.
     pub(super) fn eval(&self, x: f64) -> f64 {
         let mut small = [0.0; 16];
-        if self.depth <= small.len() { self.run(x, &mut small) } else { self.run(x, &mut vec![0.0; self.depth]) }
+        if self.depth <= small.len() {
+            self.run(x, &mut small)
+        } else {
+            self.run(x, &mut vec![0.0; self.depth])
+        }
     }
 
     fn run(&self, x: f64, stack: &mut [f64]) -> f64 {
@@ -339,6 +345,9 @@ mod tests {
         let n = 1_000_000;
         assert_eq!(at_2(&format!("{}X{}", "(".repeat(n), ")".repeat(n))), Some(2.0));
         assert_eq!(at_2(&format!("{}X", "-".repeat(n))), Some(2.0));
-        assert_eq!(at_2(&format!("{}X{}", "1+(".repeat(n), ")".repeat(n))), Some(1_000_002.0));
+        assert_eq!(
+            at_2(&format!("{}X{}", "1+(".repeat(n), ")".repeat(n))),
+            Some(1_000_002.0)
+        );
     }
 }

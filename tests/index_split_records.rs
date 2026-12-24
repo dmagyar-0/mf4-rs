@@ -105,12 +105,14 @@ fn three_channel_file(path: &str) {
     w.add_linear_conversion(&t, 1.0, 0.5).unwrap();
     w.add_float_channel(&g, "Val").unwrap();
     let s = w.add_int_channel(&g, "State").unwrap();
-    w.add_value_to_text_conversion(&s, &[(0, "off"), (1, "on")], "other").unwrap();
+    w.add_value_to_text_conversion(&s, &[(0, "off"), (1, "on")], "other")
+        .unwrap();
     w.start_data_block(&g).unwrap();
     let tv: Vec<f64> = (0..N).map(|i| i as f64).collect();
     let vv: Vec<f64> = (0..N).map(|i| (i * 7 % 13) as f64).collect();
     let sv: Vec<u64> = (0..N).map(|i| (i % 3) as u64).collect();
-    w.write_columns(&g, &[ColumnData::F64(&tv), ColumnData::F64(&vv), ColumnData::U64(&sv)]).unwrap();
+    w.write_columns(&g, &[ColumnData::F64(&tv), ColumnData::F64(&vv), ColumnData::U64(&sv)])
+        .unwrap();
     w.finish_data_block(&g).unwrap();
     w.finalize().unwrap();
 }
@@ -228,20 +230,42 @@ fn assert_matches_mdf(label: &str, mdf: &Mdf, names: &[&str], api: &Api<'_>) {
     for options in windows(&time_axis) {
         for &name in names {
             let want = mdf.read(name, &options).unwrap();
-            let got = (api.read)(name, &options)
-                .unwrap_or_else(|e| panic!("{label}: read({name}, {options:?}) failed: {e}"));
-            assert_eq!(debug(&got.values), debug(&want.values), "{label}: read({name}, {options:?}) values");
-            assert_eq!(debug(&got.timestamps), debug(&want.timestamps), "{label}: read({name}, {options:?}) timestamps");
+            let got =
+                (api.read)(name, &options).unwrap_or_else(|e| panic!("{label}: read({name}, {options:?}) failed: {e}"));
+            assert_eq!(
+                debug(&got.values),
+                debug(&want.values),
+                "{label}: read({name}, {options:?}) values"
+            );
+            assert_eq!(
+                debug(&got.timestamps),
+                debug(&want.timestamps),
+                "{label}: read({name}, {options:?}) timestamps"
+            );
             let got = (api.values)(name, &options)
                 .unwrap_or_else(|e| panic!("{label}: values({name}, {options:?}) failed: {e}"));
-            assert_eq!(debug(&got), debug(mdf.values(name, &options).unwrap()), "{label}: values({name}, {options:?})");
+            assert_eq!(
+                debug(&got),
+                debug(mdf.values(name, &options).unwrap()),
+                "{label}: values({name}, {options:?})"
+            );
         }
         let want = mdf.read_many(names, &options).unwrap();
-        let got = (api.read_many)(names, &options)
-            .unwrap_or_else(|e| panic!("{label}: read_many({options:?}) failed: {e}"));
+        let got =
+            (api.read_many)(names, &options).unwrap_or_else(|e| panic!("{label}: read_many({options:?}) failed: {e}"));
         for (g, w) in got.iter().zip(&want) {
-            assert_eq!(debug(&g.values), debug(&w.values), "{label}: read_many {} {options:?}", w.name);
-            assert_eq!(debug(&g.timestamps), debug(&w.timestamps), "{label}: read_many {} {options:?}", w.name);
+            assert_eq!(
+                debug(&g.values),
+                debug(&w.values),
+                "{label}: read_many {} {options:?}",
+                w.name
+            );
+            assert_eq!(
+                debug(&g.timestamps),
+                debug(&w.timestamps),
+                "{label}: read_many {} {options:?}",
+                w.name
+            );
         }
     }
     for &name in names {
@@ -313,7 +337,11 @@ fn index_reads_split_vlsd_records() -> Result<(), MdfError> {
     vlsd_file(&path, &[b"x", b"y"], &[(true, 1), (false, 0), (true, 1)]);
     split_data_block(&path, &[20, 31], None);
     let mdf = Mdf::from_file(&path)?;
-    let want = vec![Some(DecodedValue::String("y".into())), None, Some(DecodedValue::String("y".into()))];
+    let want = vec![
+        Some(DecodedValue::String("y".into())),
+        None,
+        Some(DecodedValue::String("y".into())),
+    ];
     assert_eq!(mdf.read("Msg", None)?.values, want);
 
     let index = MdfIndex::from_file(&path)?;
@@ -329,7 +357,10 @@ fn index_reads_split_vlsd_records() -> Result<(), MdfError> {
     let bytes = std::fs::read(&path).unwrap();
     let size = bytes.len() as u64;
     let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), size)?;
-    assert_eq!(remote.open(SliceRangeReader::new(bytes)).read("Msg", None)?.values, want);
+    assert_eq!(
+        remote.open(SliceRangeReader::new(bytes)).read("Msg", None)?.values,
+        want
+    );
     Ok(())
 }
 
@@ -487,7 +518,9 @@ mod url {
                         range_log.lock().unwrap().extend(range);
                         let (head, body): (String, &[u8]) = match range {
                             Some((s, _)) if s >= total => (
-                                format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n"),
+                                format!(
+                                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n"
+                                ),
                                 &[],
                             ),
                             Some((s, e)) => (
@@ -497,7 +530,10 @@ mod url {
                                 ),
                                 &bytes[s as usize..=e as usize],
                             ),
-                            None => (format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n"), &bytes[..]),
+                            None => (
+                                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n"),
+                                &bytes[..],
+                            ),
                         };
                         let mut response = head.into_bytes();
                         response.extend_from_slice(body);
@@ -508,7 +544,12 @@ mod url {
                 });
             }
         });
-        Server { url, stop, requests, ranges }
+        Server {
+            url,
+            stop,
+            requests,
+            ranges,
+        }
     }
 
     #[test]
@@ -531,7 +572,12 @@ mod url {
         let mdf = Mdf::from_file(&path)?;
         let server = serve(&path);
         let index = MdfIndex::from_url(&server.url)?;
-        assert_matches_mdf("from_url (equal-length)", &mdf, &["Val", "State", "Time"], &index_api(&index));
+        assert_matches_mdf(
+            "from_url (equal-length)",
+            &mdf,
+            &["Val", "State", "Time"],
+            &index_api(&index),
+        );
         Ok(())
     }
 
@@ -551,7 +597,9 @@ mod url {
             ReadOptions::new().records(0, N as u64),
             ReadOptions::new().records(100, 1500),
             ReadOptions::new().time(Some(time_axis[100]), Some(time_axis[1900])),
-            ReadOptions::new().time(Some(time_axis[100]), Some(time_axis[1900])).raw(true),
+            ReadOptions::new()
+                .time(Some(time_axis[100]), Some(time_axis[1900]))
+                .raw(true),
         ] {
             let before = server.requests();
             let values = index.values("Val", &options)?;
@@ -593,10 +641,10 @@ mod url {
         assert_eq!(conversion_blocks.len(), 2, "Time and State carry a conversion");
         let time_window = ReadOptions::new().time(Some(time_axis[100]), Some(time_axis[1900]));
         for (name, options) in [
-            ("Val", time_window.clone()),       // the time axis's conversion
+            ("Val", time_window.clone()), // the time axis's conversion
             ("Val", time_window.clone().raw(true)),
             ("State", ReadOptions::new().records(100, 1500)), // the channel's
-            ("State", time_window.clone()),     // both
+            ("State", time_window.clone()),                   // both
         ] {
             let before = server.ranges().len();
             let values = index.values(name, &options)?;
@@ -638,7 +686,10 @@ mod url {
         })?;
         w.start_data_block_for_cg(&cg, 0)?;
         for i in 0..50u64 {
-            w.write_record(&cg, &[DecodedValue::UnsignedInteger(0), DecodedValue::UnsignedInteger(i)])?;
+            w.write_record(
+                &cg,
+                &[DecodedValue::UnsignedInteger(0), DecodedValue::UnsignedInteger(i)],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;
@@ -659,7 +710,11 @@ mod url {
                     .values(name, &options)
                     .unwrap_or_else(|e| panic!("values({name}, {options:?}) over a URL failed: {e}"));
                 assert_eq!(got, want, "values({name}, {options:?})");
-                assert_eq!(index.read(name, &options)?.values_f64(), want, "read({name}, {options:?})");
+                assert_eq!(
+                    index.read(name, &options)?.values_f64(),
+                    want,
+                    "read({name}, {options:?})"
+                );
             }
         }
         Ok(())

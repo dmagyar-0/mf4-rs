@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use crate::blocks::common::{body, bytes_from, check_stored_lengths, BlockHeader, BlockParse};
+use crate::blocks::common::{BlockHeader, BlockParse, body, bytes_from, check_stored_lengths};
 use crate::blocks::data_block::DataBlock;
 use crate::blocks::data_list_block::DataListBlock;
 use crate::blocks::dz_block::{DzBlock, HeaderListBlock};
@@ -65,10 +65,17 @@ impl<'a> Section<'a> {
         if header.id == "##DZ" {
             let block = DzBlock::from_bytes(bytes)?;
             block.info().expect_org(ids)?;
-            return Ok(Section::Zipped(Arc::new(Zipped { block, addr, inflated: OnceLock::new() })));
+            return Ok(Section::Zipped(Arc::new(Zipped {
+                block,
+                addr,
+                inflated: OnceLock::new(),
+            })));
         }
         if !ids.contains(&header.id.as_str()) {
-            return Err(MdfError::BlockIDError { actual: header.id, expected: ids.join(" / ") });
+            return Err(MdfError::BlockIDError {
+                actual: header.id,
+                expected: ids.join(" / "),
+            });
         }
         let data = body(&header, bytes)?;
         Ok(Section::Plain(DataBlock { header, data }))
@@ -96,9 +103,10 @@ impl<'a> Section<'a> {
     pub(crate) fn bytes(&self) -> Result<&[u8], MdfError> {
         match self {
             Section::Plain(block) => Ok(block.data),
-            Section::Zipped(z) => match z.inflated.get_or_init(|| {
-                z.block.decompress_shared().map_err(|e| e.to_string())
-            }) {
+            Section::Zipped(z) => match z
+                .inflated
+                .get_or_init(|| z.block.decompress_shared().map_err(|e| e.to_string()))
+            {
                 Ok(data) => Ok(data),
                 Err(e) => Err(z.error(e)),
             },
@@ -174,8 +182,18 @@ impl<'a> RecordSections<'a> {
             total = total.saturating_add(block.len());
             sections.push(block);
         }
-        let records = if record_size == 0 { 0 } else { total / record_size as u64 };
-        RecordSections { sections, starts, record_size, records, invalidation: None }
+        let records = if record_size == 0 {
+            0
+        } else {
+            total / record_size as u64
+        };
+        RecordSections {
+            sections,
+            starts,
+            record_size,
+            records,
+            invalidation: None,
+        }
     }
 
     /// Records whose data bytes come from `self` and whose invalidation
@@ -223,7 +241,11 @@ impl<'a> RecordSections<'a> {
     /// Whether the stored blocks confirm that there are `records` records.
     pub(crate) fn confirms(&self, records: u64) -> bool {
         let stored = self.sections.iter().fold(0u64, |n, s| n.saturating_add(s.stored_len()));
-        confirms_records(records, stored, self.sections.iter().any(|s| matches!(s, Section::Zipped(_))))
+        confirms_records(
+            records,
+            stored,
+            self.sections.iter().any(|s| matches!(s, Section::Zipped(_))),
+        )
     }
 
     /// Call `f` with every record of `[start, end)` (clamped to the record
@@ -324,7 +346,15 @@ impl<'a> RecordCursor<'a> {
         let invalidation = stream.invalidation.take().map(|i| Box::new(Self::at(*i, start)));
         let pos = start.saturating_mul(stream.record_size as u64);
         let section = stream.starts.partition_point(|&s| s <= pos).saturating_sub(1);
-        RecordCursor { stream, next: start, section, buf: Vec::new(), invalidation, joined: Vec::new(), current: None }
+        RecordCursor {
+            stream,
+            next: start,
+            section,
+            buf: Vec::new(),
+            invalidation,
+            joined: Vec::new(),
+            current: None,
+        }
     }
 
     /// `f` applied to the next record, `None` past the last one, or an
@@ -400,7 +430,10 @@ pub(crate) struct RecordCarry {
 
 impl RecordCarry {
     pub(crate) fn new(record_size: usize) -> Self {
-        RecordCarry { record_size, carry: Vec::new() }
+        RecordCarry {
+            record_size,
+            carry: Vec::new(),
+        }
     }
 
     /// Feed the next section; `f` receives whole records only (each slice a
@@ -447,7 +480,11 @@ pub(crate) struct VlsdStream<'a> {
 impl<'a> VlsdStream<'a> {
     /// Locate the signal data a VLSD channel's `data` link points at.
     pub(crate) fn new(mmap: &'a [u8], data_addr: u64) -> Result<Self, MdfError> {
-        let mut stream = VlsdStream { fragments: Vec::new(), starts: Vec::new(), len: 0 };
+        let mut stream = VlsdStream {
+            fragments: Vec::new(),
+            starts: Vec::new(),
+            len: 0,
+        };
         let mut visited = std::collections::HashSet::new();
         let mut next = data_addr;
         while next != 0 {

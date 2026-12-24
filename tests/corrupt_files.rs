@@ -30,7 +30,8 @@ impl File {
         let addr = self.0.len() as u64;
         self.0.extend_from_slice(id);
         self.0.extend([0; 4]);
-        self.0.extend((24 + links.len() as u64 * 8 + data.len() as u64).to_le_bytes());
+        self.0
+            .extend((24 + links.len() as u64 * 8 + data.len() as u64).to_le_bytes());
         self.0.extend((links.len() as u64).to_le_bytes());
         links.iter().for_each(|l| self.0.extend(l.to_le_bytes()));
         self.0.extend_from_slice(data);
@@ -117,7 +118,10 @@ fn a_conversion_referring_to_itself_is_an_error() {
     file.set(cc + 24 + 5 * 8, cc); // the default
     let bytes = converted(file, cc);
     for result in all_values(&bytes, "A") {
-        assert!(matches!(result, Err(MdfError::ConversionChainCycle { .. })), "{result:?}");
+        assert!(
+            matches!(result, Err(MdfError::ConversionChainCycle { .. })),
+            "{result:?}"
+        );
     }
     // Raw values need no conversion.
     let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
@@ -131,7 +135,11 @@ fn conversions_sharing_references_are_not_expanded_without_limit() {
     let mut file = File::new();
     let mut next = file.text("leaf");
     for _ in 0..12 {
-        next = file.block(b"##CC", &[&[0; 4][..], &[next; 8]].concat(), &conversion(7, 8, &[0.0; 8]));
+        next = file.block(
+            b"##CC",
+            &[&[0; 4][..], &[next; 8]].concat(),
+            &conversion(7, 8, &[0.0; 8]),
+        );
     }
     let bytes = converted(file, next);
     for result in all_values(&bytes, "A") {
@@ -193,7 +201,10 @@ fn the_record_count_comes_from_the_stored_data() {
         let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
         let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
         let mut reader = index.open(SliceRangeReader::new(bytes));
-        for options in [ReadOptions::new().time(Some(2.0), Some(4.0)), ReadOptions::new().records(2, 3)] {
+        for options in [
+            ReadOptions::new().time(Some(2.0), Some(4.0)),
+            ReadOptions::new().records(2, 3),
+        ] {
             let (a, b) = (mdf.read("A", &options).unwrap(), reader.read("A", &options).unwrap());
             assert_eq!((a.timestamps.as_slice(), a.values.len()), (&[2.0, 3.0, 4.0][..], 3));
             assert!(same(&a, &b), "{a:?}\n{b:?}");
@@ -223,7 +234,13 @@ fn a_virtual_channel_cannot_claim_unlimited_records() {
     let options = ReadOptions::new().records(1 << 39, 2);
     let mdf = Mdf::from_bytes(bytes.clone()).unwrap().read("t", &options).unwrap();
     let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
-    assert!(same(&mdf, &index.open(SliceRangeReader::new(bytes.clone())).read("t", &options).unwrap()));
+    assert!(same(
+        &mdf,
+        &index
+            .open(SliceRangeReader::new(bytes.clone()))
+            .read("t", &options)
+            .unwrap()
+    ));
     assert_eq!(mdf.values.len(), 2);
     rewrite(&bytes);
 }
@@ -334,9 +351,15 @@ fn a_virtual_axis_follows_the_values() {
     let time = file.channel("T", (3, 1), 0, [value, 0, 0]);
     file.group(time, dl, 35, 1);
     let ranged = MdfIndex::from_range_reader(&mut SliceRangeReader::new(file.0.clone()), file.0.len() as u64).unwrap();
-    let signal = ranged.open(SliceRangeReader::new(file.0.clone())).read("V", None).unwrap();
+    let signal = ranged
+        .open(SliceRangeReader::new(file.0.clone()))
+        .read("V", None)
+        .unwrap();
     assert_eq!(signal.values.len(), 40);
-    assert_eq!(signal.timestamps, Mdf::from_bytes(file.0).unwrap().read("V", None).unwrap().timestamps);
+    assert_eq!(
+        signal.timestamps,
+        Mdf::from_bytes(file.0).unwrap().read("V", None).unwrap().timestamps
+    );
 }
 
 #[test]
@@ -386,16 +409,27 @@ fn sample() -> Vec<u8> {
         let linear = w.add_float_channel(&g, "Linear").unwrap();
         w.add_linear_conversion(&linear, 1.0, 2.0).unwrap();
         let state = w.add_channel(&g, "State", DataType::UnsignedIntegerLE).unwrap();
-        w.add_value_to_text_conversion(&state, &[(1, "on"), (2, "off")], "other").unwrap();
+        w.add_value_to_text_conversion(&state, &[(1, "on"), (2, "off")], "other")
+            .unwrap();
         w.add_string_channel(&g, "Text").unwrap();
         w.start_data_block(&g).unwrap();
         for i in 0..20u64 {
             let text = "x".repeat(i as usize % 5);
-            w.write_record(&g, &[Float(i as f64 * 0.1), Float(i as f64), UnsignedInteger(i % 4), String(text)]).unwrap();
+            w.write_record(
+                &g,
+                &[
+                    Float(i as f64 * 0.1),
+                    Float(i as f64),
+                    UnsignedInteger(i % 4),
+                    String(text),
+                ],
+            )
+            .unwrap();
         }
         w.finish_data_block(&g).unwrap();
     }
-    w.add_attachment("a.txt", b"hello hello hello", Some("text/plain"), None, true).unwrap();
+    w.add_attachment("a.txt", b"hello hello hello", Some("text/plain"), None, true)
+        .unwrap();
     w.finalize().unwrap();
     std::fs::read(path).unwrap()
 }
@@ -411,11 +445,18 @@ fn read_everything(bytes: &[u8]) {
     }
     for name in ["Time", "Linear", "State", "Text"] {
         for group in ["G1", "G2"] {
-            for window in [ReadOptions::new(), ReadOptions::new().time(Some(0.3), Some(0.9)), ReadOptions::new().records(2, 5)] {
+            for window in [
+                ReadOptions::new(),
+                ReadOptions::new().time(Some(0.3), Some(0.9)),
+                ReadOptions::new().records(2, 5),
+            ] {
                 let options = window.group(group);
                 let direct = mdf.as_ref().ok().and_then(|m| m.read(name, &options).ok());
                 for index in [&index, &ranged].into_iter().flatten() {
-                    let indexed = index.open(SliceRangeReader::new(bytes.to_vec())).read(name, &options).ok();
+                    let indexed = index
+                        .open(SliceRangeReader::new(bytes.to_vec()))
+                        .read(name, &options)
+                        .ok();
                     if let (Some(a), Some(b)) = (&direct, indexed) {
                         assert!(same(a, &b), "{name} {group}: {a:?}\n{b:?}");
                     }
@@ -434,7 +475,10 @@ fn same(a: &Signal, b: &Signal) -> bool {
 fn random_mutations_never_panic() {
     let sample = sample();
     assert_eq!(all_values(&sample, "Linear").pop().unwrap().unwrap()[1], 3.0);
-    let headers: Vec<usize> = (0..sample.len() - 4).step_by(8).filter(|&i| &sample[i..i + 2] == b"##").collect();
+    let headers: Vec<usize> = (0..sample.len() - 4)
+        .step_by(8)
+        .filter(|&i| &sample[i..i + 2] == b"##")
+        .collect();
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut random = move |n: usize| {
         state ^= state << 13;

@@ -28,7 +28,7 @@
 use crate::blocks::channel_array_block::{self, ChannelArrayBlock, ElementBudget};
 use crate::blocks::channel_block::ChannelBlock;
 use crate::blocks::channel_group_block::ChannelGroupBlock;
-use crate::blocks::common::{CopyBudget, read_string_block_via_reader, BlockHeader, BlockParse};
+use crate::blocks::common::{BlockHeader, BlockParse, CopyBudget, read_string_block_via_reader};
 use crate::blocks::data_group_block::DataGroupBlock;
 use crate::blocks::header_block::HeaderBlock;
 use crate::blocks::identification_block::IdentificationBlock;
@@ -71,7 +71,11 @@ fn read_array_elements<R>(
 where
     R: ByteRangeReader<Error = MdfError>,
 {
-    let inside = |length: u64| cn.component_addr.checked_add(length).is_some_and(|end| end <= file_size);
+    let inside = |length: u64| {
+        cn.component_addr
+            .checked_add(length)
+            .is_some_and(|end| end <= file_size)
+    };
     if cn.component_addr == 0 || !inside(24) {
         return Ok(None);
     }
@@ -82,12 +86,18 @@ where
         Err(e) => Err(e),
     };
     let Some(head) = read(reader, 24)? else { return Ok(None) };
-    let Ok(header) = BlockHeader::from_bytes(&head) else { return Ok(None) };
+    let Ok(header) = BlockHeader::from_bytes(&head) else {
+        return Ok(None);
+    };
     if header.id != "##CA" || header.block_len > channel_array_block::MAX_BLOCK_LEN || !inside(header.block_len) {
         return Ok(None);
     }
-    let Some(bytes) = read(reader, header.block_len)? else { return Ok(None) };
-    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else { return Ok(None) };
+    let Some(bytes) = read(reader, header.block_len)? else {
+        return Ok(None);
+    };
+    let Ok(ca) = ChannelArrayBlock::from_bytes(&bytes) else {
+        return Ok(None);
+    };
     Ok(budget.expand(&ca, cn, name.unwrap_or_default(), record_bytes))
 }
 
@@ -267,7 +277,14 @@ where
                 let conversion_addr = cn.conversion_addr;
 
                 // An array channel becomes one scalar channel per element.
-                let elements = match read_array_elements(reader, &cn, name.as_deref(), cg.samples_byte_nr, file_size, &mut element_budget) {
+                let elements = match read_array_elements(
+                    reader,
+                    &cn,
+                    name.as_deref(),
+                    cg.samples_byte_nr,
+                    file_size,
+                    &mut element_budget,
+                ) {
                     Ok(elements) => elements,
                     // A probing miss: the reader recorded it, the next pass
                     // (fed the fetched bytes) expands the array.

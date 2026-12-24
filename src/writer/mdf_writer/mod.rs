@@ -1,6 +1,6 @@
 //! Implementation of the MdfWriter struct split across several submodules
 
-use std::io::{Write, Seek};
+use std::io::{Seek, Write};
 
 trait WriteSeek: Write + Seek {}
 impl<T: Write + Seek> WriteSeek for T {}
@@ -10,11 +10,11 @@ use crate::blocks::channel_block::ChannelBlock;
 use crate::error::MdfError;
 use crate::writer::mdf_writer::data::ChannelEncoder;
 
-mod io;
-mod init;
 pub mod data;
-mod vlsd;
+mod init;
+mod io;
 pub(crate) mod simple;
+mod vlsd;
 
 /// Helper structure tracking an open DTBLOCK during writing
 struct OpenDataBlock {
@@ -44,7 +44,6 @@ struct OpenDataBlock {
     /// `cn_data` link to the SD block in `finish_data_block`.
     vlsd_channel_ids: Vec<Option<String>>,
 }
-
 
 /// Writer for MDF blocks, ensuring 8-byte alignment and zero padding.
 /// Tracks block positions and supports updating links at a later stage.

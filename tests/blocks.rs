@@ -200,9 +200,6 @@ fn channel_block_roundtrip() -> Result<(), MdfError> {
     let bytes = ch.to_bytes()?;
     let parsed = ChannelBlock::from_bytes(&bytes)?;
     assert_eq!(parsed.bit_count, ch.bit_count);
-    assert_eq!(
-        parsed.data_type.to_u8(),
-        DataType::UnsignedIntegerLE.to_u8()
-    );
+    assert_eq!(parsed.data_type.to_u8(), DataType::UnsignedIntegerLE.to_u8());
     Ok(())
 }

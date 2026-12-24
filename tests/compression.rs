@@ -18,7 +18,10 @@ use mf4_rs::{DecodedValue, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions};
 const RECORDS: u64 = 20_000;
 
 fn tmp(name: &str) -> String {
-    std::env::temp_dir().join(format!("mf4rs_compression_{}_{name}", std::process::id())).to_string_lossy().into_owned()
+    std::env::temp_dir()
+        .join(format!("mf4rs_compression_{}_{name}", std::process::id()))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Two groups: "Fast" (time, float, int, string) and "Slow" (time, float32).
@@ -49,7 +52,13 @@ fn write_source(path: &str) -> Result<(), MdfError> {
     w.add_float32_channel(&slow, "Temp")?;
     w.start_data_block(&slow)?;
     for i in 0..500u64 {
-        w.write_record(&slow, &[DecodedValue::Float(i as f64 * 0.4), DecodedValue::Float(20.0 + i as f64 * 0.25)])?;
+        w.write_record(
+            &slow,
+            &[
+                DecodedValue::Float(i as f64 * 0.4),
+                DecodedValue::Float(20.0 + i as f64 * 0.25),
+            ],
+        )?;
     }
     w.finish_data_block(&slow)?;
     w.finalize()
@@ -120,11 +129,19 @@ fn append_compressed(out: &mut Vec<u8>, data: &[u8], org: [u8; 2], transpose: Op
             for (i, part) in data.chunks(chunk).enumerate() {
                 offsets.push((i * chunk) as u64);
                 // Alternate transposed and plain blocks.
-                links.push(append(out, &dz_block::encode(org, part, transpose.filter(|_| i % 2 == 0))));
+                links.push(append(
+                    out,
+                    &dz_block::encode(org, part, transpose.filter(|_| i % 2 == 0)),
+                ));
             }
             let dl = append(out, &DataListBlock::new_variable(links, offsets).to_bytes().unwrap());
             let hl = HeaderListBlock {
-                header: BlockHeader { id: "##HL".into(), reserved0: 0, block_len: 40, links_nr: 1 },
+                header: BlockHeader {
+                    id: "##HL".into(),
+                    reserved0: 0,
+                    block_len: 40,
+                    links_nr: 1,
+                },
                 first_dl: dl,
                 flags: 0,
                 zip_type: 1,
@@ -196,8 +213,14 @@ fn fixture(name: &str, layouts: &[Layout]) -> Fixture {
     Fixture { plain, zipped }
 }
 
-const CHANNELS: [(&str, &str); 6] =
-    [("Fast", "Time"), ("Fast", "Speed"), ("Fast", "Count"), ("Fast", "Label"), ("Slow", "Time"), ("Slow", "Temp")];
+const CHANNELS: [(&str, &str); 6] = [
+    ("Fast", "Time"),
+    ("Fast", "Speed"),
+    ("Fast", "Count"),
+    ("Fast", "Label"),
+    ("Slow", "Time"),
+    ("Slow", "Temp"),
+];
 
 fn windows() -> Vec<ReadOptions> {
     vec![
@@ -239,17 +262,33 @@ fn check_all_readers(fx: &Fixture) {
     assert_same_reads("Mdf", &mut |n, o| mdf.read(n, o), &plain);
     for (group, name) in CHANNELS {
         let opts = ReadOptions::new().group(group);
-        assert_eq!(mdf.values(name, &opts).unwrap().len(), plain.values(name, &opts).unwrap().len());
-        let (a, b) = (mdf.time_range(name, group).unwrap(), plain.time_range(name, group).unwrap());
+        assert_eq!(
+            mdf.values(name, &opts).unwrap().len(),
+            plain.values(name, &opts).unwrap().len()
+        );
+        let (a, b) = (
+            mdf.time_range(name, group).unwrap(),
+            plain.time_range(name, group).unwrap(),
+        );
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
     }
 
     let bytes = std::fs::read(&fx.zipped).unwrap();
     let local = MdfIndex::from_file(&fx.zipped).unwrap();
-    assert!(local.channel_groups.iter().flat_map(|g| &g.data_blocks).any(|b| b.is_compressed));
+    assert!(
+        local
+            .channel_groups
+            .iter()
+            .flat_map(|g| &g.data_blocks)
+            .any(|b| b.is_compressed)
+    );
     let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64).unwrap();
     let json = MdfIndex::from_json(&local.to_json().unwrap()).unwrap();
-    for (what, index) in [("local index", &local), ("range-reader index", &remote), ("JSON index", &json)] {
+    for (what, index) in [
+        ("local index", &local),
+        ("range-reader index", &remote),
+        ("JSON index", &json),
+    ] {
         let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
         assert_same_reads(what, &mut |n, o| reader.read(n, o), &plain);
         for (group, name) in CHANNELS {
@@ -257,8 +296,16 @@ fn check_all_readers(fx: &Fixture) {
             let expected = plain.values(name, &opts).unwrap();
             let got = reader.values(name, &opts).unwrap();
             assert_eq!(got.len(), expected.len(), "{what} {name}");
-            assert!(got.iter().zip(&expected).all(|(a, b)| a == b || (a.is_nan() && b.is_nan())), "{what} {name}");
-            let (a, b) = (reader.time_range(name, group).unwrap(), plain.time_range(name, group).unwrap());
+            assert!(
+                got.iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
+                "{what} {name}"
+            );
+            let (a, b) = (
+                reader.time_range(name, group).unwrap(),
+                plain.time_range(name, group).unwrap(),
+            );
             assert_eq!(format!("{a:?}"), format!("{b:?}"), "{what} {name}");
         }
         // Byte ranges cannot express compressed data (an index that derived
@@ -270,14 +317,22 @@ fn check_all_readers(fx: &Fixture) {
     // An index with a source reads too (the path the Python bindings take).
     let attached = MdfIndex::from_file(&fx.zipped).unwrap();
     assert_same_reads("index with source", &mut |n, o| attached.read(n, o), &plain);
-    let many = attached.read_many(&["Speed", "Count", "Label"], &ReadOptions::new().group("Fast")).unwrap();
-    assert_eq!(many[2].values, plain.read("Label", &ReadOptions::new().group("Fast")).unwrap().values);
+    let many = attached
+        .read_many(&["Speed", "Count", "Label"], &ReadOptions::new().group("Fast"))
+        .unwrap();
+    assert_eq!(
+        many[2].values,
+        plain.read("Label", &ReadOptions::new().group("Fast")).unwrap().values
+    );
 }
 
 #[test]
 fn header_lists_of_compressed_blocks_read_like_the_original() {
     // Chunks that end mid-record (record sizes 32 and 12 bytes).
-    let fx = fixture("hl", &[Layout::HeaderList { chunk: 40_001 }, Layout::HeaderList { chunk: 999 }]);
+    let fx = fixture(
+        "hl",
+        &[Layout::HeaderList { chunk: 40_001 }, Layout::HeaderList { chunk: 999 }],
+    );
     check_all_readers(&fx);
 }
 
@@ -292,7 +347,10 @@ fn equal_length_lists_of_compressed_blocks_read_like_the_original() {
     // An equal-length ##DL linked straight from the data group: a range
     // build derives its fragments without reading their headers (as if they
     // were uncompressed); reads must still find and inflate the ##DZ blocks.
-    let fx = fixture("equal", &[Layout::EqualList { chunk: 64_000 }, Layout::EqualList { chunk: 1_200 }]);
+    let fx = fixture(
+        "equal",
+        &[Layout::EqualList { chunk: 64_000 }, Layout::EqualList { chunk: 1_200 }],
+    );
     let bytes = std::fs::read(&fx.zipped).unwrap();
     let remote = MdfIndex::from_range_reader(&mut SliceRangeReader::new(bytes.clone()), bytes.len() as u64).unwrap();
     assert!(
@@ -308,7 +366,10 @@ fn file_layout_describes_compressed_blocks() {
     let layout = Mdf::from_file(&fx.zipped).unwrap().file_layout().unwrap();
     let dz: Vec<_> = layout.blocks.iter().filter(|b| b.block_type == "##DZ").collect();
     assert!(dz.len() > 3);
-    assert!(dz.iter().any(|b| b.description.contains("##DT") && b.extra.as_deref().unwrap().contains("transposition")));
+    assert!(
+        dz.iter()
+            .any(|b| b.description.contains("##DT") && b.extra.as_deref().unwrap().contains("transposition"))
+    );
     assert!(dz.iter().any(|b| b.description.contains("##SD")));
     assert!(layout.blocks.iter().any(|b| b.block_type == "##HL"));
 }
@@ -322,7 +383,11 @@ fn raw_slices_refuse_compressed_data() {
     let err = group.raw_data_group().data_blocks(mmap).unwrap_err().to_string();
     assert!(err.contains("compressed"), "{err}");
     let raw = &group.raw_channel_group().raw_channels[1];
-    let err = raw.records(group.raw_data_group(), group.raw_channel_group(), mmap).err().unwrap().to_string();
+    let err = raw
+        .records(group.raw_data_group(), group.raw_channel_group(), mmap)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(err.contains("compressed"), "{err}");
 }
 
@@ -335,18 +400,31 @@ fn cut_merge_and_column_conversion_inflate_compressed_input() {
     let cut_zipped = tmp("cut_zipped.mf4");
     mf4_rs::cut_mdf_by_time(&fx.plain, &cut_plain, 12.5, 77.25).unwrap();
     mf4_rs::cut_mdf_by_time(&fx.zipped, &cut_zipped, 12.5, 77.25).unwrap();
-    let (a, b) = (Mdf::from_file(&cut_plain).unwrap(), Mdf::from_file(&cut_zipped).unwrap());
+    let (a, b) = (
+        Mdf::from_file(&cut_plain).unwrap(),
+        Mdf::from_file(&cut_zipped).unwrap(),
+    );
     assert_same_reads("cut", &mut |n, o| b.read(n, o), &a);
-    assert_eq!(b.read("Label", &ReadOptions::new().group("Fast")).unwrap().values, a.read("Label", &ReadOptions::new().group("Fast")).unwrap().values);
+    assert_eq!(
+        b.read("Label", &ReadOptions::new().group("Fast")).unwrap().values,
+        a.read("Label", &ReadOptions::new().group("Fast")).unwrap().values
+    );
 
     let merged_plain = tmp("merged_plain.mf4");
     let merged_zipped = tmp("merged_zipped.mf4");
     mf4_rs::merge_files(&merged_plain, &fx.plain, &fx.plain).unwrap();
     mf4_rs::merge_files(&merged_zipped, &fx.zipped, &fx.zipped).unwrap();
-    let (a, b) = (Mdf::from_file(&merged_plain).unwrap(), Mdf::from_file(&merged_zipped).unwrap());
+    let (a, b) = (
+        Mdf::from_file(&merged_plain).unwrap(),
+        Mdf::from_file(&merged_zipped).unwrap(),
+    );
     for (group, name) in CHANNELS {
         let opts = ReadOptions::new().group(group);
-        assert_eq!(b.read(name, &opts).unwrap().values, a.read(name, &opts).unwrap().values, "merge {name}");
+        assert_eq!(
+            b.read(name, &opts).unwrap().values,
+            a.read(name, &opts).unwrap().values,
+            "merge {name}"
+        );
     }
 
     let options = mf4_rs::ColumnOptions::default();
@@ -377,11 +455,18 @@ fn corrupt_compressed_blocks_fail_cleanly() {
     }
     let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
     assert!(mdf.read("Speed", &ReadOptions::new().group("Fast")).is_err());
-    assert!(mdf.read("Temp", &ReadOptions::new().group("Slow")).is_ok(), "other groups stay readable");
+    assert!(
+        mdf.read("Temp", &ReadOptions::new().group("Slow")).is_ok(),
+        "other groups stay readable"
+    );
     let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
     let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
     assert!(reader.read("Speed", &ReadOptions::new().group("Fast")).is_err());
-    assert!(reader.read("Speed", &ReadOptions::new().group("Fast").records(5, 5)).is_err());
+    assert!(
+        reader
+            .read("Speed", &ReadOptions::new().group("Fast").records(5, 5))
+            .is_err()
+    );
 
     // A declared original size that does not match what the block inflates to.
     let mut bytes = std::fs::read(&fx.zipped).unwrap();
@@ -407,6 +492,9 @@ fn index_json_records_inflated_sizes() {
     }
     let mut old = MdfIndex::from_json(&v.to_string()).unwrap();
     old.set_source(fx.zipped.as_str());
-    let err = old.read("Speed", &ReadOptions::new().group("Fast")).unwrap_err().to_string();
+    let err = old
+        .read("Speed", &ReadOptions::new().group("Fast"))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("rebuild the index"), "{err}");
 }

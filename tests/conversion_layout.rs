@@ -37,7 +37,8 @@ fn written_conversions_store_the_physical_range_fields() {
     let speed = w.add_int_channel(&g, "Speed").unwrap();
     w.add_linear_conversion(&speed, 10.0, 2.0).unwrap();
     let gear = w.add_int_channel(&g, "Gear").unwrap();
-    w.add_value_to_text_conversion(&gear, &[(0, "N"), (1, "D")], "?").unwrap();
+    w.add_value_to_text_conversion(&gear, &[(0, "N"), (1, "D")], "?")
+        .unwrap();
     w.finalize().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
@@ -119,10 +120,13 @@ fn cut_and_column_conversion_repair_legacy_linear_blocks() {
     w.add_linear_conversion(&speed, 10.0, 2.0).unwrap();
     w.start_data_block(&g).unwrap();
     for i in 0..5u64 {
-        w.write_record(&g, &[
-            mf4_rs::parsing::decoder::DecodedValue::Float(i as f64 * 0.1),
-            mf4_rs::parsing::decoder::DecodedValue::UnsignedInteger(i),
-        ])
+        w.write_record(
+            &g,
+            &[
+                mf4_rs::parsing::decoder::DecodedValue::Float(i as f64 * 0.1),
+                mf4_rs::parsing::decoder::DecodedValue::UnsignedInteger(i),
+            ],
+        )
         .unwrap();
     }
     w.finish_data_block(&g).unwrap();

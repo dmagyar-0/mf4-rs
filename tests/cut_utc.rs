@@ -37,10 +37,7 @@ fn cut_by_utc_ns_matches_relative_cut() -> Result<(), MdfError> {
     for i in 0..10u64 {
         writer.write_record(
             &cg_id,
-            &[
-                DecodedValue::Float(i as f64 * 0.1),
-                DecodedValue::UnsignedInteger(i),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
         )?;
     }
     writer.finish_data_block(&cg_id)?;
@@ -59,12 +56,7 @@ fn cut_by_utc_ns_matches_relative_cut() -> Result<(), MdfError> {
     let start_utc_ns = anchor_ns as i64 + (start_rel * 1.0e9).round() as i64;
     let end_utc_ns = anchor_ns as i64 + (end_rel * 1.0e9).round() as i64;
 
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        out_rel.to_str().unwrap(),
-        start_rel,
-        end_rel,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), out_rel.to_str().unwrap(), start_rel, end_rel)?;
     mf4_rs::cut::cut_mdf_by_utc(
         input.to_str().unwrap(),
         out_utc.to_str().unwrap(),
@@ -129,10 +121,7 @@ fn cut_by_utc_ns_errors_without_abs_time() -> Result<(), MdfError> {
 
     // Patch HD.abs_time to 0 in place. HD lives at offset 64, abs_time is at
     // offset 64+24+6*8 = 136 (header 24 bytes + 6 link u64s = 72 bytes).
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)?;
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
     // Sanity: confirm we are about to overwrite an HD.abs_time field by
     // reading the surrounding HD block first.
     let mut buf = [0u8; 104];
@@ -146,13 +135,8 @@ fn cut_by_utc_ns_errors_without_abs_time() -> Result<(), MdfError> {
     drop(f);
 
     // Now expect an error from cut_mdf_by_utc.
-    let err = mf4_rs::cut::cut_mdf_by_utc(
-        path.to_str().unwrap(),
-        out.to_str().unwrap(),
-        0,
-        1_000_000,
-    )
-    .expect_err("expected an error for zero abs_time");
+    let err = mf4_rs::cut::cut_mdf_by_utc(path.to_str().unwrap(), out.to_str().unwrap(), 0, 1_000_000)
+        .expect_err("expected an error for zero abs_time");
     let msg = format!("{:?}", err);
     assert!(
         msg.contains("absolute start time") || msg.contains("abs_time"),
@@ -201,10 +185,7 @@ fn cut_preserves_source_start_time() -> Result<(), MdfError> {
     for i in 0..5u64 {
         writer.write_record(
             &cg_id,
-            &[
-                DecodedValue::Float(i as f64 * 0.1),
-                DecodedValue::UnsignedInteger(i),
-            ],
+            &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
         )?;
     }
     writer.finish_data_block(&cg_id)?;
@@ -220,10 +201,7 @@ fn cut_preserves_source_start_time() -> Result<(), MdfError> {
     let time_flags: u8 = 0x02;
     let time_quality: u8 = 0x10;
     {
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&input)?;
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&input)?;
         f.seek(SeekFrom::Start(64 + 72))?;
         f.write_all(&abs_time_ns.to_le_bytes())?;
         f.write_all(&tz_offset_min.to_le_bytes())?;
@@ -231,12 +209,7 @@ fn cut_preserves_source_start_time() -> Result<(), MdfError> {
         f.write_all(&[time_flags, time_quality])?;
     }
 
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.1,
-        0.3,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.1, 0.3)?;
 
     // Sanity: the cut actually retained records (so we know the new HD wasn't
     // skipped because of a degenerate code path).
@@ -266,10 +239,7 @@ fn cut_preserves_source_start_time() -> Result<(), MdfError> {
         "daylight_save_time must be carried over"
     );
     assert_eq!(hd.time_flags, time_flags, "time_flags must be carried over");
-    assert_eq!(
-        hd.time_quality, time_quality,
-        "time_quality must be carried over"
-    );
+    assert_eq!(hd.time_quality, time_quality, "time_quality must be carried over");
 
     for p in [&input, &output] {
         std::fs::remove_file(p)?;

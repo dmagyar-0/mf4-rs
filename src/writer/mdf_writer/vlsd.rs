@@ -32,11 +32,10 @@ impl MdfWriter {
 
     /// Buffer one VLSD entry for the channel.
     pub fn write_signal_data(&mut self, cn_id: &str, payload: &[u8]) -> Result<(), MdfError> {
-        let buf = self.sd_buffers.get_mut(cn_id).ok_or_else(|| {
-            MdfError::BlockSerializationError(
-                "no open signal data block for this channel".into(),
-            )
-        })?;
+        let buf = self
+            .sd_buffers
+            .get_mut(cn_id)
+            .ok_or_else(|| MdfError::BlockSerializationError("no open signal data block for this channel".into()))?;
         buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         buf.extend_from_slice(payload);
         Ok(())
@@ -49,14 +48,13 @@ impl MdfWriter {
     /// Must be called after the parent DT block has been finalized so the
     /// emitted ##SD blocks land cleanly after the DT block in the file.
     pub fn finish_signal_data_block(&mut self, cn_id: &str) -> Result<(), MdfError> {
-        let buffer = self.sd_buffers.remove(cn_id).ok_or_else(|| {
-            MdfError::BlockSerializationError(
-                "no open signal data block for this channel".into(),
-            )
-        })?;
-        let cn_pos = self.get_block_position(cn_id).ok_or_else(|| {
-            MdfError::BlockLinkError(format!("Channel block '{}' not found", cn_id))
-        })?;
+        let buffer = self
+            .sd_buffers
+            .remove(cn_id)
+            .ok_or_else(|| MdfError::BlockSerializationError("no open signal data block for this channel".into()))?;
+        let cn_pos = self
+            .get_block_position(cn_id)
+            .ok_or_else(|| MdfError::BlockLinkError(format!("Channel block '{}' not found", cn_id)))?;
         let cn_data_link_offset = 64u64; // ChannelBlock.data field
 
         // Split the buffered VLSD stream into ##SD fragments at u32-length
@@ -72,8 +70,7 @@ impl MdfWriter {
                     "VLSD buffer truncated mid-length-prefix".into(),
                 ));
             }
-            let len =
-                u32::from_le_bytes(buffer[cursor..cursor + 4].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(buffer[cursor..cursor + 4].try_into().unwrap()) as usize;
             let entry_end = cursor + 4 + len;
             if entry_end > buffer.len() {
                 return Err(MdfError::BlockSerializationError(
@@ -144,20 +141,12 @@ impl MdfWriter {
     }
 
     fn next_sd_id(&self) -> String {
-        let n = self
-            .block_positions
-            .keys()
-            .filter(|k| k.starts_with("sd_"))
-            .count();
+        let n = self.block_positions.keys().filter(|k| k.starts_with("sd_")).count();
         format!("sd_{}", n)
     }
 
     fn next_dl_id(&self) -> String {
-        let n = self
-            .block_positions
-            .keys()
-            .filter(|k| k.starts_with("dl_"))
-            .count();
+        let n = self.block_positions.keys().filter(|k| k.starts_with("dl_")).count();
         format!("dl_{}", n)
     }
 }

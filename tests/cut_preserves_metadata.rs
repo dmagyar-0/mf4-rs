@@ -16,13 +16,7 @@ fn cleanup(path: &std::path::Path) {
 }
 
 /// Write a simple SI block with name/path/comment, return its block id.
-fn write_source_block(
-    writer: &mut MdfWriter,
-    id: &str,
-    name: &str,
-    path: &str,
-    comment: &str,
-) -> Result<(), MdfError> {
+fn write_source_block(writer: &mut MdfWriter, id: &str, name: &str, path: &str, comment: &str) -> Result<(), MdfError> {
     // Emit referenced TX blocks first.
     let name_id = format!("{}_name", id);
     let path_id = format!("{}_path", id);
@@ -87,7 +81,12 @@ fn cut_preserves_conversion_unit_comment_and_source() -> Result<(), MdfError> {
 
         // Conversion: phys = 1 + 3 * raw → raw=2 → phys=7, raw=3 → phys=10, etc.
         let conv = ConversionBlock {
-            header: BlockHeader { id: "##CC".into(), reserved0: 0, block_len: 0, links_nr: 0 },
+            header: BlockHeader {
+                id: "##CC".into(),
+                reserved0: 0,
+                block_len: 0,
+                links_nr: 0,
+            },
             cc_tx_name: None,
             cc_md_unit: None,
             cc_md_comment: None,
@@ -118,10 +117,7 @@ fn cut_preserves_conversion_unit_comment_and_source() -> Result<(), MdfError> {
 
         // Comment text block (link offset 80 in ##CN).
         let comment_id = "tx_comment".to_string();
-        writer.write_block_with_id(
-            &TextBlock::new("pressure sensor").to_bytes()?,
-            &comment_id,
-        )?;
+        writer.write_block_with_id(&TextBlock::new("pressure sensor").to_bytes()?, &comment_id)?;
         writer.update_block_link(&val_id, 80, &comment_id)?;
 
         // Source info block (link offset 48 in ##CN).
@@ -132,10 +128,7 @@ fn cut_preserves_conversion_unit_comment_and_source() -> Result<(), MdfError> {
         for i in 0..10u64 {
             writer.write_record(
                 &cg_id,
-                &[
-                    DecodedValue::Float(i as f64 * 0.1),
-                    DecodedValue::UnsignedInteger(i),
-                ],
+                &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(i)],
             )?;
         }
         writer.finish_data_block(&cg_id)?;
@@ -164,12 +157,7 @@ fn cut_preserves_conversion_unit_comment_and_source() -> Result<(), MdfError> {
     }
 
     // 3. Cut a slice and verify all of the per-channel metadata survives.
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.2,
-        0.5,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.2, 0.5)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let groups = mdf.channel_groups();
@@ -180,11 +168,7 @@ fn cut_preserves_conversion_unit_comment_and_source() -> Result<(), MdfError> {
 
     // Unit, comment, and source info round-tripped.
     assert_eq!(val.unit()?.as_deref(), Some("kPa"), "unit was lost");
-    assert_eq!(
-        val.comment()?.as_deref(),
-        Some("pressure sensor"),
-        "comment was lost"
-    );
+    assert_eq!(val.comment()?.as_deref(), Some("pressure sensor"), "comment was lost");
     let src = val.source()?.expect("source info missing after cut");
     assert_eq!(src.name.as_deref(), Some("ECU-A"));
     assert_eq!(src.path.as_deref(), Some("/path/to/ecu"));
@@ -234,32 +218,20 @@ fn cut_preserves_chained_value_to_text_conversion() -> Result<(), MdfError> {
             ch.bit_count = 32;
             ch.name = Some("State".into());
         })?;
-        writer.write_value_to_text_conversion(
-            &[(0, "OFF"), (1, "ON"), (2, "FAULT")],
-            "UNKNOWN",
-            Some(&val_id),
-        )?;
+        writer.write_value_to_text_conversion(&[(0, "OFF"), (1, "ON"), (2, "FAULT")], "UNKNOWN", Some(&val_id))?;
 
         writer.start_data_block_for_cg(&cg_id, 0)?;
         for (i, code) in (0u64..6).zip([0u64, 1, 2, 1, 0, 99]) {
             writer.write_record(
                 &cg_id,
-                &[
-                    DecodedValue::Float(i as f64 * 0.1),
-                    DecodedValue::UnsignedInteger(code),
-                ],
+                &[DecodedValue::Float(i as f64 * 0.1), DecodedValue::UnsignedInteger(code)],
             )?;
         }
         writer.finish_data_block(&cg_id)?;
         writer.finalize()?;
     }
 
-    mf4_rs::cut::cut_mdf_by_time(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        0.0,
-        1.0,
-    )?;
+    mf4_rs::cut::cut_mdf_by_time(input.to_str().unwrap(), output.to_str().unwrap(), 0.0, 1.0)?;
 
     let mdf = Mdf::from_file(output.to_str().unwrap())?;
     let chs = mdf.channel_groups()[0].channels();

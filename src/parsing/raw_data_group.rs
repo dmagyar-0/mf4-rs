@@ -1,14 +1,14 @@
-use crate::error::MdfError;
-use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::record_stream::{RecordSections, Section};
 use crate::blocks::{
+    common::{BlockHeader, BlockParse, bytes_from, check_stored_lengths},
     data_block::DataBlock,
     data_group_block::DataGroupBlock,
     data_list_block::DataListBlock,
     dz_block::HeaderListBlock,
     list_data_block::ListDataBlock,
-    common::{bytes_from, check_stored_lengths, BlockHeader, BlockParse},
 };
+use crate::error::MdfError;
+use crate::parsing::raw_channel_group::RawChannelGroup;
+use crate::parsing::record_stream::{RecordSections, Section};
 
 /// Where a data group keeps the invalidation bytes of its records.
 pub(crate) enum Invalidation<'a> {
@@ -29,7 +29,6 @@ pub struct RawDataGroup {
     pub channel_groups: Vec<RawChannelGroup>,
 }
 impl RawDataGroup {
-
     /// The records of channel group `cg` (one of this data group's), read as
     /// one continuous stream across all data blocks: records split between
     /// two blocks of a `##DL` list are reassembled.
@@ -92,7 +91,10 @@ impl RawDataGroup {
             .iter()
             .flat_map(|dg| dg.channel_groups.iter().map(move |g| (dg, g)))
             .filter(|(dg, g)| {
-                g.block.master_cg_addr == cg.addr && cg.addr != 0 && g.block.samples_byte_nr > 0 && dg.block.data_block_addr != 0
+                g.block.master_cg_addr == cg.addr
+                    && cg.addr != 0
+                    && g.block.samples_byte_nr > 0
+                    && dg.block.data_block_addr != 0
             })
             .find_map(|(dg, g)| dg.record_sections(g, mmap).ok());
         Ok(match user {
@@ -131,10 +133,7 @@ impl RawDataGroup {
     ///
     /// The blocks are slices of the file, so compressed (`##DZ`) data cannot
     /// be returned: it is an error here (`Mdf` / `Channel` inflate it).
-    pub fn data_blocks<'a>(
-        &self,
-        mmap: &'a [u8],
-    ) -> Result<Vec<DataBlock<'a>>, MdfError> {
+    pub fn data_blocks<'a>(&self, mmap: &'a [u8]) -> Result<Vec<DataBlock<'a>>, MdfError> {
         self.storage(mmap)?
             .0
             .iter()
@@ -154,10 +153,7 @@ impl RawDataGroup {
     ///
     /// Compressed `##DZ` blocks (reached directly or through a `##HL` list)
     /// stand in for the block they replace; they are inflated on first use.
-    pub(crate) fn storage<'a>(
-        &self,
-        mmap: &'a [u8],
-    ) -> Result<(Vec<Section<'a>>, Invalidation<'a>), MdfError> {
+    pub(crate) fn storage<'a>(&self, mmap: &'a [u8]) -> Result<(Vec<Section<'a>>, Invalidation<'a>), MdfError> {
         // Unsorted data groups interleave records of several channel groups
         // (each prefixed by a record id). Framing them as fixed-size records
         // of a single group silently mis-decodes the data, so refuse loudly.
@@ -165,8 +161,7 @@ impl RawDataGroup {
         // access goes through here.
         if self.block.record_id_len > 0 && self.channel_groups.len() > 1 {
             return Err(MdfError::BlockSerializationError(
-                "unsorted data groups (multiple channel groups per data group) are not supported"
-                    .to_string(),
+                "unsorted data groups (multiple channel groups per data group) are not supported".to_string(),
             ));
         }
 

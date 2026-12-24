@@ -1,6 +1,6 @@
-use crate::blocks::conversion::base::ConversionBlock;
-use crate::blocks::common::{read_string_block, slice_at, BlockHeader};
 use super::text::nested_at;
+use crate::blocks::common::{BlockHeader, read_string_block, slice_at};
+use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
 use crate::parsing::decoder::DecodedValue;
 
@@ -16,7 +16,11 @@ fn read_name_checked(addr: Option<u64>, file_data: &[u8]) -> Result<Option<Strin
     }
 }
 
-pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
+pub fn apply_bitfield_text(
+    block: &ConversionBlock,
+    value: DecodedValue,
+    file_data: &[u8],
+) -> Result<DecodedValue, MdfError> {
     let raw = match value {
         DecodedValue::UnsignedInteger(u) => u,
         DecodedValue::SignedInteger(i) => i as u64,
@@ -28,10 +32,14 @@ pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_da
     let links = &block.cc_ref;
 
     for (i, &link_addr) in links.iter().enumerate() {
-        if i >= masks.len() { break; }
+        if i >= masks.len() {
+            break;
+        }
         let mask = masks[i].to_bits();
         let masked = raw & mask;
-        if link_addr == 0 { continue; }
+        if link_addr == 0 {
+            continue;
+        }
 
         // First try to use resolved conversions if available
         if let Some(resolved_conversion) = block.get_resolved_conversion(i) {
@@ -83,7 +91,9 @@ pub fn apply_bitfield_text(block: &ConversionBlock, value: DecodedValue, file_da
             }
             continue;
         }
-        if &hdr.id != "##CC" { continue; }
+        if &hdr.id != "##CC" {
+            continue;
+        }
 
         let nested = nested_at(file_data, link_addr)?;
         let decoded_masked = nested.apply_decoded(DecodedValue::UnsignedInteger(masked), &[])?;

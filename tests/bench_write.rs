@@ -3,7 +3,7 @@
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
 use mf4_rs::parsing::decoder::DecodedValue;
-use mf4_rs::writer::{MdfWriter, ColumnData};
+use mf4_rs::writer::{ColumnData, MdfWriter};
 
 fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mf4rs_wbench_{}.mf4", name))
@@ -87,12 +87,15 @@ fn bench_write_record_f64_100k() -> Result<(), MdfError> {
         let start = std::time::Instant::now();
         for i in 0..n {
             let v = i as f64 * 0.001;
-            w.write_record(&cg, &[
-                DecodedValue::Float(v),
-                DecodedValue::Float(v * 2.0),
-                DecodedValue::Float(v * 3.0),
-                DecodedValue::Float(v * 4.0),
-            ])?;
+            w.write_record(
+                &cg,
+                &[
+                    DecodedValue::Float(v),
+                    DecodedValue::Float(v * 2.0),
+                    DecodedValue::Float(v * 3.0),
+                    DecodedValue::Float(v * 4.0),
+                ],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;
@@ -127,12 +130,15 @@ fn bench_write_record_f64_1m() -> Result<(), MdfError> {
         let start = std::time::Instant::now();
         for i in 0..n {
             let v = i as f64 * 0.001;
-            w.write_record(&cg, &[
-                DecodedValue::Float(v),
-                DecodedValue::Float(v * 2.0),
-                DecodedValue::Float(v * 3.0),
-                DecodedValue::Float(v * 4.0),
-            ])?;
+            w.write_record(
+                &cg,
+                &[
+                    DecodedValue::Float(v),
+                    DecodedValue::Float(v * 2.0),
+                    DecodedValue::Float(v * 3.0),
+                    DecodedValue::Float(v * 4.0),
+                ],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;
@@ -523,12 +529,15 @@ fn bench_write_columns_mixed_1m() -> Result<(), MdfError> {
         w.start_data_block_for_cg(&cg, 0)?;
 
         let start = std::time::Instant::now();
-        w.write_columns(&cg, &[
-            ColumnData::U64(&col_u64),
-            ColumnData::F64(&col_f64),
-            ColumnData::I64(&col_i64),
-            ColumnData::U64(&col_u64_2),
-        ])?;
+        w.write_columns(
+            &cg,
+            &[
+                ColumnData::U64(&col_u64),
+                ColumnData::F64(&col_f64),
+                ColumnData::I64(&col_i64),
+                ColumnData::U64(&col_u64_2),
+            ],
+        )?;
         w.finish_data_block(&cg)?;
         w.finalize()?;
         let elapsed = start.elapsed();

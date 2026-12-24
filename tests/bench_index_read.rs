@@ -8,7 +8,7 @@
 use mf4_rs::api::mdf::Mdf;
 use mf4_rs::blocks::common::DataType;
 use mf4_rs::error::MdfError;
-use mf4_rs::index::{FileRangeReader, MmapRangeReader, MdfIndex};
+use mf4_rs::index::{FileRangeReader, MdfIndex, MmapRangeReader};
 use mf4_rs::writer::MdfWriter;
 
 const CHANNELS: [&str; 4] = ["Time", "A", "B", "C"];
@@ -174,12 +174,36 @@ fn bench_index_all_paths_100k() -> Result<(), MdfError> {
     let val_count = (n * 4) as f64;
     eprintln!("\n=== Index Read Benchmark: {} records x 4 channels ===", n);
     eprintln!("                          Time(ms)  Throughput(M val/s)");
-    eprintln!("  FileRangeReader:        {:7.1}    {:5.1}", file_reader_ms, val_count / file_reader_ms / 1000.0);
-    eprintln!("  MmapRangeReader:        {:7.1}    {:5.1}", mmap_reader_ms, val_count / mmap_reader_ms / 1000.0);
-    eprintln!("  FileReader f64:         {:7.1}    {:5.1}", f64_file_ms, val_count / f64_file_ms / 1000.0);
-    eprintln!("  MmapReader f64:         {:7.1}    {:5.1}", f64_mmap_ms, val_count / f64_mmap_ms / 1000.0);
-    eprintln!("  Direct MDF values():    {:7.1}    {:5.1}", direct_ms, val_count / direct_ms / 1000.0);
-    eprintln!("  Direct MDF f64:         {:7.1}    {:5.1}", direct_f64_ms, val_count / direct_f64_ms / 1000.0);
+    eprintln!(
+        "  FileRangeReader:        {:7.1}    {:5.1}",
+        file_reader_ms,
+        val_count / file_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapRangeReader:        {:7.1}    {:5.1}",
+        mmap_reader_ms,
+        val_count / mmap_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  FileReader f64:         {:7.1}    {:5.1}",
+        f64_file_ms,
+        val_count / f64_file_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapReader f64:         {:7.1}    {:5.1}",
+        f64_mmap_ms,
+        val_count / f64_mmap_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF values():    {:7.1}    {:5.1}",
+        direct_ms,
+        val_count / direct_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF f64:         {:7.1}    {:5.1}",
+        direct_f64_ms,
+        val_count / direct_f64_ms / 1000.0
+    );
 
     cleanup(&path);
     Ok(())
@@ -246,9 +270,21 @@ fn bench_index_all_paths_1m() -> Result<(), MdfError> {
     let val_count = (n * 4) as f64;
     eprintln!("\n=== Index Read Benchmark: {} records x 4 channels ===", n);
     eprintln!("                          Time(ms)  Throughput(M val/s)");
-    eprintln!("  FileRangeReader:        {:7.1}    {:5.1}", file_reader_ms, val_count / file_reader_ms / 1000.0);
-    eprintln!("  MmapReader f64:         {:7.1}    {:5.1}", f64_mmap_ms, val_count / f64_mmap_ms / 1000.0);
-    eprintln!("  Direct MDF f64:         {:7.1}    {:5.1}", direct_f64_ms, val_count / direct_f64_ms / 1000.0);
+    eprintln!(
+        "  FileRangeReader:        {:7.1}    {:5.1}",
+        file_reader_ms,
+        val_count / file_reader_ms / 1000.0
+    );
+    eprintln!(
+        "  MmapReader f64:         {:7.1}    {:5.1}",
+        f64_mmap_ms,
+        val_count / f64_mmap_ms / 1000.0
+    );
+    eprintln!(
+        "  Direct MDF f64:         {:7.1}    {:5.1}",
+        direct_f64_ms,
+        val_count / direct_f64_ms / 1000.0
+    );
 
     cleanup(&path);
     Ok(())
@@ -287,12 +323,20 @@ fn test_index_read_paths_consistency() -> Result<(), MdfError> {
             assert_eq!(vals_file[i], vals_mmap[i], "mmap mismatch at ch={} i={}", ch, i);
             assert!(
                 (f64_file[i] - f64_mmap[i]).abs() < 1e-15,
-                "f64 mismatch at ch={} i={}: {} vs {}", ch, i, f64_file[i], f64_mmap[i]
+                "f64 mismatch at ch={} i={}: {} vs {}",
+                ch,
+                i,
+                f64_file[i],
+                f64_mmap[i]
             );
             if let Some(DecodedValue::Float(expected)) = &vals_file[i] {
                 assert!(
                     (f64_file[i] - expected).abs() < 1e-15,
-                    "f64 vs decoded mismatch at ch={} i={}: {} vs {}", ch, i, f64_file[i], expected
+                    "f64 vs decoded mismatch at ch={} i={}: {} vs {}",
+                    ch,
+                    i,
+                    f64_file[i],
+                    expected
                 );
             }
         }

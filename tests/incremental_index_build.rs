@@ -73,11 +73,7 @@ impl ByteRangeReader for CollectingReader {
         }
     }
 
-    fn read_range_optional(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Option<Vec<u8>>, MdfError> {
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
         match self.cover(offset, length) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(gap) => {
@@ -95,10 +91,11 @@ fn merge_ranges(mut ranges: Vec<(u64, u64)>, bridge: u64) -> Vec<(u64, u64)> {
     for (off, len) in ranges {
         let end = off + len;
         if let Some(last) = out.last_mut()
-            && off <= last.0 + last.1 + bridge {
-                last.1 = last.1.max(end - last.0);
-                continue;
-            }
+            && off <= last.0 + last.1 + bridge
+        {
+            last.1 = last.1.max(end - last.0);
+            continue;
+        }
         out.push((off, len));
     }
     out
@@ -134,11 +131,20 @@ fn incremental_build(bytes: &[u8]) -> BuildStats {
     }
 
     for round in 0..500usize {
-        let mut reader = CollectingReader { fragments: fragments.clone(), misses: Vec::new() };
+        let mut reader = CollectingReader {
+            fragments: fragments.clone(),
+            misses: Vec::new(),
+        };
         let res = MdfIndex::from_range_reader(&mut reader, size);
         // Done only when the walk succeeded *and* nothing was skipped this pass.
         let res = match res {
-            Ok(index) if reader.misses.is_empty() => return BuildStats { index, reads, bytes_read },
+            Ok(index) if reader.misses.is_empty() => {
+                return BuildStats {
+                    index,
+                    reads,
+                    bytes_read,
+                };
+            }
             res => res,
         };
         assert!(

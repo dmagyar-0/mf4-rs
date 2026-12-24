@@ -1,5 +1,5 @@
-use crate::blocks::common::{body, BlockHeader};
 use crate::blocks::common::BlockParse;
+use crate::blocks::common::{BlockHeader, body};
 use crate::error::MdfError;
 
 #[derive(Debug, Clone)]
@@ -20,7 +20,6 @@ impl<'a> BlockParse<'a> for DataBlock<'a> {
     /// block length in the header. Only a reference to the data portion is
     /// stored to avoid unnecessary allocations.
     fn from_bytes(bytes: &'a [u8]) -> Result<Self, MdfError> {
-
         let header = BlockHeader::from_bytes(bytes)?;
         if header.id != "##DT" && header.id != "##DV" && header.id != "##DI" {
             return Err(MdfError::BlockIDError {

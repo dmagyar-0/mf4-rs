@@ -119,14 +119,20 @@ fn roundtrip_signed_integers() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[
-        DecodedValue::SignedInteger(-2_147_483_648),
-        DecodedValue::SignedInteger(i64::MIN),
-    ])?;
-    w.write_record(&cg, &[
-        DecodedValue::SignedInteger(2_147_483_647),
-        DecodedValue::SignedInteger(i64::MAX),
-    ])?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::SignedInteger(-2_147_483_648),
+            DecodedValue::SignedInteger(i64::MIN),
+        ],
+    )?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::SignedInteger(2_147_483_647),
+            DecodedValue::SignedInteger(i64::MAX),
+        ],
+    )?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -186,18 +192,24 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
     })?;
 
     w.start_data_block_for_cg(&cg, 0)?;
-    w.write_record(&cg, &[
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-        DecodedValue::UnsignedInteger(0),
-    ])?;
-    w.write_record(&cg, &[
-        DecodedValue::UnsignedInteger(255),
-        DecodedValue::UnsignedInteger(65535),
-        DecodedValue::UnsignedInteger(u32::MAX as u64),
-        DecodedValue::UnsignedInteger(u64::MAX),
-    ])?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+            DecodedValue::UnsignedInteger(0),
+        ],
+    )?;
+    w.write_record(
+        &cg,
+        &[
+            DecodedValue::UnsignedInteger(255),
+            DecodedValue::UnsignedInteger(65535),
+            DecodedValue::UnsignedInteger(u32::MAX as u64),
+            DecodedValue::UnsignedInteger(u64::MAX),
+        ],
+    )?;
     w.finish_data_block(&cg)?;
     w.finalize()?;
 
@@ -212,7 +224,10 @@ fn roundtrip_unsigned_integers() -> Result<(), MdfError> {
         }
         match &vals[1] {
             Some(DecodedValue::UnsignedInteger(v)) => assert_eq!(*v, expected_max),
-            other => panic!("ch{} rec1: expected UnsignedInteger({}), got {:?}", i, expected_max, other),
+            other => panic!(
+                "ch{} rec1: expected UnsignedInteger({}), got {:?}",
+                i, expected_max, other
+            ),
         }
     }
 
@@ -263,20 +278,26 @@ fn multi_group_with_master_channels() -> Result<(), MdfError> {
     // Write data to group 1
     w.start_data_block_for_cg(&cg1, 0)?;
     for i in 0..10 {
-        w.write_record(&cg1, &[
-            DecodedValue::Float(i as f64 * 0.1),
-            DecodedValue::Float(20.0 + i as f64),
-        ])?;
+        w.write_record(
+            &cg1,
+            &[
+                DecodedValue::Float(i as f64 * 0.1),
+                DecodedValue::Float(20.0 + i as f64),
+            ],
+        )?;
     }
     w.finish_data_block(&cg1)?;
 
     // Write data to group 2
     w.start_data_block_for_cg(&cg2, 0)?;
     for i in 0..5 {
-        w.write_record(&cg2, &[
-            DecodedValue::Float(i as f64 * 0.2),
-            DecodedValue::UnsignedInteger(i as u64 * 100),
-        ])?;
+        w.write_record(
+            &cg2,
+            &[
+                DecodedValue::Float(i as f64 * 0.2),
+                DecodedValue::UnsignedInteger(i as u64 * 100),
+            ],
+        )?;
     }
     w.finish_data_block(&cg2)?;
 
@@ -355,12 +376,15 @@ fn data_block_splitting_roundtrip() -> Result<(), MdfError> {
 
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
-        w.write_record(&cg, &[
-            DecodedValue::Float(i as f64),
-            DecodedValue::Float(i as f64 * 2.0),
-            DecodedValue::Float(i as f64 * 3.0),
-            DecodedValue::Float(i as f64 * 4.0),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::Float(i as f64),
+                DecodedValue::Float(i as f64 * 2.0),
+                DecodedValue::Float(i as f64 * 3.0),
+                DecodedValue::Float(i as f64 * 4.0),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -422,11 +446,7 @@ fn value_to_text_conversion_roundtrip() -> Result<(), MdfError> {
         ch.bit_count = 32;
     })?;
 
-    w.write_value_to_text_conversion(
-        &[(0, "OK"), (1, "WARN"), (2, "ERROR")],
-        "UNKNOWN",
-        Some(&status_ch),
-    )?;
+    w.write_value_to_text_conversion(&[(0, "OK"), (1, "WARN"), (2, "ERROR")], "UNKNOWN", Some(&status_ch))?;
 
     w.start_data_block_for_cg(&cg, 0)?;
     w.write_record(&cg, &[DecodedValue::Float(0.0), DecodedValue::UnsignedInteger(0)])?;
@@ -503,12 +523,15 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
     w.start_data_block_for_cg(&cg, 0)?;
     for i in 0..n {
         let v = i as f64 * 0.001;
-        w.write_record(&cg, &[
-            DecodedValue::Float(v),
-            DecodedValue::Float(v * 2.0),
-            DecodedValue::Float(v * 3.0),
-            DecodedValue::Float(v * 4.0),
-        ])?;
+        w.write_record(
+            &cg,
+            &[
+                DecodedValue::Float(v),
+                DecodedValue::Float(v * 2.0),
+                DecodedValue::Float(v * 3.0),
+                DecodedValue::Float(v * 4.0),
+            ],
+        )?;
     }
     w.finish_data_block(&cg)?;
     w.finalize()?;
@@ -532,11 +555,13 @@ fn write_100k_records_performance() -> Result<(), MdfError> {
     // In debug mode: can be 10-20x slower
     assert!(
         write_time.as_secs() < 10,
-        "write took {:?} - performance regression", write_time,
+        "write took {:?} - performance regression",
+        write_time,
     );
     assert!(
         read_time.as_secs() < 10,
-        "read took {:?} - performance regression", read_time,
+        "read took {:?} - performance regression",
+        read_time,
     );
 
     eprintln!(

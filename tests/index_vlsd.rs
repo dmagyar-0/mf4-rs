@@ -62,7 +62,7 @@ fn write_vlsd_file(path: &str, payloads: &[&[u8]]) -> Result<(), MdfError> {
 /// fragments (forcing a ##DL). Mirrors tests/vlsd_multi_fragment_offset_read.rs.
 fn write_vlsd_uneven(path: &str) -> Result<Vec<Vec<u8>>, MdfError> {
     let payloads: Vec<Vec<u8>> = vec![
-        vec![0xAA; 1024 * 1024], // 1 MB
+        vec![0xAA; 1024 * 1024],     // 1 MB
         vec![0xBB; 5 * 1024 * 1024], // 5 MB (alone in its fragment)
         vec![0xCC; 256 * 1024],      // 256 KB
     ];
@@ -230,10 +230,7 @@ fn vlsd_missing_fragments_errors_with_rebuild_message() -> Result<(), MdfError> 
 
     let err = stripped.read("Msg", None).unwrap_err();
     let msg = err.to_string();
-    assert!(
-        msg.contains("rebuild the index"),
-        "expected a rebuild hint, got: {msg}"
-    );
+    assert!(msg.contains("rebuild the index"), "expected a rebuild hint, got: {msg}");
 
     // The fixed-size Time channel still reads fine.
     let times = stripped.read("Time", None)?;
@@ -285,7 +282,9 @@ fn vlsd_window_reads_only_the_needed_stream_bytes() -> Result<(), MdfError> {
 
     let path = tmp_path("index_vlsd_window.mf4");
     let path_str = path.to_str().unwrap();
-    let texts: Vec<String> = (0..5000).map(|i| format!("message number {i} {}", "x".repeat(i % 50))).collect();
+    let texts: Vec<String> = (0..5000)
+        .map(|i| format!("message number {i} {}", "x".repeat(i % 50)))
+        .collect();
     let payloads: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
     write_vlsd_file(path_str, &payloads)?;
     let stream: u64 = payloads.iter().map(|p| 4 + p.len() as u64).sum();
@@ -293,13 +292,24 @@ fn vlsd_window_reads_only_the_needed_stream_bytes() -> Result<(), MdfError> {
     let index = MdfIndex::from_file(path_str)?;
     let full = index.open_file(path_str)?.decoded_values("Msg", None)?;
     let bytes = std::rc::Rc::new(std::cell::Cell::new(0));
-    let mut reader = index.open(CountingReader { inner: FileRangeReader::new(path_str)?, bytes: bytes.clone() });
-    for opts in [ReadOptions::new().records(2000, 25), ReadOptions::new().time(Some(100.0), Some(102.0)), ReadOptions::new().records(4990, 10)] {
+    let mut reader = index.open(CountingReader {
+        inner: FileRangeReader::new(path_str)?,
+        bytes: bytes.clone(),
+    });
+    for opts in [
+        ReadOptions::new().records(2000, 25),
+        ReadOptions::new().time(Some(100.0), Some(102.0)),
+        ReadOptions::new().records(4990, 10),
+    ] {
         bytes.set(0);
         let sig = reader.read("Msg", &opts)?;
         let start = (sig.timestamps[0] / 0.1).round() as usize;
         assert_eq!(sig.values, full[start..start + sig.values.len()], "{opts:?}");
-        assert!(bytes.get() < stream / 20, "{opts:?} read {} of a {stream}-byte stream", bytes.get());
+        assert!(
+            bytes.get() < stream / 20,
+            "{opts:?} read {} of a {stream}-byte stream",
+            bytes.get()
+        );
     }
     std::fs::remove_file(&path)?;
 
@@ -312,7 +322,11 @@ fn vlsd_window_reads_only_the_needed_stream_bytes() -> Result<(), MdfError> {
     for (start, count) in [(0u64, 3u64), (1, 2), (2, 1), (0, 1)] {
         let sig = reader.read("Image", &ReadOptions::new().records(start, count))?;
         for (k, v) in sig.values.iter().enumerate() {
-            assert_eq!(v, &Some(DecodedValue::ByteArray(payloads[start as usize + k].clone())), "{start}+{k}");
+            assert_eq!(
+                v,
+                &Some(DecodedValue::ByteArray(payloads[start as usize + k].clone())),
+                "{start}+{k}"
+            );
         }
     }
     std::fs::remove_file(&path)?;
@@ -345,11 +359,16 @@ fn vlsd_window_short_reader_errors_instead_of_panicking() -> Result<(), MdfError
     let index = MdfIndex::from_file(path_str)?;
     let mut reader = index.open(ShortReader(FileRangeReader::new(path_str)?));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reader.read("Msg", &mf4_rs::ReadOptions::new().records(50, 20)).map(|_| ())
+        reader
+            .read("Msg", &mf4_rs::ReadOptions::new().records(50, 20))
+            .map(|_| ())
     }));
     match result {
         Ok(Err(MdfError::TooShortBuffer { actual, expected, .. })) => {
-            assert!(expected == 2 * actual || expected == 2 * actual + 1, "{actual} of {expected}")
+            assert!(
+                expected == 2 * actual || expected == 2 * actual + 1,
+                "{actual} of {expected}"
+            )
         }
         other => panic!("expected the VLSD short-read error, got {other:?}"),
     }
@@ -423,11 +442,17 @@ fn vlsd_entry_spanning_fragments_is_reassembled() -> Result<(), MdfError> {
 
     let mut reader = index.open_file(path_str)?;
     assert_eq!(reader.read("Image", &ReadOptions::new().records(1, 1))?.values.len(), 1);
-    assert_eq!(reader.read("Image", &ReadOptions::new().records(2, 1))?.values[0], expected);
+    assert_eq!(
+        reader.read("Image", &ReadOptions::new().records(2, 1))?.values[0],
+        expected
+    );
     assert_eq!(reader.read("Image", &ReadOptions::new())?.values[2], expected);
     let mdf = mf4_rs::Mdf::from_file(path_str)?;
     assert_eq!(mdf.read("Image", None)?.values[2], expected);
-    assert_eq!(mdf.read("Image", &ReadOptions::new().records(2, 1))?.values[0], expected);
+    assert_eq!(
+        mdf.read("Image", &ReadOptions::new().records(2, 1))?.values[0],
+        expected
+    );
     std::fs::remove_file(&path)?;
     Ok(())
 }

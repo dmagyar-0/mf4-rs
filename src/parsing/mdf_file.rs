@@ -1,16 +1,16 @@
-use crate::error::MdfError;
-use crate::parsing::raw_data_group::RawDataGroup;
-use crate::parsing::raw_channel_group::RawChannelGroup;
-use crate::parsing::raw_channel::RawChannel;
 use crate::blocks::{
-    common::{BlockParse, CopyBudget, block_at, bytes_from, read_string_block},
     channel_array_block::{self, ChannelArrayBlock, ElementBudget},
     channel_block::ChannelBlock,
     channel_group_block::ChannelGroupBlock,
+    common::{BlockParse, CopyBudget, block_at, bytes_from, read_string_block},
     data_group_block::DataGroupBlock,
     header_block::HeaderBlock,
     identification_block::IdentificationBlock,
 };
+use crate::error::MdfError;
+use crate::parsing::raw_channel::RawChannel;
+use crate::parsing::raw_channel_group::RawChannelGroup;
+use crate::parsing::raw_data_group::RawDataGroup;
 
 #[derive(Debug)]
 pub struct MdfFile {
@@ -94,17 +94,15 @@ impl MdfFile {
     }
 
     /// Core parsing logic that operates on a plain byte slice.
-    fn parse_from_slice(
-        data: &[u8],
-    ) -> Result<(IdentificationBlock, HeaderBlock, Vec<RawDataGroup>), MdfError> {
+    fn parse_from_slice(data: &[u8]) -> Result<(IdentificationBlock, HeaderBlock, Vec<RawDataGroup>), MdfError> {
         // The identification block (64 bytes) is immediately followed by the
         // header block (104 bytes); anything shorter cannot be an MDF file.
         if data.len() < 168 {
             return Err(MdfError::TooShortBuffer {
-                actual:   data.len(),
+                actual: data.len(),
                 expected: 168,
-                file:     file!(),
-                line:     line!(),
+                file: file!(),
+                line: line!(),
             });
         }
         let identification = IdentificationBlock::from_bytes(&data[0..64])?;

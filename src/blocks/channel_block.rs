@@ -1,9 +1,9 @@
 use byteorder::{ByteOrder, LittleEndian};
 
-use crate::error::MdfError;
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{bytes_from, BlockHeader, DataType};
+use crate::blocks::common::{BlockHeader, DataType, bytes_from};
 use crate::blocks::text_block::TextBlock;
+use crate::error::MdfError;
 use std::borrow::Cow;
 
 use crate::blocks::conversion::ConversionBlock;
@@ -19,31 +19,31 @@ pub const CN_FLAG_DEFAULT_X: u32 = 1 << 12;
 pub struct ChannelBlock {
     pub header: BlockHeader, // Common header
     // The rest of your fields:
-    pub next_ch_addr: u64,     // 8 bytes
-    pub component_addr: u64,   // 8 bytes
-    pub name_addr: u64,        // 8 bytes – pointer to a TextBlock containing the channel name
-    pub source_addr: u64,      // 8 bytes
-    pub conversion_addr: u64,  // 8 bytes
-    pub data: u64,             // 8 bytes
-    pub unit_addr: u64,        // 8 bytes
-    pub comment_addr: u64,     // 8 bytes
-    pub channel_type: u8,      // 1 byte
-    pub sync_type: u8,         // 1 byte
-    pub data_type: DataType,   // Data type enum
-    pub bit_offset: u8,        // 1 byte
-    pub byte_offset: u32,      // 4 bytes
-    pub bit_count: u32,        // 4 bytes
-    pub flags: u32,            // 4 bytes
+    pub next_ch_addr: u64,         // 8 bytes
+    pub component_addr: u64,       // 8 bytes
+    pub name_addr: u64,            // 8 bytes – pointer to a TextBlock containing the channel name
+    pub source_addr: u64,          // 8 bytes
+    pub conversion_addr: u64,      // 8 bytes
+    pub data: u64,                 // 8 bytes
+    pub unit_addr: u64,            // 8 bytes
+    pub comment_addr: u64,         // 8 bytes
+    pub channel_type: u8,          // 1 byte
+    pub sync_type: u8,             // 1 byte
+    pub data_type: DataType,       // Data type enum
+    pub bit_offset: u8,            // 1 byte
+    pub byte_offset: u32,          // 4 bytes
+    pub bit_count: u32,            // 4 bytes
+    pub flags: u32,                // 4 bytes
     pub pos_invalidation_bit: u32, // 4 bytes
-    pub precision: u8,         // 1 byte
-    pub reserved1: u8,         // 1 byte
-    pub attachment_nr: u16,    // 2 bytes
-    pub min_raw_value: f64,    // 8 bytes
-    pub max_raw_value: f64,    // 8 bytes
-    pub lower_limit: f64,      // 8 bytes
-    pub upper_limit: f64,      // 8 bytes
-    pub lower_ext_limit: f64,  // 8 bytes
-    pub upper_ext_limit: f64,  // 8 bytes
+    pub precision: u8,             // 1 byte
+    pub reserved1: u8,             // 1 byte
+    pub attachment_nr: u16,        // 2 bytes
+    pub min_raw_value: f64,        // 8 bytes
+    pub max_raw_value: f64,        // 8 bytes
+    pub lower_limit: f64,          // 8 bytes
+    pub upper_limit: f64,          // 8 bytes
+    pub lower_ext_limit: f64,      // 8 bytes
+    pub upper_ext_limit: f64,      // 8 bytes
     /// `cn_at_reference`: links to the `##AT` blocks this channel refers to
     /// (e.g. a bus database). Written as extra links after the fixed eight;
     /// `to_bytes` writes `attachment_nr` as their count.
@@ -60,7 +60,6 @@ impl BlockParse<'_> for ChannelBlock {
     /// Creates a ChannelBlock from a 160-byte slice.
     /// This version does NOT automatically resolve the channel name.
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-
         let header = Self::parse_header(bytes)?;
 
         // Eight fixed links, then `cn_attachment_count` attachment links and,
@@ -77,10 +76,10 @@ impl BlockParse<'_> for ChannelBlock {
         let expected_bytes = d.saturating_add(CN_DATA_LEN);
         if bytes.len() < expected_bytes {
             return Err(MdfError::TooShortBuffer {
-                actual:   bytes.len(),
+                actual: bytes.len(),
                 expected: expected_bytes,
-                file:     file!(),
-                line:     line!(),
+                file: file!(),
+                line: line!(),
             });
         }
         let link = |i: usize| LittleEndian::read_u64(&bytes[24 + i * 8..32 + i * 8]);
@@ -122,9 +121,8 @@ impl BlockParse<'_> for ChannelBlock {
 }
 
 impl ChannelBlock {
-    
     /// Serializes the ChannelBlock to bytes according to MDF 4.1 specification.
-    /// 
+    ///
     /// # Structure (160 bytes total):
     /// - BlockHeader (24 bytes): Standard block header with id="##CN"
     /// - Link section (64 bytes): Eight 8-byte links to other blocks
@@ -155,76 +153,81 @@ impl ChannelBlock {
     ///   * upper_limit: Upper limit (f64)
     ///   * lower_ext_limit: Lower extended limit (f64)
     ///   * upper_ext_limit: Upper extended limit (f64)
-    /// 
+    ///
     /// # Notes
     /// - The `name` and `conversion` fields are not serialized directly
     ///   as they are resolved separately via the corresponding link addresses.
-    /// 
+    ///
     /// # Returns
     /// - `Ok(Vec<u8>)` containing the serialized channel block
     /// - `Err(MdfError)` if serialization fails
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         // Validate the header before serializing
         if self.header.id != "##CN" {
-            return Err(MdfError::BlockSerializationError(
-                format!("ChannelBlock must have ID '##CN', found '{}'", self.header.id)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "ChannelBlock must have ID '##CN', found '{}'",
+                self.header.id
+            )));
         }
-        
+
         let attachment_nr = u16::try_from(self.attachment_addrs.len()).map_err(|_| {
             MdfError::BlockSerializationError("a channel can reference at most 65535 attachments".to_string())
         })?;
         let links_nr = 8 + self.attachment_addrs.len() as u64;
         let block_len = 24 + links_nr * 8 + CN_DATA_LEN as u64;
-        let header = BlockHeader { block_len, links_nr, ..self.header.clone() };
+        let header = BlockHeader {
+            block_len,
+            links_nr,
+            ..self.header.clone()
+        };
 
         // Create a buffer with exact capacity for efficiency
         let mut buffer = Vec::with_capacity(block_len as usize);
 
         // 1. Write the block header (24 bytes)
         buffer.extend_from_slice(&header.to_bytes()?);
-        
+
         // 2. Write the link addresses (64 bytes total, 8 links at 8 bytes each)
-        buffer.extend_from_slice(&self.next_ch_addr.to_le_bytes());     // Next channel block
-        buffer.extend_from_slice(&self.component_addr.to_le_bytes());   // Component block
-        buffer.extend_from_slice(&self.name_addr.to_le_bytes());        // Name text block
-        buffer.extend_from_slice(&self.source_addr.to_le_bytes());      // Source block
-        buffer.extend_from_slice(&self.conversion_addr.to_le_bytes());  // Conversion block
-        buffer.extend_from_slice(&self.data.to_le_bytes());            // Signal data
-        buffer.extend_from_slice(&self.unit_addr.to_le_bytes());        // Unit text block
-        buffer.extend_from_slice(&self.comment_addr.to_le_bytes());     // Comment text block
+        buffer.extend_from_slice(&self.next_ch_addr.to_le_bytes()); // Next channel block
+        buffer.extend_from_slice(&self.component_addr.to_le_bytes()); // Component block
+        buffer.extend_from_slice(&self.name_addr.to_le_bytes()); // Name text block
+        buffer.extend_from_slice(&self.source_addr.to_le_bytes()); // Source block
+        buffer.extend_from_slice(&self.conversion_addr.to_le_bytes()); // Conversion block
+        buffer.extend_from_slice(&self.data.to_le_bytes()); // Signal data
+        buffer.extend_from_slice(&self.unit_addr.to_le_bytes()); // Unit text block
+        buffer.extend_from_slice(&self.comment_addr.to_le_bytes()); // Comment text block
         for addr in &self.attachment_addrs {
-            buffer.extend_from_slice(&addr.to_le_bytes());              // cn_at_reference
+            buffer.extend_from_slice(&addr.to_le_bytes()); // cn_at_reference
         }
-        
+
         // 3. Write the format section (24 bytes)
-        buffer.push(self.channel_type);                               // Channel type (1 byte)
-        buffer.push(self.sync_type);                                  // Sync type (1 byte)
+        buffer.push(self.channel_type); // Channel type (1 byte)
+        buffer.push(self.sync_type); // Sync type (1 byte)
         // Convert DataType enum to u8 using the enum's to_u8() method
-        buffer.push(self.data_type.to_u8());                        // Data type (1 byte)
-        buffer.push(self.bit_offset);                                // Bit offset (1 byte)
-        buffer.extend_from_slice(&self.byte_offset.to_le_bytes());     // Byte offset (4 bytes)
-        buffer.extend_from_slice(&self.bit_count.to_le_bytes());       // Bit count (4 bytes)
+        buffer.push(self.data_type.to_u8()); // Data type (1 byte)
+        buffer.push(self.bit_offset); // Bit offset (1 byte)
+        buffer.extend_from_slice(&self.byte_offset.to_le_bytes()); // Byte offset (4 bytes)
+        buffer.extend_from_slice(&self.bit_count.to_le_bytes()); // Bit count (4 bytes)
         // The cn_default_x links are not written, so neither is their flag.
         buffer.extend_from_slice(&(self.flags & !CN_FLAG_DEFAULT_X).to_le_bytes()); // Flags (4 bytes)
         buffer.extend_from_slice(&self.pos_invalidation_bit.to_le_bytes()); // Invalidation bit pos (4 bytes)
-        buffer.push(self.precision);                                 // Precision (1 byte)
-        buffer.push(self.reserved1);                                 // Reserved (1 byte)
-        buffer.extend_from_slice(&attachment_nr.to_le_bytes());        // Attachment count (2 bytes)
-        
+        buffer.push(self.precision); // Precision (1 byte)
+        buffer.push(self.reserved1); // Reserved (1 byte)
+        buffer.extend_from_slice(&attachment_nr.to_le_bytes()); // Attachment count (2 bytes)
+
         // 4. Write the range section (48 bytes, 6 doubles at 8 bytes each)
-        buffer.extend_from_slice(&self.min_raw_value.to_le_bytes());    // Minimum raw value (f64)
-        buffer.extend_from_slice(&self.max_raw_value.to_le_bytes());    // Maximum raw value (f64)
-        buffer.extend_from_slice(&self.lower_limit.to_le_bytes());      // Lower limit (f64)
-        buffer.extend_from_slice(&self.upper_limit.to_le_bytes());      // Upper limit (f64)
-        buffer.extend_from_slice(&self.lower_ext_limit.to_le_bytes());  // Lower extended limit (f64)
-        buffer.extend_from_slice(&self.upper_ext_limit.to_le_bytes());  // Upper extended limit (f64)
-        
+        buffer.extend_from_slice(&self.min_raw_value.to_le_bytes()); // Minimum raw value (f64)
+        buffer.extend_from_slice(&self.max_raw_value.to_le_bytes()); // Maximum raw value (f64)
+        buffer.extend_from_slice(&self.lower_limit.to_le_bytes()); // Lower limit (f64)
+        buffer.extend_from_slice(&self.upper_limit.to_le_bytes()); // Upper limit (f64)
+        buffer.extend_from_slice(&self.lower_ext_limit.to_le_bytes()); // Lower extended limit (f64)
+        buffer.extend_from_slice(&self.upper_ext_limit.to_le_bytes()); // Upper extended limit (f64)
+
         debug_assert_eq!(buffer.len() as u64, block_len);
-        
+
         Ok(buffer)
     }
-    
+
     /// Load the channel name from the file using the stored `name_addr`.
     ///
     /// # Arguments
@@ -289,11 +292,7 @@ impl ChannelBlock {
     /// # Returns
     /// The converted value or the original value on failure.
     #[deprecated(note = "use `ConversionBlock::apply_decoded` on the `conversion` field instead")]
-    pub fn apply_conversion_value(
-        &self,
-        raw: DecodedValue,
-        file_data: &[u8],
-    ) -> Result<DecodedValue, MdfError> {
+    pub fn apply_conversion_value(&self, raw: DecodedValue, file_data: &[u8]) -> Result<DecodedValue, MdfError> {
         let decoded = if let Some(conv) = &self.conversion {
             conv.apply_decoded(raw, file_data)?
         } else {

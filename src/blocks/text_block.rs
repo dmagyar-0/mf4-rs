@@ -1,5 +1,5 @@
-use crate::blocks::common::{body, BlockHeader};
 use crate::blocks::common::BlockParse;
+use crate::blocks::common::{BlockHeader, body};
 use crate::error::MdfError;
 
 #[derive(Debug)]
@@ -11,7 +11,6 @@ pub struct TextBlock {
 impl BlockParse<'_> for TextBlock {
     const ID: &'static str = "##TX";
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-        
         let header = Self::parse_header(bytes)?;
 
         let data = body(&header, bytes)?;
@@ -32,10 +31,10 @@ impl BlockParse<'_> for TextBlock {
 impl TextBlock {
     /// Creates a new TextBlock with the provided text content.
     /// This will automatically calculate the correct block size based on the text length.
-    /// 
+    ///
     /// # Arguments
     /// * `text` - The text content to store in this block
-    /// 
+    ///
     /// # Returns
     /// A new TextBlock with properly initialized header and text content
     pub fn new(text: &str) -> Self {
@@ -47,7 +46,7 @@ impl TextBlock {
         let unpadded_size = 24 + text_size;
         let padding_bytes = (8 - (unpadded_size % 8)) % 8;
         let block_len = unpadded_size + padding_bytes;
-        
+
         // Create header with proper ID, size, and link count (0 for TextBlock)
         let header = BlockHeader {
             id: String::from("##TX"),
@@ -55,13 +54,13 @@ impl TextBlock {
             block_len: block_len as u64,
             links_nr: 0, // TextBlock has no links
         };
-        
+
         TextBlock {
             header,
             text: text.to_string(),
         }
     }
-    
+
     /// Creates an empty TextBlock with a minimal valid size.
     ///
     /// # Returns
@@ -70,25 +69,26 @@ impl TextBlock {
     pub fn new_empty() -> Self {
         Self::new("")
     }
-    
+
     /// Serializes the TextBlock to bytes according to MDF 4.1 specification.
-    /// 
+    ///
     /// TextBlock structure consists of:
     /// - BlockHeader (24 bytes)
     /// - Text content (variable length, null-terminated)
     /// - Optional padding to maintain 8-byte alignment
-    /// 
+    ///
     /// # Returns
     /// - `Ok(Vec<u8>)` containing the serialized text block
     /// - `Err(MdfError)` if serialization fails
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         // Validate the block ID
         if self.header.id != "##TX" {
-            return Err(MdfError::BlockSerializationError(
-                format!("TextBlock must have ID '##TX', found '{}'", self.header.id)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "TextBlock must have ID '##TX', found '{}'",
+                self.header.id
+            )));
         }
-        
+
         // Get the text as bytes
         let text_bytes = self.text.as_bytes();
         let needs_null = text_bytes.is_empty() || *text_bytes.last().unwrap() != 0;
@@ -98,21 +98,21 @@ impl TextBlock {
         let unpadded_size = 24 + text_size;
         let padding_bytes = (8 - (unpadded_size % 8)) % 8;
         let total_size = unpadded_size + padding_bytes;
-        
+
         // Verify block_len in header matches calculated size
         if self.header.block_len as usize != total_size {
-            return Err(MdfError::BlockSerializationError(
-                format!("TextBlock header.block_len ({}) does not match calculated size ({})", 
-                    self.header.block_len, total_size)
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "TextBlock header.block_len ({}) does not match calculated size ({})",
+                self.header.block_len, total_size
+            )));
         }
-        
+
         // Create a buffer with exact capacity
         let mut buffer = Vec::with_capacity(total_size);
-        
+
         // 1. Write the header (24 bytes)
         buffer.extend_from_slice(&self.header.to_bytes()?);
-        
+
         // 2. Write the text bytes
         buffer.extend_from_slice(text_bytes);
 
@@ -120,24 +120,25 @@ impl TextBlock {
         if needs_null {
             buffer.push(0);
         }
-        
+
         // 4. Add padding to maintain 8-byte alignment
         let current_size = buffer.len();
         let remaining_padding = total_size - current_size;
         if remaining_padding > 0 {
             buffer.extend(vec![0u8; remaining_padding]);
         }
-        
+
         // Verify the final size is correct and 8-byte aligned
         if buffer.len() != total_size {
-            return Err(MdfError::BlockSerializationError(
-                format!("TextBlock has incorrect final size: expected {}, got {}", 
-                    total_size, buffer.len())
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "TextBlock has incorrect final size: expected {}, got {}",
+                total_size,
+                buffer.len()
+            )));
         }
-        
+
         debug_assert_eq!(buffer.len() % 8, 0, "TextBlock size is not 8-byte aligned");
-        
+
         Ok(buffer)
     }
 }

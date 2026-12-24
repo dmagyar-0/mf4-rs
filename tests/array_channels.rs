@@ -40,7 +40,15 @@ fn raw_block(id: &[u8; 4], links: &[u64], data: &[u8]) -> Vec<u8> {
     b
 }
 
-fn cn_data(channel_type: u8, sync: u8, data_type: u8, byte_offset: u32, bits: u32, flags: u32, inval_bit: u32) -> Vec<u8> {
+fn cn_data(
+    channel_type: u8,
+    sync: u8,
+    data_type: u8,
+    byte_offset: u32,
+    bits: u32,
+    flags: u32,
+    inval_bit: u32,
+) -> Vec<u8> {
     let mut d = vec![channel_type, sync, data_type, 0];
     d.extend_from_slice(&byte_offset.to_le_bytes());
     d.extend_from_slice(&bits.to_le_bytes());
@@ -142,7 +150,10 @@ fn build() -> Vec<u8> {
     axis_cc.extend_from_slice(&0.5f64.to_le_bytes());
     axis_cc.extend_from_slice(&0.25f64.to_le_bytes());
     let axis_cc = push(&mut f, raw_block(b"##CC", &[0, 0, 0, 0], &axis_cc));
-    let ca_vec = push(&mut f, raw_block(b"##CA", &[0, axis_cc, 0, 0, 0], &ca_data(1 << 4, 8, 1, &[3])));
+    let ca_vec = push(
+        &mut f,
+        raw_block(b"##CA", &[0, axis_cc, 0, 0, 0], &ca_data(1 << 4, 8, 1, &[3])),
+    );
     let ca_mat = push(&mut f, raw_block(b"##CA", &[0], &ca_data(0, 2, 0, &[2, 3])));
     let ca_col = push(&mut f, raw_block(b"##CA", &[0], &ca_data(1 << 6, 1, 0, &[2, 2])));
     let ca_pq = push(&mut f, raw_block(b"##CA", &[0], &ca_data(0, 2, 0, &[3])));
@@ -150,20 +161,53 @@ fn build() -> Vec<u8> {
     let ca_dyn = push(&mut f, raw_block(b"##CA", &[0, 0, 0, 0], &ca_data(1, 1, 0, &[2])));
 
     let n = name(&mut f, "Dyn");
-    let dyn_ = push(&mut f, raw_block(b"##CN", &[0, ca_dyn, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 54, 8, 0, 0)));
+    let dyn_ = push(
+        &mut f,
+        raw_block(b"##CN", &[0, ca_dyn, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 54, 8, 0, 0)),
+    );
     let n = name(&mut f, "Q");
-    let q = push(&mut f, raw_block(b"##CN", &[dyn_, ca_pq, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 49, 8, 0, 0)));
+    let q = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[dyn_, ca_pq, n, 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 0, 49, 8, 0, 0),
+        ),
+    );
     let n = name(&mut f, "P");
-    let p = push(&mut f, raw_block(b"##CN", &[q, ca_pq, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 48, 8, 0, 0)));
+    let p = push(
+        &mut f,
+        raw_block(b"##CN", &[q, ca_pq, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 48, 8, 0, 0)),
+    );
     let n = name(&mut f, "Col");
-    let col = push(&mut f, raw_block(b"##CN", &[p, ca_col, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 44, 8, 0, 0)));
+    let col = push(
+        &mut f,
+        raw_block(b"##CN", &[p, ca_col, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 0, 44, 8, 0, 0)),
+    );
     let n = name(&mut f, "Mat");
     let unit = name(&mut f, "bar");
-    let mat = push(&mut f, raw_block(b"##CN", &[col, ca_mat, n, 0, cc, 0, unit, 0], &cn_data(0, 0, 2, 32, 16, 0, 0)));
+    let mat = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[col, ca_mat, n, 0, cc, 0, unit, 0],
+            &cn_data(0, 0, 2, 32, 16, 0, 0),
+        ),
+    );
     let n = name(&mut f, "Vec");
-    let vec_ = push(&mut f, raw_block(b"##CN", &[mat, ca_vec, n, 0, 0, 0, 0, 0], &cn_data(0, 0, 4, 8, 64, 2, 0)));
+    let vec_ = push(
+        &mut f,
+        raw_block(
+            b"##CN",
+            &[mat, ca_vec, n, 0, 0, 0, 0, 0],
+            &cn_data(0, 0, 4, 8, 64, 2, 0),
+        ),
+    );
     let n = name(&mut f, "Time");
-    let t = push(&mut f, raw_block(b"##CN", &[vec_, 0, n, 0, 0, 0, 0, 0], &cn_data(2, 1, 4, 0, 64, 0, 0)));
+    let t = push(
+        &mut f,
+        raw_block(b"##CN", &[vec_, 0, n, 0, 0, 0, 0, 0], &cn_data(2, 1, 4, 0, 64, 0, 0)),
+    );
 
     let mut cg = Vec::new();
     cg.extend_from_slice(&0u64.to_le_bytes());
@@ -203,14 +247,18 @@ fn expected_values() -> Vec<(String, Vec<Option<DecodedValue>>)> {
     for e in 0..3 {
         out.push((
             format!("Vec[{e}]"),
-            (0..N).map(|i| (!vec_invalid(i, e)).then_some(DecodedValue::Float(vec_value(i, e)))).collect(),
+            (0..N)
+                .map(|i| (!vec_invalid(i, e)).then_some(DecodedValue::Float(vec_value(i, e))))
+                .collect(),
         ));
     }
     for r in 0..2 {
         for c in 0..3 {
             out.push((
                 format!("Mat[{r}][{c}]"),
-                (0..N).map(|i| Some(DecodedValue::Float(1.0 + 2.0 * mat_raw(i, r, c) as f64))).collect(),
+                (0..N)
+                    .map(|i| Some(DecodedValue::Float(1.0 + 2.0 * mat_raw(i, r, c) as f64)))
+                    .collect(),
             ));
         }
     }
@@ -218,7 +266,9 @@ fn expected_values() -> Vec<(String, Vec<Option<DecodedValue>>)> {
         for c in 0..2 {
             out.push((
                 format!("Col[{r}][{c}]"),
-                (0..N).map(|i| Some(DecodedValue::UnsignedInteger(col_value(i, r, c) as u64))).collect(),
+                (0..N)
+                    .map(|i| Some(DecodedValue::UnsignedInteger(col_value(i, r, c) as u64)))
+                    .collect(),
             ));
         }
     }
@@ -226,11 +276,16 @@ fn expected_values() -> Vec<(String, Vec<Option<DecodedValue>>)> {
         for e in 0..3 {
             out.push((
                 format!("{name}[{e}]"),
-                (0..N).map(|i| Some(DecodedValue::UnsignedInteger(base + i * 3 + e))).collect(),
+                (0..N)
+                    .map(|i| Some(DecodedValue::UnsignedInteger(base + i * 3 + e)))
+                    .collect(),
             ));
         }
     }
-    out.push(("Dyn".to_string(), (0..N).map(|i| Some(DecodedValue::UnsignedInteger(i))).collect()));
+    out.push((
+        "Dyn".to_string(),
+        (0..N).map(|i| Some(DecodedValue::UnsignedInteger(i))).collect(),
+    ));
     out
 }
 
@@ -239,7 +294,10 @@ fn array_elements_are_channels() -> Result<(), MdfError> {
     let bytes = build();
     let mdf = Mdf::from_bytes(bytes.clone())?;
     assert_eq!(mdf.channel_names()?, expected_names());
-    assert!(mdf.channel("Vec", None)?.is_none(), "the array itself is replaced by its elements");
+    assert!(
+        mdf.channel("Vec", None)?.is_none(),
+        "the array itself is replaced by its elements"
+    );
     let mat = mdf.channel("Mat[1][2]", Some("G"))?.expect("element channel");
     assert_eq!(mat.unit.as_deref(), Some("bar"));
     assert!(mat.has_conversion);
@@ -254,7 +312,10 @@ fn array_elements_are_channels() -> Result<(), MdfError> {
     }
     // The raw (unconverted) Mat values.
     let raw = mdf.read("Mat[1][0]", &ReadOptions::new().raw(true))?;
-    assert_eq!(raw.values[2], Some(DecodedValue::SignedInteger(mat_raw(2, 1, 0) as i64)));
+    assert_eq!(
+        raw.values[2],
+        Some(DecodedValue::SignedInteger(mat_raw(2, 1, 0) as i64))
+    );
     Ok(())
 }
 
@@ -297,10 +358,19 @@ fn layout_and_cut_with_array_channels() -> Result<(), MdfError> {
     let bytes = build();
     let layout = FileLayout::from_bytes(&bytes)?;
     let arrays: Vec<_> = layout.blocks.iter().filter(|b| b.block_type == "##CA").collect();
-    assert_eq!(arrays.len(), 5, "{:?}", layout.blocks.iter().map(|b| &b.block_type).collect::<Vec<_>>());
+    assert_eq!(
+        arrays.len(),
+        5,
+        "{:?}",
+        layout.blocks.iter().map(|b| &b.block_type).collect::<Vec<_>>()
+    );
     assert!(arrays.iter().any(|b| b.description.contains("[2x3]")));
     // Only alignment padding is left unreferenced.
-    assert!(layout.gaps.iter().all(|g| g.size < 8), "every ##CA block is referenced: {:?}", layout.gaps);
+    assert!(
+        layout.gaps.iter().all(|g| g.size < 8),
+        "every ##CA block is referenced: {:?}",
+        layout.gaps
+    );
 
     // cut writes the elements as ordinary scalar channels.
     let dir = tempfile::tempdir()?;
@@ -318,7 +388,10 @@ fn layout_and_cut_with_array_channels() -> Result<(), MdfError> {
 
 /// Offsets of every block with this id, in file order.
 fn block_offsets(bytes: &[u8], id: &[u8; 4]) -> Vec<usize> {
-    (0..bytes.len().saturating_sub(4)).step_by(8).filter(|&o| &bytes[o..o + 4] == id).collect()
+    (0..bytes.len().saturating_sub(4))
+        .step_by(8)
+        .filter(|&o| &bytes[o..o + 4] == id)
+        .collect()
 }
 
 /// A `##CA` that cannot be used — malformed, or linked from outside the file —
@@ -352,11 +425,17 @@ fn unusable_array_blocks_leave_the_channel_alone() -> Result<(), MdfError> {
         assert_eq!(index.channel_names()?, expected, "{label}");
         let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
         for name in ["Col", "Dyn", "Mat[1][2]"] {
-            assert_eq!(reader.read(name, None)?.values, mdf.read(name, None)?.values, "{label} {name}");
+            assert_eq!(
+                reader.read(name, None)?.values,
+                mdf.read(name, None)?.values,
+                "{label} {name}"
+            );
         }
     }
     // `Col` reads as its first element, as before arrays were expanded.
-    let first: Vec<_> = (0..N).map(|i| Some(DecodedValue::UnsignedInteger(col_value(i, 0, 0) as u64))).collect();
+    let first: Vec<_> = (0..N)
+        .map(|i| Some(DecodedValue::UnsignedInteger(col_value(i, 0, 0) as u64)))
+        .collect();
     assert_eq!(mdf.read("Col", None)?.values, first);
     Ok(())
 }
@@ -371,7 +450,9 @@ struct Probe<'a> {
 
 impl Probe<'_> {
     fn covered(&self, offset: u64, length: u64) -> bool {
-        self.fetched.iter().any(|&(o, l)| o <= offset && offset + length <= o + l)
+        self.fetched
+            .iter()
+            .any(|&(o, l)| o <= offset && offset + length <= o + l)
     }
 }
 
@@ -421,13 +502,20 @@ fn probing_build_expands_arrays_and_never_reads_past_the_end() -> Result<(), Mdf
         let mut fetched = vec![(0u64, 64u64)];
         let index = (0..200)
             .find_map(|_| {
-                let mut probe = Probe { bytes: &bytes, fetched: &fetched, misses: Vec::new() };
+                let mut probe = Probe {
+                    bytes: &bytes,
+                    fetched: &fetched,
+                    misses: Vec::new(),
+                };
                 let built = MdfIndex::from_range_reader(&mut probe, size);
                 if probe.misses.is_empty() {
                     return Some(built);
                 }
                 for (offset, length) in probe.misses {
-                    assert!(offset + length <= size, "{label}: asked for {offset}+{length} past the end ({size})");
+                    assert!(
+                        offset + length <= size,
+                        "{label}: asked for {offset}+{length} past the end ({size})"
+                    );
                     fetched.push((offset, length));
                 }
                 None
@@ -436,7 +524,11 @@ fn probing_build_expands_arrays_and_never_reads_past_the_end() -> Result<(), Mdf
         assert_eq!(index.channel_names()?, mdf.channel_names()?, "{label}");
         let mut reader = index.open(SliceRangeReader::new(bytes.clone()));
         for name in mdf.channel_names()? {
-            assert_eq!(reader.read(&name, None)?.values, mdf.read(&name, None)?.values, "{label} {name}");
+            assert_eq!(
+                reader.read(&name, None)?.values,
+                mdf.read(&name, None)?.values,
+                "{label} {name}"
+            );
         }
     }
     Ok(())

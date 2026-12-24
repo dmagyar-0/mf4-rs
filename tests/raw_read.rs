@@ -84,11 +84,27 @@ fn raw_skips_the_conversion_but_keeps_the_time_axis_physical() -> Result<(), Mdf
         ("Time", raw_window.clone()),
         ("Gear", ReadOptions::new().records(3, 4).raw(true)),
     ] {
-        assert_eq!(same(&index.read(name, &options)?), same(&mdf.read(name, &options)?), "{name} {options:?}");
-        assert_eq!(index.values(name, &options)?, mdf.values(name, &options)?, "{name} {options:?}");
+        assert_eq!(
+            same(&index.read(name, &options)?),
+            same(&mdf.read(name, &options)?),
+            "{name} {options:?}"
+        );
+        assert_eq!(
+            index.values(name, &options)?,
+            mdf.values(name, &options)?,
+            "{name} {options:?}"
+        );
         let mut reader = index.open_file(path)?;
-        assert_eq!(same(&reader.read(name, &options)?), same(&mdf.read(name, &options)?), "{name} {options:?}");
-        assert_eq!(reader.values(name, &options)?, mdf.values(name, &options)?, "{name} {options:?}");
+        assert_eq!(
+            same(&reader.read(name, &options)?),
+            same(&mdf.read(name, &options)?),
+            "{name} {options:?}"
+        );
+        assert_eq!(
+            reader.values(name, &options)?,
+            mdf.values(name, &options)?,
+            "{name} {options:?}"
+        );
     }
     Ok(())
 }
@@ -116,7 +132,10 @@ fn raw_reads_of_a_lazy_index_never_fetch_the_conversion() -> Result<(), MdfError
     let size = std::fs::metadata(path).map_err(MdfError::IOError)?.len();
 
     let log = Rc::new(RefCell::new(Vec::new()));
-    let mut reader = LoggingReader { inner: FileRangeReader::new(path)?, log: log.clone() };
+    let mut reader = LoggingReader {
+        inner: FileRangeReader::new(path)?,
+        log: log.clone(),
+    };
     let index = MdfIndex::from_range_reader(&mut reader, size)?;
     let speed = index.indexed_channel("Speed", None).unwrap();
     assert!(speed.conversion.is_none(), "a range-reader build defers conversions");
@@ -129,7 +148,10 @@ fn raw_reads_of_a_lazy_index_never_fetch_the_conversion() -> Result<(), MdfError
     for options in [ReadOptions::new().raw(true), ReadOptions::new().records(2, 3).raw(true)] {
         log.borrow_mut().clear();
         assert_eq!(bound.values("Speed", &options)?, mdf.values("Speed", &options)?);
-        assert_eq!(same(&bound.read("Speed", &options)?), same(&mdf.read("Speed", &options)?));
+        assert_eq!(
+            same(&bound.read("Speed", &options)?),
+            same(&mdf.read("Speed", &options)?)
+        );
         assert!(!touches_cc(&log.borrow()), "raw read fetched the conversion block");
     }
 

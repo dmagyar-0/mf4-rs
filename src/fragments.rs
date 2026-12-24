@@ -54,16 +54,15 @@ pub(crate) fn merge_ranges_bridging(mut ranges: Vec<(u64, u64)>, bridge: u64) ->
 /// Narrow a `u64` byte count/offset to `usize`, erroring instead of truncating
 /// on a 32-bit (wasm) target where the value exceeds `usize::MAX`.
 pub(crate) fn u64_to_usize(v: u64) -> Result<usize, MdfError> {
-    usize::try_from(v).map_err(|_| {
-        MdfError::BlockSerializationError(format!("byte value {} exceeds addressable range", v))
-    })
+    usize::try_from(v)
+        .map_err(|_| MdfError::BlockSerializationError(format!("byte value {} exceeds addressable range", v)))
 }
 
 /// End offset of a fragment, erroring on overflow instead of wrapping.
 pub(crate) fn fragment_end(fstart: u64, len: usize) -> Result<u64, MdfError> {
-    fstart.checked_add(len as u64).ok_or_else(|| {
-        MdfError::BlockSerializationError("fragment offset + length overflows u64".to_string())
-    })
+    fstart
+        .checked_add(len as u64)
+        .ok_or_else(|| MdfError::BlockSerializationError("fragment offset + length overflows u64".to_string()))
 }
 
 /// Outcome of trying to serve a read from a set of file fragments.
@@ -98,14 +97,20 @@ pub(crate) struct FragmentStore {
 
 impl FragmentStore {
     pub(crate) fn new() -> Self {
-        Self { fragments: Vec::new(), running_max_end: Vec::new() }
+        Self {
+            fragments: Vec::new(),
+            running_max_end: Vec::new(),
+        }
     }
 
     /// Build a store from an unordered `(offset, bytes)` list (e.g. the
     /// ranges/fragments arrays marshalled from JS in one shot), sorting once.
     pub(crate) fn from_pairs(mut fragments: Vec<(u64, Vec<u8>)>) -> Result<Self, MdfError> {
         fragments.sort_by_key(|(start, _)| *start);
-        let mut store = Self { fragments, running_max_end: Vec::new() };
+        let mut store = Self {
+            fragments,
+            running_max_end: Vec::new(),
+        };
         store.rebuild_running_max()?;
         Ok(store)
     }
@@ -156,9 +161,7 @@ impl FragmentStore {
             return Ok(Coverage::Full(Vec::new()));
         }
         let req_end = offset.checked_add(length).ok_or_else(|| {
-            MdfError::BlockSerializationError(
-                "requested byte range offset + length overflows u64".to_string(),
-            )
+            MdfError::BlockSerializationError("requested byte range offset + length overflows u64".to_string())
         })?;
         let len = u64_to_usize(length)?;
         let window = self.candidates(offset, req_end);
@@ -190,7 +193,10 @@ impl FragmentStore {
             }
         }
         if covered_to < req_end {
-            return Ok(Coverage::Gap { offset: covered_to, length: req_end - covered_to });
+            return Ok(Coverage::Gap {
+                offset: covered_to,
+                length: req_end - covered_to,
+            });
         }
         let mut out = Vec::with_capacity(len);
         for (start, bytes) in window {
@@ -280,8 +286,15 @@ impl<'a> ByteRangeReader for RecordingRangeReader<'a> {
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
         match self.store.assemble(offset, length)? {
             Coverage::Full(bytes) => Ok(bytes),
-            Coverage::Gap { offset: miss, length: needed } => {
-                self.misses.push(if self.whole_request { (offset, length) } else { (miss, needed) });
+            Coverage::Gap {
+                offset: miss,
+                length: needed,
+            } => {
+                self.misses.push(if self.whole_request {
+                    (offset, length)
+                } else {
+                    (miss, needed)
+                });
                 Err(MdfError::BlockSerializationError(
                     "range not yet available; fetch and retry".to_string(),
                 ))
@@ -289,14 +302,13 @@ impl<'a> ByteRangeReader for RecordingRangeReader<'a> {
         }
     }
 
-    fn read_range_optional(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Option<Vec<u8>>, MdfError> {
+    fn read_range_optional(&mut self, offset: u64, length: u64) -> Result<Option<Vec<u8>>, MdfError> {
         match self.store.assemble(offset, length)? {
             Coverage::Full(bytes) => Ok(Some(bytes)),
-            Coverage::Gap { offset: miss, length: needed } => {
+            Coverage::Gap {
+                offset: miss,
+                length: needed,
+            } => {
                 self.misses.push((miss, needed));
                 Ok(None)
             }
@@ -334,7 +346,13 @@ mod tests {
     fn assembles_across_adjacent_and_overlapping_fragments() {
         // Chunks of one big read, plus overlapping and spanning fragments (all
         // slices of the same file, so overlaps agree).
-        let s = store(&[(10, b"abcd"), (14, b"efgh"), (12, b"cdef"), (18, b"ij"), (0, b"0123456789ab")]);
+        let s = store(&[
+            (10, b"abcd"),
+            (14, b"efgh"),
+            (12, b"cdef"),
+            (18, b"ij"),
+            (0, b"0123456789ab"),
+        ]);
         assert_eq!(full(&s, 10, 10).unwrap(), b"abcdefghij");
         assert_eq!(full(&s, 8, 6).unwrap(), b"89abcd");
         assert_eq!(full(&s, 15, 3).unwrap(), b"fgh");

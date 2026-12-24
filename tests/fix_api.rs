@@ -15,7 +15,12 @@ fn temp(name: &str) -> std::path::PathBuf {
 
 fn linear_cc(a: f64, b: f64) -> ConversionBlock {
     ConversionBlock {
-        header: BlockHeader { id: "##CC".to_string(), reserved0: 0, block_len: 0, links_nr: 4 },
+        header: BlockHeader {
+            id: "##CC".to_string(),
+            reserved0: 0,
+            block_len: 0,
+            links_nr: 4,
+        },
         cc_tx_name: None,
         cc_md_unit: None,
         cc_md_comment: None,
@@ -130,7 +135,10 @@ fn all_invalid_flag_without_invalidation_bytes() -> Result<(), MdfError> {
 
     let vals = ch.decoded_values()?;
     assert_eq!(vals.len(), 100);
-    assert!(vals.iter().all(|v| v.is_none()), "cn_flags bit 0 must invalidate all samples");
+    assert!(
+        vals.iter().all(|v| v.is_none()),
+        "cn_flags bit 0 must invalidate all samples"
+    );
 
     let f64s = ch.values()?;
     assert!(f64s.iter().all(|v| v.is_nan()));

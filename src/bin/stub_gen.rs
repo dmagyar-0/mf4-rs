@@ -35,7 +35,14 @@ fn main() -> pyo3_stub_gen::Result<()> {
     let modules = stub.modules.values().filter(|m| !m.is_empty());
     let text: String = modules.map(ToString::to_string).collect();
     // `StubInfo::generate` would write a package `_mf4_rs/__init__.pyi`.
-    let text = text.replacen("__all__ = [\n", "__all__ = [\n    \"MdfException\",\n    \"ChannelNotFoundError\",\n", 1);
-    std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join(STUB), text.trim_end().to_string() + "\n" + EXCEPTIONS)?;
+    let text = text.replacen(
+        "__all__ = [\n",
+        "__all__ = [\n    \"MdfException\",\n    \"ChannelNotFoundError\",\n",
+        1,
+    );
+    std::fs::write(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(STUB),
+        text.trim_end().to_string() + "\n" + EXCEPTIONS,
+    )?;
     Ok(())
 }

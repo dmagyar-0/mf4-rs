@@ -1,5 +1,5 @@
-use crate::blocks::common::{body, BlockHeader};
 use crate::blocks::common::BlockParse;
+use crate::blocks::common::{BlockHeader, body};
 use crate::error::MdfError;
 
 #[derive(Debug)]
@@ -11,14 +11,11 @@ pub struct MetadataBlock {
 impl BlockParse<'_> for MetadataBlock {
     const ID: &'static str = "##MD";
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-
         let header = Self::parse_header(bytes)?;
 
         let data = body(&header, bytes)?;
 
-        let xml = String::from_utf8_lossy(data)
-            .trim_matches('\0')
-            .to_string();
+        let xml = String::from_utf8_lossy(data).trim_matches('\0').to_string();
 
         Ok(Self { header, xml })
     }
@@ -48,7 +45,11 @@ impl MetadataBlock {
             )));
         }
         let block_len = (24 + self.xml.len() as u64 + 1).div_ceil(8) * 8;
-        let header = BlockHeader { block_len, links_nr: 0, ..self.header.clone() };
+        let header = BlockHeader {
+            block_len,
+            links_nr: 0,
+            ..self.header.clone()
+        };
         let mut buf = Vec::with_capacity(block_len as usize);
         buf.extend_from_slice(&header.to_bytes()?);
         buf.extend_from_slice(self.xml.as_bytes());

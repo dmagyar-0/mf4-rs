@@ -1,30 +1,32 @@
 use std::borrow::Cow;
 
-use crate::error::MdfError;
-use crate::index::{unbacked_records_error, MAX_UNBACKED_RECORDS};
 use crate::blocks::channel_block::ChannelBlock;
+use crate::blocks::common::read_string_block;
 use crate::blocks::conversion::{ConversionBlock, ConversionType};
-use crate::parsing::decoder::{ DecodedValue, decode_channel_value, decode_f64_from_record, check_value_validity, vlsd_offset };
+use crate::error::MdfError;
+use crate::index::{MAX_UNBACKED_RECORDS, unbacked_records_error};
+use crate::parsing::decoder::{
+    DecodedValue, check_value_validity, decode_channel_value, decode_f64_from_record, vlsd_offset,
+};
+use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::raw_channel_group::RawChannelGroup;
 use crate::parsing::raw_data_group::RawDataGroup;
-use crate::parsing::raw_channel::RawChannel;
 use crate::parsing::record_stream::{RecordSections, VlsdStream};
 use crate::parsing::source_info::SourceInfo;
 use crate::signal::decoded_opt_to_f64;
-use crate::blocks::common::read_string_block;
 
 /// High level handle for a single channel within a group.
 ///
 /// It holds references to the raw blocks and allows convenient access to
 /// metadata and decoded values.
 pub struct Channel<'a> {
-    block:          &'a ChannelBlock,
-    raw_data_group:   &'a RawDataGroup,
-    raw_channel_group:     &'a RawChannelGroup,
-    mmap:           &'a [u8],
+    block: &'a ChannelBlock,
+    raw_data_group: &'a RawDataGroup,
+    raw_channel_group: &'a RawChannelGroup,
+    mmap: &'a [u8],
     /// Every data group of the file (empty for a standalone channel): the
     /// record count of a virtual time channel is checked against them.
-    file_groups:    &'a [RawDataGroup],
+    file_groups: &'a [RawDataGroup],
 }
 
 impl<'a> Channel<'a> {
@@ -46,7 +48,13 @@ impl<'a> Channel<'a> {
         _raw_channel: &'a RawChannel,
         mmap: &'a [u8],
     ) -> Self {
-        Channel { block, raw_data_group, raw_channel_group, mmap, file_groups: &[] }
+        Channel {
+            block,
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups: &[],
+        }
     }
 
     /// [`Channel::new`] for a channel of a file with the data groups `file_groups`.
@@ -57,7 +65,13 @@ impl<'a> Channel<'a> {
         mmap: &'a [u8],
         file_groups: &'a [RawDataGroup],
     ) -> Self {
-        Channel { block, raw_data_group, raw_channel_group, mmap, file_groups }
+        Channel {
+            block,
+            raw_data_group,
+            raw_channel_group,
+            mmap,
+            file_groups,
+        }
     }
 
     /// Retrieve the channel name if present.
@@ -161,7 +175,9 @@ impl<'a> Channel<'a> {
         let block = self.block;
         let records = if matches!(block.channel_type, 3 | 6) {
             // Virtual channels store no bytes: the raw value is the record index.
-            let (count, backed) = self.raw_data_group.records(self.raw_channel_group, self.file_groups, self.mmap)?;
+            let (count, backed) = self
+                .raw_data_group
+                .records(self.raw_channel_group, self.file_groups, self.mmap)?;
             Records::Virtual { count, backed }
         } else {
             let sections = self.raw_data_group.record_sections(self.raw_channel_group, self.mmap)?;
@@ -181,12 +197,17 @@ impl<'a> Channel<'a> {
         let linear = conversion.as_deref().and_then(|c| {
             (c.cc_type == ConversionType::Linear && c.cc_val.len() >= 2).then(|| (c.cc_val[0], c.cc_val[1]))
         });
-        let has_conversion = conversion.as_deref().is_some_and(|c| c.cc_type != ConversionType::Identity);
+        let has_conversion = conversion
+            .as_deref()
+            .is_some_and(|c| c.cc_type != ConversionType::Identity);
         Ok(PreparedChannel {
             block,
             record_id_len: self.raw_data_group.block.record_id_len as usize,
             cg_data_bytes: self.raw_channel_group.block.samples_byte_nr,
-            has_invalidation: self.raw_data_group.stored_invalidation_bytes(self.raw_channel_group, self.mmap)? > 0,
+            has_invalidation: self
+                .raw_data_group
+                .stored_invalidation_bytes(self.raw_channel_group, self.mmap)?
+                > 0,
             all_invalid: block.flags & 0x01 != 0,
             records,
             conversion,
@@ -206,7 +227,11 @@ impl<'a> Channel<'a> {
 /// conversion without references (linear, rational, tables, …) needs no
 /// resolution and is borrowed; one that cannot be resolved (a cycle, a
 /// truncated block, …) is an error, as it is for `MdfIndex`.
-fn resolved<'a>(conversion: Cow<'a, ConversionBlock>, addr: u64, mmap: &[u8]) -> Result<Cow<'a, ConversionBlock>, MdfError> {
+fn resolved<'a>(
+    conversion: Cow<'a, ConversionBlock>,
+    addr: u64,
+    mmap: &[u8],
+) -> Result<Cow<'a, ConversionBlock>, MdfError> {
     if conversion.cc_ref.iter().all(|&r| r == 0) {
         return Ok(conversion);
     }

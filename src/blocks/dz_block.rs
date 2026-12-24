@@ -71,7 +71,10 @@ impl DzInfo {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
         let header = BlockHeader::from_bytes(bytes)?;
         if header.id != "##DZ" {
-            return Err(MdfError::BlockIDError { actual: header.id, expected: "##DZ".to_string() });
+            return Err(MdfError::BlockIDError {
+                actual: header.id,
+                expected: "##DZ".to_string(),
+            });
         }
         if bytes.len() < DZ_HEADER_LEN as usize {
             return Err(MdfError::TooShortBuffer {
@@ -84,12 +87,14 @@ impl DzInfo {
         // A ##DZ block has no links, so its fixed fields start right after
         // the header (honour a non-zero link count anyway).
         let base = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
-        let fixed = bytes.get(base..base.saturating_add(24)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: base.saturating_add(24),
-            file: file!(),
-            line: line!(),
-        })?;
+        let fixed = bytes
+            .get(base..base.saturating_add(24))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: base.saturating_add(24),
+                file: file!(),
+                line: line!(),
+            })?;
         let info = DzInfo {
             org_block_type: [fixed[0], fixed[1]],
             zip_type: fixed[2],
@@ -127,7 +132,10 @@ impl DzInfo {
         if ids.contains(&org.as_str()) {
             return Ok(());
         }
-        Err(MdfError::BlockIDError { actual: format!("##DZ({org})"), expected: ids.join(" / ") })
+        Err(MdfError::BlockIDError {
+            actual: format!("##DZ({org})"),
+            expected: ids.join(" / "),
+        })
     }
 }
 
@@ -139,12 +147,14 @@ impl<'a> BlockParse<'a> for DzBlock<'a> {
         let header = BlockHeader::from_bytes(bytes)?;
         let start = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(48)).unwrap_or(usize::MAX);
         let len = usize::try_from(info.data_length).unwrap_or(usize::MAX);
-        let data = bytes.get(start..start.saturating_add(len)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: start.saturating_add(len),
-            file: file!(),
-            line: line!(),
-        })?;
+        let data = bytes
+            .get(start..start.saturating_add(len))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: start.saturating_add(len),
+                file: file!(),
+                line: line!(),
+            })?;
         Ok(DzBlock {
             header,
             org_block_type: info.org_block_type,
@@ -202,9 +212,8 @@ pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
     // The limit stops a corrupt or hostile block from inflating past the
     // size it declares (the output grows as it inflates, so a bogus
     // declared size does not allocate up front).
-    let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len).map_err(|e| {
-        MdfError::BlockSerializationError(format!("##DZ block does not inflate: {:?}", e.status))
-    })?;
+    let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len)
+        .map_err(|e| MdfError::BlockSerializationError(format!("##DZ block does not inflate: {:?}", e.status)))?;
     if out.len() != org_len {
         return Err(MdfError::BlockSerializationError(format!(
             "##DZ block inflates to {} bytes but declares {}",
@@ -348,12 +357,14 @@ impl BlockParse<'_> for HeaderListBlock {
             ));
         }
         let data = usize::try_from(header.links_nr.saturating_mul(8).saturating_add(24)).unwrap_or(usize::MAX);
-        let fixed = bytes.get(data..data.saturating_add(3)).ok_or(MdfError::TooShortBuffer {
-            actual: bytes.len(),
-            expected: data.saturating_add(3),
-            file: file!(),
-            line: line!(),
-        })?;
+        let fixed = bytes
+            .get(data..data.saturating_add(3))
+            .ok_or(MdfError::TooShortBuffer {
+                actual: bytes.len(),
+                expected: data.saturating_add(3),
+                file: file!(),
+                line: line!(),
+            })?;
         Ok(HeaderListBlock {
             first_dl: u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
             flags: u16::from_le_bytes([fixed[0], fixed[1]]),
@@ -366,7 +377,12 @@ impl BlockParse<'_> for HeaderListBlock {
 impl HeaderListBlock {
     /// Serialise a `##HL` block pointing at `first_dl` (40 bytes).
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
-        let header = BlockHeader { id: "##HL".to_string(), reserved0: 0, block_len: 40, links_nr: 1 };
+        let header = BlockHeader {
+            id: "##HL".to_string(),
+            reserved0: 0,
+            block_len: 40,
+            links_nr: 1,
+        };
         let mut out = header.to_bytes()?;
         out.extend_from_slice(&self.first_dl.to_le_bytes());
         out.extend_from_slice(&self.flags.to_le_bytes());
@@ -423,7 +439,14 @@ mod tests {
         forged[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
         assert!(DzBlock::from_bytes(&forged).is_err());
         assert!(DzInfo::from_bytes(&forged).is_err());
-        let mut hl = HeaderListBlock { header: BlockHeader::default(), first_dl: 64, flags: 0, zip_type: 0 }.to_bytes().unwrap();
+        let mut hl = HeaderListBlock {
+            header: BlockHeader::default(),
+            first_dl: 64,
+            flags: 0,
+            zip_type: 0,
+        }
+        .to_bytes()
+        .unwrap();
         hl[16..24].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
         assert!(HeaderListBlock::from_bytes(&hl).is_err());
         // Unknown zip type.
@@ -456,7 +479,12 @@ mod tests {
     #[test]
     fn header_list_roundtrip() {
         let hl = HeaderListBlock {
-            header: BlockHeader { id: "##HL".into(), reserved0: 0, block_len: 40, links_nr: 1 },
+            header: BlockHeader {
+                id: "##HL".into(),
+                reserved0: 0,
+                block_len: 40,
+                links_nr: 1,
+            },
             first_dl: 0x1234,
             flags: 1,
             zip_type: 1,

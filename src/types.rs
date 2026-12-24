@@ -187,9 +187,7 @@ pub(crate) fn logical_group_members<S: PartialEq>(
     if names[time_group] != names[first] {
         members.push(time_group);
     }
-    members.extend(
-        (0..names.len()).filter(|&h| names[h] == names[first] && time_groups[h] == Some(time_group)),
-    );
+    members.extend((0..names.len()).filter(|&h| names[h] == names[first] && time_groups[h] == Some(time_group)));
     members
 }
 
@@ -197,7 +195,11 @@ pub(crate) fn logical_group_members<S: PartialEq>(
 /// its logical group (see [`logical_group_members`]): the channels of all
 /// members, in member order; every other field is `first`'s.
 pub(crate) fn merge_group_infos(first: GroupInfo, members: impl IntoIterator<Item = GroupInfo>) -> GroupInfo {
-    let mut merged = GroupInfo { channel_names: Vec::new(), channels: Vec::new(), ..first };
+    let mut merged = GroupInfo {
+        channel_names: Vec::new(),
+        channels: Vec::new(),
+        ..first
+    };
     for info in members {
         merged.channel_names.extend(info.channel_names);
         merged.channels.extend(info.channels);
@@ -355,7 +357,12 @@ impl From<&ConversionBlock> for ConversionInfo {
                 .then(|| cc.cc_phy_range_min.zip(cc.cc_phy_range_max).map(|(a, b)| [a, b]))
                 .flatten(),
             formula: cc.formula.clone(),
-            texts: cc.resolved_texts.iter().flatten().map(|(k, v)| (*k, v.clone())).collect(),
+            texts: cc
+                .resolved_texts
+                .iter()
+                .flatten()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect(),
             refs: cc
                 .resolved_conversions
                 .iter()
@@ -548,7 +555,10 @@ pub(crate) fn search_time_window(
     while !(lo.done() && hi.done()) {
         let mut first_err = None;
         for (bound, below) in [
-            (&mut lo, &(|v: f64| t_start.is_some_and(|t| v < t)) as &dyn Fn(f64) -> bool),
+            (
+                &mut lo,
+                &(|v: f64| t_start.is_some_and(|t| v < t)) as &dyn Fn(f64) -> bool,
+            ),
             (&mut hi, &|v: f64| t_end.is_some_and(|t| v <= t)),
         ] {
             if bound.done() {

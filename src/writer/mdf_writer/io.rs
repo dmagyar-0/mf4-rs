@@ -1,15 +1,15 @@
 // Low level file and block handling utilities for MdfWriter
 use super::*;
+use byteorder::{LittleEndian, WriteBytesExt};
 use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
-use byteorder::{LittleEndian, WriteBytesExt};
 
+#[cfg(not(target_arch = "wasm32"))]
+use memmap2::MmapMut;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::BufWriter;
-#[cfg(not(target_arch = "wasm32"))]
-use memmap2::MmapMut;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct MmapWriter {
@@ -21,7 +21,12 @@ struct MmapWriter {
 impl MmapWriter {
     fn new(path: &str, size: usize) -> Result<Self, MdfError> {
         use std::fs::OpenOptions;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
         file.set_len(size as u64)?;
         let mmap = crate::mapping::map_mut(&file)?;
         Ok(MmapWriter { mmap, pos: 0 })
@@ -163,9 +168,11 @@ impl MdfWriter {
 
     /// Updates a link using block IDs instead of raw offsets.
     pub fn update_block_link(&mut self, source_id: &str, link_offset: u64, target_id: &str) -> Result<(), MdfError> {
-        let source_pos = self.get_block_position(source_id)
+        let source_pos = self
+            .get_block_position(source_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Source block '{}' not found", source_id)))?;
-        let target_pos = self.get_block_position(target_id)
+        let target_pos = self
+            .get_block_position(target_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Target block '{}' not found", target_id)))?;
         let link_pos = source_pos + link_offset;
         self.update_link(link_pos, target_pos)
@@ -196,25 +203,30 @@ impl MdfWriter {
     }
 
     pub(super) fn update_block_u32(&mut self, block_id: &str, field_offset: u64, value: u32) -> Result<(), MdfError> {
-        let block_pos = self.get_block_position(block_id)
+        let block_pos = self
+            .get_block_position(block_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Block '{}' not found", block_id)))?;
         self.update_u32(block_pos + field_offset, value)
     }
 
     pub(super) fn update_block_u8(&mut self, block_id: &str, field_offset: u64, value: u8) -> Result<(), MdfError> {
-        let block_pos = self.get_block_position(block_id)
+        let block_pos = self
+            .get_block_position(block_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Block '{}' not found", block_id)))?;
         self.update_u8(block_pos + field_offset, value)
     }
 
     pub(super) fn update_block_u64(&mut self, block_id: &str, field_offset: u64, value: u64) -> Result<(), MdfError> {
-        let block_pos = self.get_block_position(block_id)
+        let block_pos = self
+            .get_block_position(block_id)
             .ok_or_else(|| MdfError::BlockLinkError(format!("Block '{}' not found", block_id)))?;
         self.update_u64(block_pos + field_offset, value)
     }
 
     /// Returns the current file offset (for block address calculation).
-    pub fn offset(&self) -> u64 { self.offset }
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
 
     /// Finalizes the file (flushes all data to disk).
     pub fn finalize(mut self) -> Result<(), MdfError> {

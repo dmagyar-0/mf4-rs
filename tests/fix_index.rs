@@ -140,10 +140,7 @@ fn write_basic_file(path: &str, records: usize) -> Result<(), MdfError> {
     for r in 0..records {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(r as f64 * 0.1),
-                DecodedValue::Float(r as f64),
-            ],
+            &[DecodedValue::Float(r as f64 * 0.1), DecodedValue::Float(r as f64)],
         )?;
     }
     w.finish_data_block(&cg)?;
@@ -180,7 +177,10 @@ fn malformed_index_json_errors_instead_of_panicking() -> Result<(), MdfError> {
         Ok(idx) => {
             // If deserialization were permissive, reading must still error.
             let mut r = idx.open_file(path_str)?;
-            assert!(r.decoded_values("Value", None).is_err(), "record_size == 0 must error on read");
+            assert!(
+                r.decoded_values("Value", None).is_err(),
+                "record_size == 0 must error on read"
+            );
         }
     }
 
@@ -265,10 +265,7 @@ fn all_invalid_flag_yields_nan_on_f64_path() -> Result<(), MdfError> {
     for r in 0..10 {
         w.write_record(
             &cg,
-            &[
-                DecodedValue::Float(r as f64 * 0.1),
-                DecodedValue::Float(r as f64),
-            ],
+            &[DecodedValue::Float(r as f64 * 0.1), DecodedValue::Float(r as f64)],
         )?;
     }
     w.finish_data_block(&cg)?;

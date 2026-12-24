@@ -21,7 +21,7 @@ impl Default for IdentificationBlock {
             file_identifier: String::from("MDF     "),
             version_identifier: String::from("4.10    "), // padded to 8 bytes
             program_identifier: String::from("mf4-rs  "), // padded to 8 bytes
-            version_number: 410, // 4.10
+            version_number: 410,                          // 4.10
             standard_unfinalized_flags: 0,
             custom_unfinalized_flags: 0,
         }
@@ -49,7 +49,7 @@ impl IdentificationBlock {
     /// String fields are padded with nulls (0x00) if shorter than required length,
     /// and truncated if longer.
     /// Helper function to copy a string to a fixed-size byte array with specified padding
-    /// 
+    ///
     /// According to MDF 4.1 specification:
     /// - File identifier (id_file): "MDF     " (5 spaces, no zero termination)
     /// - Version identifier (id_vers): "4.10    " (4 spaces, no zero termination) OR "4.10\0..." (zero terminated)
@@ -59,58 +59,59 @@ impl IdentificationBlock {
         let src_bytes = source.as_bytes();
         let copy_len = std::cmp::min(src_bytes.len(), target.len());
         target[..copy_len].copy_from_slice(&src_bytes[..copy_len]);
-        
+
         // Apply padding if needed
         if copy_len < target.len() {
             let padding_byte = if use_space_padding { b' ' } else { 0u8 };
             target[copy_len..].fill(padding_byte);
         }
     }
-    
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         // Create a buffer with exact capacity
         let mut buffer = Vec::with_capacity(64);
-        
+
         // 1. File identifier (8 bytes) - "MDF     " with space padding
         // According to spec: "MDF" followed by five spaces, no zero termination
         let mut file_id = [0u8; 8];
         Self::copy_string_with_padding(&self.file_identifier, &mut file_id, true); // Use space padding
         buffer.extend_from_slice(&file_id);
-        
+
         // 2. Version identifier (8 bytes) - "4.10    " with space padding
         // According to spec: can be zero-terminated OR space-padded (we use space padding)
         let mut version_id = [0u8; 8];
         Self::copy_string_with_padding(&self.version_identifier, &mut version_id, true); // Use space padding
         buffer.extend_from_slice(&version_id);
-        
+
         // 3. Program identifier (8 bytes) - e.g., "mf4-rs  " with space padding
         // According to spec: no zero-termination required
         let mut program_id = [0u8; 8];
         Self::copy_string_with_padding(&self.program_identifier, &mut program_id, true); // Use space padding
         buffer.extend_from_slice(&program_id);
-        
+
         // 4. Reserved section (4 bytes of zeros)
         buffer.extend_from_slice(&[0u8; 4]);
-        
+
         // 5. Version number as u16 (2 bytes) - e.g., 410 for version 4.10
         buffer.extend_from_slice(&self.version_number.to_le_bytes());
-        
+
         // 6. Reserved section (30 bytes of zeros)
         buffer.extend_from_slice(&[0u8; 30]);
-        
+
         // 7. Standard unfinalized flags (2 bytes)
         buffer.extend_from_slice(&self.standard_unfinalized_flags.to_le_bytes());
-        
+
         // 8. Custom unfinalized flags (2 bytes)
         buffer.extend_from_slice(&self.custom_unfinalized_flags.to_le_bytes());
-        
+
         // Verify the buffer is exactly 64 bytes
         if buffer.len() != 64 {
-            return Err(MdfError::BlockSerializationError(
-                format!("IdentificationBlock must be exactly 64 bytes, got {}", buffer.len())
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "IdentificationBlock must be exactly 64 bytes, got {}",
+                buffer.len()
+            )));
         }
-        
+
         Ok(buffer)
     }
 
@@ -126,10 +127,10 @@ impl IdentificationBlock {
         let expected_bytes = 64;
         if bytes.len() < expected_bytes {
             return Err(MdfError::TooShortBuffer {
-                actual:   bytes.len(),
+                actual: bytes.len(),
                 expected: expected_bytes,
-                file:     file!(),
-                line:     line!(),
+                file: file!(),
+                line: line!(),
             });
         }
 
@@ -174,19 +175,17 @@ impl IdentificationBlock {
     /// # Returns
     /// `(major, minor)` on success or an [`MdfError`] when the format is
     /// unexpected.
-    pub fn parse_block_version(bytes: &[u8]) -> Result<(u16,u16), MdfError> {
+    pub fn parse_block_version(bytes: &[u8]) -> Result<(u16, u16), MdfError> {
         // 1) Decode to &str, ignoring invalid UTF-8 (there shouldn’t be any).
-        let raw = from_utf8(bytes)
-            .map_err(|_| MdfError::InvalidVersionString("Invalid UTF-8".to_string()))?;
+        let raw = from_utf8(bytes).map_err(|_| MdfError::InvalidVersionString("Invalid UTF-8".to_string()))?;
 
         // 2) Trim trailing nulls and spaces
-        let s = raw.trim_end_matches(char::from(0))
-                   .trim();
+        let s = raw.trim_end_matches(char::from(0)).trim();
         // 3) Split on the dot
         let mut parts = s.split('.');
         let maj = parts
             .next()
-            .ok_or_else(|| MdfError::InvalidVersionString("Missing major version".to_string()))? 
+            .ok_or_else(|| MdfError::InvalidVersionString("Missing major version".to_string()))?
             .parse::<u16>()
             .map_err(|_| MdfError::InvalidVersionString("Invalid major version string".to_string()))?;
         let min = parts

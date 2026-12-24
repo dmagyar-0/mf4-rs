@@ -1,16 +1,16 @@
 // blocks/common.rs
 use byteorder::{ByteOrder, LittleEndian};
 
-use crate::blocks::text_block::TextBlock;
 use crate::blocks::metadata_block::MetadataBlock;
+use crate::blocks::text_block::TextBlock;
 use crate::error::MdfError;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BlockHeader {
-    pub id: String,       // 4-byte string
-    pub reserved0: u32,   // 4 bytes
-    pub block_len: u64,   // 8 bytes
-    pub links_nr: u64,    // 8 bytes
+    pub id: String,     // 4-byte string
+    pub reserved0: u32, // 4 bytes
+    pub block_len: u64, // 8 bytes
+    pub links_nr: u64,  // 8 bytes
 }
 
 impl Default for BlockHeader {
@@ -25,7 +25,6 @@ impl Default for BlockHeader {
         }
     }
 }
-
 
 impl BlockHeader {
     /// Serializes the BlockHeader to bytes according to MDF 4.1 specification.
@@ -42,33 +41,34 @@ impl BlockHeader {
     pub fn to_bytes(&self) -> Result<Vec<u8>, MdfError> {
         // Create a buffer with exactly 24 bytes capacity
         let mut buffer = Vec::with_capacity(24);
-        
+
         // 1. Write the ID field (4 bytes)
         // The ID must be exactly 4 bytes - truncate or pad as needed
         let id_bytes = self.id.as_bytes();
         let mut id_field = [0u8; 4]; // Initialize with zeros for padding
-        
+
         // Copy either all bytes or first 4 bytes of ID
         let id_len = std::cmp::min(id_bytes.len(), 4);
         id_field[..id_len].copy_from_slice(&id_bytes[..id_len]);
         buffer.extend_from_slice(&id_field);
-        
+
         // 2. Write reserved0 field (4 bytes)
         buffer.extend_from_slice(&self.reserved0.to_le_bytes());
-        
+
         // 3. Write block_len field (8 bytes)
         buffer.extend_from_slice(&self.block_len.to_le_bytes());
-        
+
         // 4. Write links_nr field (8 bytes)
         buffer.extend_from_slice(&self.links_nr.to_le_bytes());
-        
+
         // Verify buffer is exactly 24 bytes
         if buffer.len() != 24 {
-            return Err(MdfError::BlockSerializationError(
-                format!("BlockHeader must be exactly 24 bytes, got {}", buffer.len())
-            ));
+            return Err(MdfError::BlockSerializationError(format!(
+                "BlockHeader must be exactly 24 bytes, got {}",
+                buffer.len()
+            )));
         }
-        
+
         Ok(buffer)
     }
 
@@ -84,10 +84,10 @@ impl BlockHeader {
         let expected_bytes = 24;
         if bytes.len() < expected_bytes {
             return Err(MdfError::TooShortBuffer {
-                actual:   bytes.len(),
+                actual: bytes.len(),
                 expected: expected_bytes,
-                file:     file!(),
-                line:     line!(),
+                file: file!(),
+                line: line!(),
             });
         }
         Ok(Self {
@@ -197,19 +197,16 @@ impl DataType {
     pub fn is_string(&self) -> bool {
         matches!(
             self,
-            DataType::StringLatin1
-                | DataType::StringUtf8
-                | DataType::StringUtf16LE
-                | DataType::StringUtf16BE
+            DataType::StringLatin1 | DataType::StringUtf8 | DataType::StringUtf16LE | DataType::StringUtf16BE
         )
     }
 
     /// Converts the DataType enum value to its corresponding u8 representation
     /// according to the MDF 4.1 specification.
-    /// 
+    ///
     /// # Returns
     /// The u8 value corresponding to this DataType
-    /// 
+    ///
     /// # Note
     /// For ComplexLE, ComplexBE, and Unknown variants, we use values that match
     /// the MDF 4.1 specification (15, 16) or a default (0) for Unknown.
@@ -230,12 +227,12 @@ impl DataType {
             DataType::MimeStream => 12,
             DataType::CanOpenDate => 13,
             DataType::CanOpenTime => 14,
-            DataType::ComplexLE => 15,      // Complex numbers, little-endian
-            DataType::ComplexBE => 16,      // Complex numbers, big-endian
-            DataType::Unknown(_) => 0,      // Default to 0 for unknown types
+            DataType::ComplexLE => 15, // Complex numbers, little-endian
+            DataType::ComplexBE => 16, // Complex numbers, big-endian
+            DataType::Unknown(_) => 0, // Default to 0 for unknown types
         }
     }
-    
+
     /// Convert a numeric representation to the corresponding `DataType`.
     /// Values outside the known range yield `DataType::Unknown`.
     pub fn from_u8(value: u8) -> Self {
@@ -364,10 +361,7 @@ pub fn read_string_block(mmap: &[u8], address: u64) -> Result<Option<String>, Md
 /// For on-demand readers that is identical to `read_range`; for an incremental
 /// gap-gathering reader it lets the walk record a not-yet-fetched text block and
 /// carry on (returning `Ok(None)` here) instead of aborting on the first miss.
-pub fn read_string_block_via_reader<R>(
-    reader: &mut R,
-    address: u64,
-) -> Result<Option<String>, MdfError>
+pub fn read_string_block_via_reader<R>(reader: &mut R, address: u64) -> Result<Option<String>, MdfError>
 where
     R: crate::index::ByteRangeReader<Error = MdfError>,
 {

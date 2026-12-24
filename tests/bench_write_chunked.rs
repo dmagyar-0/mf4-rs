@@ -73,12 +73,15 @@ fn chunked_write_matches_single_write() -> Result<(), MdfError> {
         let chunk_size = 1000;
         for start in (0..n).step_by(chunk_size) {
             let end = (start + chunk_size).min(n);
-            w.write_columns_f64(&cg, &[
-                &col0[start..end],
-                &col1[start..end],
-                &col2[start..end],
-                &col3[start..end],
-            ])?;
+            w.write_columns_f64(
+                &cg,
+                &[
+                    &col0[start..end],
+                    &col1[start..end],
+                    &col2[start..end],
+                    &col3[start..end],
+                ],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;
@@ -98,12 +101,20 @@ fn chunked_write_matches_single_write() -> Result<(), MdfError> {
         for (cs, cc) in chs.iter().zip(chc.iter()) {
             let vs = cs.values()?;
             let vc = cc.values()?;
-            assert_eq!(vs.len(), vc.len(), "length mismatch for channel {}", cs.name().unwrap_or(None).unwrap_or_default());
+            assert_eq!(
+                vs.len(),
+                vc.len(),
+                "length mismatch for channel {}",
+                cs.name().unwrap_or(None).unwrap_or_default()
+            );
             for i in 0..vs.len() {
                 assert!(
                     (vs[i] - vc[i]).abs() < 1e-15,
                     "value mismatch at row {} for channel {}: {} vs {}",
-                    i, cs.name().unwrap_or(None).unwrap_or_default(), vs[i], vc[i]
+                    i,
+                    cs.name().unwrap_or(None).unwrap_or_default(),
+                    vs[i],
+                    vc[i]
                 );
             }
         }
@@ -134,12 +145,15 @@ fn chunked_write_across_dt_boundaries() -> Result<(), MdfError> {
         let (mut w, cg) = setup_f64_writer(&path)?;
         for start in (0..n).step_by(chunk_size) {
             let end = (start + chunk_size).min(n);
-            w.write_columns_f64(&cg, &[
-                &col0[start..end],
-                &col1[start..end],
-                &col2[start..end],
-                &col3[start..end],
-            ])?;
+            w.write_columns_f64(
+                &cg,
+                &[
+                    &col0[start..end],
+                    &col1[start..end],
+                    &col2[start..end],
+                    &col3[start..end],
+                ],
+            )?;
         }
         w.finish_data_block(&cg)?;
         w.finalize()?;

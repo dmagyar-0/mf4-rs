@@ -1,7 +1,7 @@
-use byteorder::{LittleEndian, ByteOrder};
+use super::types::ConversionType;
 use crate::blocks::common::{BlockHeader, BlockParse};
 use crate::error::MdfError;
-use super::types::ConversionType;
+use byteorder::{ByteOrder, LittleEndian};
 
 /// Serialize a reference-index map with its keys in ascending order, so an
 /// index's JSON is byte-for-byte reproducible (a `HashMap` iterates in a
@@ -44,18 +44,18 @@ pub struct ConversionBlock {
     pub cc_val: Vec<f64>,
 
     pub formula: Option<String>,
-    
+
     // Resolved data for self-contained conversions (populated during index creation)
     /// Pre-resolved text strings for text-based conversions (ValueToText, RangeToText, etc.)
     /// Maps cc_ref indices to their resolved text content
     #[serde(serialize_with = "serialize_sorted")]
     pub resolved_texts: Option<std::collections::HashMap<usize, String>>,
-    
+
     /// Pre-resolved nested conversion blocks for chained conversions
     /// Maps cc_ref indices to their resolved ConversionBlock content
     #[serde(serialize_with = "serialize_sorted")]
     pub resolved_conversions: Option<std::collections::HashMap<usize, Box<ConversionBlock>>>,
-    
+
     /// Default conversion for fallback cases (similar to asammdf's "default_addr")
     /// This is typically the last reference in cc_ref for some conversion types
     pub default_conversion: Option<Box<ConversionBlock>>,
@@ -64,7 +64,6 @@ pub struct ConversionBlock {
 impl BlockParse<'_> for ConversionBlock {
     const ID: &'static str = "##CC";
     fn from_bytes(bytes: &[u8]) -> Result<Self, MdfError> {
-
         let header = Self::parse_header(bytes)?;
 
         // The links and the fixed 8-byte data prefix (type, precision, flags,
@@ -83,13 +82,13 @@ impl BlockParse<'_> for ConversionBlock {
                     expected: len,
                     file: file!(),
                     line: line!(),
-                })
+                });
             }
             None => {
                 return Err(MdfError::BlockSerializationError(format!(
                     "##CC block declares {} links (at least 4 are required)",
                     header.links_nr
-                )))
+                )));
             }
         }
 
@@ -127,7 +126,7 @@ impl BlockParse<'_> for ConversionBlock {
         let size_without_range = 24 + (header.links_nr as usize * 8) + 8 + (cc_val_count as usize * 8);
         let size_with_range = size_without_range + 16;
         let has_range_data = header.block_len as usize >= size_with_range;
-        
+
         let cc_phy_range_min = if has_range_data {
             let val = f64::from_bits(read_u64(bytes, &mut offset)?);
             Some(val)
@@ -219,9 +218,10 @@ pub(crate) mod f64_lossless {
     fn parse_f64_str(s: &str) -> f64 {
         let t = s.trim();
         if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))
-            && let Ok(bits) = u64::from_str_radix(hex, 16) {
-                return f64::from_bits(bits);
-            }
+            && let Ok(bits) = u64::from_str_radix(hex, 16)
+        {
+            return f64::from_bits(bits);
+        }
         match t.to_ascii_lowercase().as_str() {
             "inf" | "+inf" | "infinity" | "+infinity" => f64::INFINITY,
             "-inf" | "-infinity" => f64::NEG_INFINITY,
@@ -292,13 +292,16 @@ impl ConversionBlock {
     pub fn get_resolved_text(&self, ref_index: usize) -> Option<&String> {
         self.resolved_texts.as_ref()?.get(&ref_index)
     }
-    
+
     /// Get a resolved nested conversion for a given cc_ref index.
     /// Returns the conversion block if it was resolved during dependency resolution.
     pub fn get_resolved_conversion(&self, ref_index: usize) -> Option<&ConversionBlock> {
-        self.resolved_conversions.as_ref()?.get(&ref_index).map(|boxed| boxed.as_ref())
+        self.resolved_conversions
+            .as_ref()?
+            .get(&ref_index)
+            .map(|boxed| boxed.as_ref())
     }
-    
+
     /// Get the default conversion for fallback cases.
     /// Returns the default conversion if it was resolved during dependency resolution.
     pub fn get_default_conversion(&self) -> Option<&ConversionBlock> {
