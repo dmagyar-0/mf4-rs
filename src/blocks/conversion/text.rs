@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+
 use super::linear::extract_numeric;
+use super::logic::RAW_WORKS;
 use crate::blocks::common::{BlockHeader, BlockParse, bytes_from, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::error::MdfError;
@@ -100,7 +103,11 @@ pub(super) fn value_to_text_at(
     }
 
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
-    let link = *block.cc_ref.get(idx).unwrap_or(&0);
+    let link = match block.cc_ref.get(idx) {
+        Some(&link) => link,
+        None if is_match => return Err(block.incomplete()),
+        None => 0,
+    };
     if link == 0 {
         return if is_match {
             // A matched key whose text link is NIL yields an empty string
@@ -127,6 +134,9 @@ pub fn apply_range_to_text(
         Some(x) => x,
         None => return Ok(value),
     };
+    if !block.cc_val.len().is_multiple_of(2) {
+        return Err(block.incomplete());
+    }
     let inclusive_upper = matches!(value, DecodedValue::UnsignedInteger(_) | DecodedValue::SignedInteger(_));
     let idx = find_range_to_text_index(&block.cc_val, raw, inclusive_upper);
     let n_ranges = block.cc_val.len() / 2;
@@ -147,7 +157,11 @@ pub fn apply_range_to_text(
     }
 
     // Fallback to legacy behavior if no resolved data (for backward compatibility)
-    let link = *block.cc_ref.get(idx).unwrap_or(&0);
+    let link = match block.cc_ref.get(idx) {
+        Some(&link) => link,
+        None if is_match => return Err(block.incomplete()),
+        None => 0,
+    };
     if link == 0 {
         return if is_match {
             // A matched range whose text link is NIL yields an empty string
@@ -165,61 +179,62 @@ pub fn apply_range_to_text(
     apply_unresolved_reference(block, link, value, file_data)
 }
 
+/// The text at reference `i` of `block`, `None` when there is no reference.
+/// One that leads to no text is an error.
+fn text_at<'a>(block: &'a ConversionBlock, i: usize, file_data: &[u8]) -> Result<Option<Cow<'a, str>>, MdfError> {
+    if let Some(text) = block.get_resolved_text(i) {
+        return Ok(Some(Cow::Borrowed(text)));
+    }
+    let link = block.cc_ref.get(i).copied().unwrap_or(0);
+    if link == 0 {
+        return Ok(None);
+    }
+    let is_text = slice_at(file_data, link, 24).is_ok_and(|header| header.starts_with(b"##TX"));
+    let text = if is_text {
+        read_string_block(file_data, link)?
+    } else {
+        None
+    };
+    match text {
+        Some(text) => Ok(Some(Cow::Owned(text))),
+        None => Err(block.broken_reference(link)),
+    }
+}
+
+/// The text that `block`, a conversion of texts, applies to. `Err` holds the
+/// result for any other value.
+fn text_input(block: &ConversionBlock, value: DecodedValue) -> Result<String, Result<DecodedValue, MdfError>> {
+    match value {
+        DecodedValue::String(text) => Ok(text),
+        value if extract_numeric(&value).is_some() => Err(Err(MdfError::Unsupported(format!(
+            "the {:?} conversion of a number ({RAW_WORKS})",
+            block.cc_type
+        )))),
+        other => Err(Ok(other)),
+    }
+}
+
 pub fn apply_text_to_value(
     block: &ConversionBlock,
     value: DecodedValue,
     file_data: &[u8],
 ) -> Result<DecodedValue, MdfError> {
-    let input = match value {
-        DecodedValue::String(s) => s,
-        other => return Ok(other),
+    let input = match text_input(block, value) {
+        Ok(input) => input,
+        Err(result) => return result,
     };
     let n = block.cc_ref.len();
-
-    // First try to use resolved data if available.
-    // Iterate in cc_ref index order (0..n) so the FIRST matching reference
-    // wins deterministically (the HashMap has arbitrary iteration order).
-    if let Some(resolved_texts) = &block.resolved_texts {
-        for i in 0..n {
-            if let Some(resolved_text) = resolved_texts.get(&i)
-                && input == *resolved_text
-            {
-                if i < block.cc_val.len() {
-                    return Ok(DecodedValue::Float(block.cc_val[i]));
-                } else {
-                    return Ok(DecodedValue::Unknown);
-                }
-            }
-        }
-        // If we have resolved texts but no match found, return default or unknown
-        if block.cc_val.len() > n {
-            return Ok(DecodedValue::Float(block.cc_val[n]));
-        } else {
-            return Ok(DecodedValue::Unknown);
-        }
-    }
-
-    // Fallback to legacy behavior if no resolved data (for backward compatibility)
+    // The first matching reference wins.
     for i in 0..n {
-        let link = block.cc_ref[i];
-        if link == 0 {
-            continue;
-        }
-        if let Some(key_str) = read_string_block(file_data, link)?
-            && input == key_str
-        {
-            if i < block.cc_val.len() {
-                return Ok(DecodedValue::Float(block.cc_val[i]));
-            } else {
-                return Ok(DecodedValue::Unknown);
-            }
+        if text_at(block, i, file_data)?.is_some_and(|key| key == input) {
+            let value = block.cc_val.get(i).ok_or_else(|| block.incomplete())?;
+            return Ok(DecodedValue::Float(*value));
         }
     }
-    if block.cc_val.len() > n {
-        Ok(DecodedValue::Float(block.cc_val[n]))
-    } else {
-        Ok(DecodedValue::Unknown)
-    }
+    Ok(block
+        .cc_val
+        .get(n)
+        .map_or(DecodedValue::Unknown, |v| DecodedValue::Float(*v)))
 }
 
 pub fn apply_text_to_text(
@@ -227,59 +242,19 @@ pub fn apply_text_to_text(
     value: DecodedValue,
     file_data: &[u8],
 ) -> Result<DecodedValue, MdfError> {
-    let input = match value {
-        DecodedValue::String(s) => s,
-        other => return Ok(other),
+    let input = match text_input(block, value) {
+        Ok(input) => input,
+        Err(result) => return result,
     };
     let pairs = block.cc_ref.len().saturating_sub(1) / 2;
-
-    // First try to use resolved data if available
-    if let Some(resolved_texts) = &block.resolved_texts {
-        for i in 0..pairs {
-            let key_idx = 2 * i;
-            let output_idx = 2 * i + 1;
-
-            if let Some(key_str) = resolved_texts.get(&key_idx)
-                && *key_str == input
-            {
-                return if let Some(output_str) = resolved_texts.get(&output_idx) {
-                    Ok(DecodedValue::String(output_str.clone()))
-                } else {
-                    Ok(DecodedValue::String(input))
-                };
-            }
-        }
-        // Default case with resolved texts
-        let default_idx = 2 * pairs;
-        if let Some(default_str) = resolved_texts.get(&default_idx) {
-            return Ok(DecodedValue::String(default_str.clone()));
-        } else {
-            return Ok(DecodedValue::String(input));
-        }
-    }
-
-    // Fallback to legacy behavior if no resolved data (for backward compatibility)
+    let mut output = 2 * pairs; // the default
     for i in 0..pairs {
-        let key_link = block.cc_ref[2 * i];
-        let output_link = block.cc_ref[2 * i + 1];
-        if let Some(key_str) = read_string_block(file_data, key_link)?
-            && key_str == input
-        {
-            return if output_link == 0 {
-                Ok(DecodedValue::String(input))
-            } else {
-                Ok(read_string_block(file_data, output_link)?
-                    .map(DecodedValue::String)
-                    .unwrap_or(DecodedValue::String(input)))
-            };
+        if text_at(block, 2 * i, file_data)?.is_some_and(|key| key == input) {
+            output = 2 * i + 1;
+            break;
         }
     }
-    let default_link = *block.cc_ref.get(2 * pairs).unwrap_or(&0);
-    if default_link == 0 {
-        Ok(DecodedValue::String(input))
-    } else {
-        Ok(read_string_block(file_data, default_link)?
-            .map(DecodedValue::String)
-            .unwrap_or(DecodedValue::String(input)))
-    }
+    // Without an output the text stays as it is.
+    let text = text_at(block, output, file_data)?.map(Cow::into_owned);
+    Ok(DecodedValue::String(text.unwrap_or(input)))
 }

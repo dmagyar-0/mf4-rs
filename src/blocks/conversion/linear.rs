@@ -1,5 +1,6 @@
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::blocks::conversion::formula::Formula;
+use crate::blocks::conversion::logic::RAW_WORKS;
 use crate::error::MdfError;
 use crate::value::DecodedValue;
 
@@ -76,9 +77,7 @@ pub fn apply_algebraic(block: &ConversionBlock, value: DecodedValue) -> Result<D
 fn unusable_formula(formula: &str) -> MdfError {
     let shown: String = formula.chars().take(100).collect();
     let dots = if shown.len() < formula.len() { "…" } else { "" };
-    MdfError::Unsupported(format!(
-        "the conversion formula '{shown}{dots}' (the raw values can still be read)"
-    ))
+    MdfError::Unsupported(format!("the conversion formula '{shown}{dots}' ({RAW_WORKS})"))
 }
 
 /// Parsed formulas, by formula text (`None`: the formula does not parse).

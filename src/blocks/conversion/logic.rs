@@ -4,6 +4,10 @@ use crate::blocks::conversion::types::ConversionType;
 use crate::error::MdfError;
 use crate::value::DecodedValue;
 
+/// What an error about a conversion adds. (`read` with `raw` still needs the
+/// conversion of the time axis.)
+pub(super) const RAW_WORKS: &str = "`values` with the option `raw` still works";
+
 impl ConversionBlock {
     /// Applies the conversion formula to a decoded channel value.
     ///
@@ -32,17 +36,16 @@ impl ConversionBlock {
             ConversionType::TextToValue => text::apply_text_to_value(self, value, file_data),
             ConversionType::TextToText => text::apply_text_to_text(self, value, file_data),
             ConversionType::BitfieldText => bitfield::apply_bitfield_text(self, value, file_data),
-            ConversionType::Unknown(kind) => Err(MdfError::Unsupported(format!(
-                "conversion type {kind} (the raw values can still be read)"
-            ))),
+            ConversionType::Unknown(kind) => {
+                Err(MdfError::Unsupported(format!("conversion type {kind} ({RAW_WORKS})")))
+            }
         }
     }
 
     /// The error for a reference at `link` that is no text or conversion.
     pub(super) fn broken_reference(&self, link: u64) -> MdfError {
         MdfError::InvalidFile(format!(
-            "the {:?} conversion refers to {link:#x}, where there is no text or conversion (the raw values can still \
-             be read)",
+            "the {:?} conversion refers to {link:#x}, where there is no text or conversion ({RAW_WORKS})",
             self.cc_type
         ))
     }
@@ -50,7 +53,7 @@ impl ConversionBlock {
     /// The error for a conversion that lacks what its type needs.
     pub(super) fn incomplete(&self) -> MdfError {
         MdfError::InvalidFile(format!(
-            "the {:?} conversion has no usable parameters (the raw values can still be read)",
+            "the {:?} conversion has no usable parameters ({RAW_WORKS})",
             self.cc_type
         ))
     }

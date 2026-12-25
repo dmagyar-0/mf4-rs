@@ -106,7 +106,7 @@ fn a_conversion_that_cannot_be_applied_is_an_error() {
                 matches!(error, MdfError::Unsupported(_) | MdfError::InvalidFile(_)),
                 "{what}: {error}"
             );
-            assert!(error.to_string().contains("raw values"), "{what}: {error}");
+            assert!(error.to_string().contains("`raw`"), "{what}: {error}");
             assert_eq!(values("v", true).unwrap(), [1.0, 2.0, 3.0], "{what}");
             assert_eq!(values("t", false).unwrap(), [1.0, 2.0, 3.0], "{what}");
         });
@@ -178,4 +178,67 @@ fn the_unit_of_the_conversion_is_used_when_the_channel_has_none() {
     check(&bytes, "own_unit", |_, units| {
         assert_eq!(units, [some("s"), some("1/min")])
     });
+}
+
+/// Text conversions applied directly: a broken reference is an error where the
+/// result depends on it, and nothing else gets lost.
+#[test]
+fn references_of_text_conversions() {
+    use DecodedValue::{Float, SignedInteger, String as Text, UnsignedInteger};
+    use mf4_rs::blocks::common::BlockParse;
+    use mf4_rs::blocks::conversion::ConversionBlock;
+
+    let mut file = vec![0u8; 64];
+    let [a, b, d] = ["A", "B", "D"].map(|t| text(&mut file, t));
+    let key = text(&mut file, "a");
+    let mut line = vec![1, 0, 0, 0, 0, 0, 2, 0];
+    line.extend([0; 16]);
+    [10.0f64, 2.0].iter().for_each(|v| line.extend(v.to_le_bytes()));
+    let line = append(&mut file, raw_block(b"##CC", &[0; 4], &line));
+    let far = 1 << 40;
+    let apply = |kind: u8, refs: &[u64], values: &[f64], value: DecodedValue| {
+        let mut data = vec![kind, 0, 0, 0];
+        data.extend((refs.len() as u16).to_le_bytes());
+        data.extend((values.len() as u16).to_le_bytes());
+        data.extend([0; 16]);
+        values.iter().for_each(|v| data.extend(v.to_le_bytes()));
+        let mut cc = ConversionBlock::from_bytes(&raw_block(b"##CC", &[&[0; 4], refs].concat(), &data)).unwrap();
+        cc.resolve_all_dependencies(&file).unwrap();
+        cc.apply_decoded(value, &[]).map_err(|e| e.to_string())
+    };
+    let t = |text: &str| Text(text.to_string());
+
+    // Range to text: the last reference is the default only behind all ranges.
+    let ranges = [0.0, 0.0, 1.0, 1.0, 2.0, 9.0];
+    let three = |v| apply(8, &[a, b, line], &ranges, UnsignedInteger(v));
+    assert_eq!(three(1).unwrap(), t("B"));
+    assert_eq!(three(2).unwrap(), Float(14.0));
+    assert_eq!(three(10).unwrap(), UnsignedInteger(10));
+    assert_eq!(
+        apply(8, &[a, b, d, line], &ranges, UnsignedInteger(10)).unwrap(),
+        Float(30.0)
+    );
+    apply(8, &[a, b], &[0.0, 1.0, 2.0], UnsignedInteger(0)).unwrap_err();
+    apply(8, &[a], &[0.0, 0.0, 1.0, 1.0], UnsignedInteger(1)).unwrap_err();
+    // Value to text.
+    apply(7, &[a], &[0.0, 1.0], UnsignedInteger(1)).unwrap_err();
+    assert_eq!(apply(7, &[a, 0], &[0.0, 1.0], UnsignedInteger(1)).unwrap(), t(""));
+    // Text to value.
+    assert_eq!(apply(9, &[key, far], &[1.0, 2.0, 9.0], t("a")).unwrap(), Float(1.0));
+    apply(9, &[far, key], &[1.0, 2.0, 9.0], t("a")).unwrap_err();
+    apply(9, &[far], &[1.0, 9.0], t("x")).unwrap_err();
+    assert_eq!(apply(9, &[key], &[1.0, 9.0], t("x")).unwrap(), Float(9.0));
+    apply(9, &[key], &[1.0, 9.0], SignedInteger(3)).unwrap_err();
+    // Text to text.
+    assert_eq!(apply(10, &[key, a, d], &[], t("a")).unwrap(), t("A"));
+    assert_eq!(apply(10, &[key, a, d], &[], t("x")).unwrap(), t("D"));
+    assert_eq!(apply(10, &[key, a, 0], &[], t("x")).unwrap(), t("x"));
+    apply(10, &[key, far, d], &[], t("a")).unwrap_err();
+    apply(10, &[key, a, far], &[], t("x")).unwrap_err();
+    apply(10, &[key, a, d], &[], Float(1.0)).unwrap_err();
+    // Bits of a number stored as a float.
+    let mask = [f64::from_bits(1)];
+    let bits = |value| apply(11, &[a], &mask, value);
+    assert_eq!(bits(Float(3.0)), bits(UnsignedInteger(3)));
+    bits(Float(0.5)).unwrap_err();
 }

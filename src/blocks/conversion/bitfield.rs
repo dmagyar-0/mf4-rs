@@ -1,3 +1,4 @@
+use super::logic::RAW_WORKS;
 use super::text::nested_at;
 use crate::blocks::common::{BlockHeader, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
@@ -24,6 +25,11 @@ pub fn apply_bitfield_text(
     let raw = match value {
         DecodedValue::UnsignedInteger(u) => u,
         DecodedValue::SignedInteger(i) => i as u64,
+        // `as` keeps the value: |v| < 2^63.
+        DecodedValue::Float(v) if v.fract() == 0.0 && v.abs() < 9.2e18 => v as i64 as u64,
+        DecodedValue::Float(v) if !v.is_nan() => {
+            return Err(MdfError::Unsupported(format!("the bits of {v} ({RAW_WORKS})")));
+        }
         _ => return Ok(value),
     };
 
