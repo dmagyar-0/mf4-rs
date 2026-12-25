@@ -12,6 +12,7 @@ const N: usize = 60_000;
 fn write(path: &Path, first: f64) {
     let mut w = MdfWriter::new(path.to_str().unwrap()).unwrap();
     w.init_mdf_file().unwrap();
+    w.set_start_time(1_700_000_000_000_000_000).unwrap(); // merged as they are
     let g = w.add_channel_group(Some("G")).unwrap();
     w.add_time_channel(&g, "t").unwrap();
     w.add_float_channel(&g, "A").unwrap();

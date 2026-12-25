@@ -30,9 +30,8 @@ pub fn find_range_to_text_index(cc_val: &[f64], raw: f64, inclusive_upper: bool)
 }
 
 /// Apply the reference at `link` of a conversion whose dependencies were not
-/// resolved, reading it from `file_data`: a text, a nested conversion, or —
-/// when it is neither or lies outside the file — `block`'s default conversion
-/// (else the value unchanged).
+/// resolved, reading it from `file_data`: a text or a nested conversion. It is
+/// an error when it is neither or lies outside the file.
 fn apply_unresolved_reference(
     block: &ConversionBlock,
     link: u64,
@@ -50,10 +49,7 @@ fn apply_unresolved_reference(
             _ => {}
         }
     }
-    match block.get_default_conversion() {
-        Some(default_conversion) => default_conversion.apply_decoded(value, &[]),
-        None => Ok(value),
-    }
+    Err(block.broken_reference(link))
 }
 
 /// The conversion at `link` with all its dependencies resolved. Resolving

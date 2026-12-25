@@ -29,8 +29,8 @@ pub fn lookup_table(cc_val: &[f64], raw: f64, interp: bool) -> Option<f64> {
     if raw >= key(n - 1) {
         return Some(val(n - 1));
     }
-    // NaN, or a malformed table (a NaN key) that clamps nothing: no result
-    // (the raw value passes through), as the linear scan this replaces gave.
+    // NaN, or a malformed table (a NaN key) that clamps nothing: no result,
+    // as the linear scan this replaces gave.
     if raw.is_nan() || n < 2 {
         return None;
     }
@@ -67,8 +67,12 @@ pub fn apply_table_lookup(
     interp: bool,
 ) -> Result<DecodedValue, MdfError> {
     if let Some(raw) = extract_numeric(&value) {
-        let phys = lookup_table(&block.cc_val, raw, interp).unwrap_or(raw);
-        Ok(DecodedValue::Float(phys))
+        match lookup_table(&block.cc_val, raw, interp) {
+            Some(physical) => Ok(DecodedValue::Float(physical)),
+            // `NaN` stays `NaN`, but only a damaged table has no other result.
+            None if raw.is_nan() && block.cc_val.len() >= 2 => Ok(DecodedValue::Float(raw)),
+            None => Err(block.incomplete()),
+        }
     } else {
         Ok(value)
     }
@@ -79,7 +83,7 @@ pub fn apply_range_lookup(block: &ConversionBlock, value: DecodedValue) -> Resul
         let inclusive_upper = matches!(value, DecodedValue::UnsignedInteger(_) | DecodedValue::SignedInteger(_));
         let v = &block.cc_val;
         if v.len() < 4 || !(v.len() - 1).is_multiple_of(3) {
-            return Ok(DecodedValue::Float(raw));
+            return Err(block.incomplete());
         }
         let n = (v.len() - 1) / 3;
         let default = v[3 * n];

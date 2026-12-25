@@ -8,7 +8,7 @@ use std::ops::Range;
 use crate::api::channel::{Channel, PreparedChannel};
 use crate::blocks::channel_block::{CN_DATA_LINK, CN_FLAG_RANGE_VALID, CN_FLAGS_INVALIDATION, ChannelBlock};
 use crate::blocks::common::{BlockParse, DataType, block_at};
-use crate::blocks::conversion::ConversionBlock;
+use crate::blocks::conversion::{ConversionBlock, ConversionType};
 use crate::blocks::limits::{CopyBudget, MAX_COPY_DEPTH};
 use crate::blocks::source_block::SourceBlock;
 use crate::error::MdfError;
@@ -31,6 +31,8 @@ pub(crate) struct SourceFile<'a> {
     attachments: HashMap<u64, u64>,
     /// Records whose number nothing confirms that may still be copied.
     unbacked: u64,
+    /// Nanoseconds by which this recording starts after the output does.
+    later_by: u64,
 }
 
 impl<'a> SourceFile<'a> {
@@ -40,7 +42,13 @@ impl<'a> SourceFile<'a> {
             copies: Copies::default(),
             attachments: HashMap::new(),
             unbacked: MAX_UNBACKED_RECORDS,
+            later_by: 0,
         }
+    }
+
+    /// Add `nanoseconds` to all times of this file's groups.
+    pub(crate) fn delay_times(&mut self, nanoseconds: u64) {
+        self.later_by = nanoseconds;
     }
 
     /// Give the output this file's start time, start angle and distance, and
@@ -207,7 +215,16 @@ struct RecordLayout {
     /// The record index follows the data as a `u64`: the value of the virtual
     /// channels, which would start at 0 again in the output.
     stores_index: bool,
+    /// Then the time follows, as `f64` seconds.
+    stores_time: bool,
     invalidation_bytes: usize,
+}
+
+impl RecordLayout {
+    /// Bytes between the copied data bytes and the invalidation bytes.
+    fn added_bytes(&self) -> usize {
+        8 * (self.stores_index as usize + self.stores_time as usize)
+    }
 }
 
 /// Which records to copy: those whose master value lies in `start..=end`.
@@ -237,12 +254,16 @@ pub(crate) fn copy_group(
     for group in groups {
         records.push(SourceRecords::new(group, window)?);
     }
+    let delays: Vec<u64> = groups.iter().map(|g| files[g.file].later_by).collect();
+    let times = CopiedTimes::new(groups, &records, &delays)?;
+    let time_channel = times.appended();
     let layout = RecordLayout {
         id_bytes: first.data.block.record_id_len as usize,
         id: first.raw.block.record_id,
         data_bytes: first.raw.block.samples_byte_nr as usize,
-        stores_index: channels.iter().any(|c| is_virtual(&c.block))
+        stores_index: (0..channels.len()).any(|i| is_virtual(&channels[i].block) && time_channel != Some(i))
             && (groups.len() > 1 || records[0].master.is_some()),
+        stores_time: time_channel.is_some(),
         invalidation_bytes: records[0].invalidation_bytes,
     };
 
@@ -269,9 +290,34 @@ pub(crate) fn copy_group(
     let mut previous: Option<String> = None;
     for (i, channel) in channels.iter().enumerate() {
         let source = &channel.block;
+        if time_channel == Some(i) {
+            let time = ChannelBlock {
+                channel_type: 2,
+                data_type: DataType::FloatLE,
+                byte_offset: (layout.data_bytes + 8 * layout.stores_index as usize) as u32,
+                bit_offset: 0,
+                bit_count: 64,
+                // The value is converted already, but still has its unit.
+                conversion_addr: 0,
+                unit_addr: source.unit_address(&first.mdf.mmap),
+                flags: source.flags
+                    & !(CN_FLAG_RANGE_VALID | if is_virtual(source) { CN_FLAGS_INVALIDATION } else { 0 }),
+                min_raw_value: 0.0,
+                max_raw_value: 0.0,
+                ..source.clone()
+            };
+            let block = file.copy_channel_links(writer, &time)?;
+            let cn_id = writer.add_channel_copy(&cg_id, previous.as_deref(), block)?;
+            ids.push(cn_id.clone());
+            previous = Some(cn_id);
+            continue;
+        }
         let mut block = file.copy_channel_links(writer, source)?;
-        for other in &groups[1..] {
-            join_value_ranges(&mut block, &other.raw.raw_channels[i].block);
+        times.shift_value_range(i, 0, &mut block);
+        for (g, other) in groups.iter().enumerate().skip(1) {
+            let mut other = other.raw.raw_channels[i].block.clone();
+            times.shift_value_range(i, g, &mut other);
+            join_value_ranges(&mut block, &other);
         }
         if is_virtual(source) && layout.stores_index {
             block.channel_type = if source.channel_type == 3 { 2 } else { 0 };
@@ -280,11 +326,11 @@ pub(crate) fn copy_group(
             block.bit_offset = 0;
             block.bit_count = 64;
             block.flags &= !CN_FLAGS_INVALIDATION;
-        } else if layout.stores_index {
+        } else if layout.added_bytes() > 0 {
             let bits = block.bit_offset as u64 + block.bit_count as u64;
             if block.byte_offset as u64 + bits.div_ceil(8) > layout.data_bytes as u64 {
-                // It lies outside the data bytes, and so not in the index.
-                block.byte_offset = block.byte_offset.saturating_add(8);
+                // It lies outside the data bytes, and so not in what is added.
+                block.byte_offset = block.byte_offset.saturating_add(layout.added_bytes() as u32);
             }
         }
         let cn_id = writer.add_channel_copy(&cg_id, previous.as_deref(), block)?;
@@ -313,7 +359,7 @@ pub(crate) fn copy_group(
         }
     }
 
-    let data_bytes = u32::try_from(layout.data_bytes + if layout.stores_index { 8 } else { 0 })
+    let data_bytes = u32::try_from(layout.data_bytes + layout.added_bytes())
         .map_err(|_| MdfError::Unsupported("the records are too long to copy".to_string()))?;
     writer.start_data_block_for_cg_raw(
         &cg_id,
@@ -322,8 +368,8 @@ pub(crate) fn copy_group(
         layout.invalidation_bytes as u32,
     )?;
     let mut pending = Vec::new();
-    for (group, records) in groups.iter().zip(&records) {
-        if records.sections.record_length() == 0 && layout.stores_index && !records.backed {
+    for (g, (group, records)) in groups.iter().zip(&records).enumerate() {
+        if records.sections.record_length() == 0 && layout.added_bytes() > 0 && !records.backed {
             // Every one is written, so a small file could fill the disk.
             let unbacked = &mut files[group.file].unbacked;
             *unbacked = unbacked.checked_sub(records.count).ok_or_else(|| {
@@ -334,7 +380,17 @@ pub(crate) fn copy_group(
                 ))
             })?;
         }
-        copy_records(writer, &cg_id, &layout, &mut signals, group, records, &mut pending)?;
+        let time = times.of(g);
+        copy_records(
+            writer,
+            &cg_id,
+            &layout,
+            &mut signals,
+            group,
+            records,
+            time,
+            &mut pending,
+        )?;
     }
     end_signals(&layout, &mut signals, channels, &mut pending)?;
     writer.write_raw_records(&cg_id, &pending)?;
@@ -400,8 +456,7 @@ impl<'a> SourceRecords<'a> {
         let Group { mdf, data, raw, .. } = *group;
         let sections = data.record_sections(raw, &mdf.mmap)?;
         let (count, backed) = data.records(raw, &mdf.data_groups, &mdf.mmap)?;
-        // The same master as the readers use.
-        let master = raw.raw_channels.iter().find(|c| matches!(c.block.channel_type, 2 | 3));
+        let master = master_channel(&raw.raw_channels).map(|i| &raw.raw_channels[i]);
         // 0 (none) is what old files have instead of 1 (time).
         let master = master.filter(|m| !window.is_some_and(|w| w.only_time) || m.block.sync_type <= 1);
         let master = match (window, master) {
@@ -476,6 +531,243 @@ fn in_range(time: f64, start: &f64, end: &f64) -> bool {
     time >= *start && time <= *end
 }
 
+/// How the times of joined groups are shifted, each by its own delay.
+enum CopiedTimes<'a> {
+    /// Not at all.
+    Kept,
+    /// The stored values are changed: the channel's position and field, and
+    /// what to add per group.
+    Changed(usize, TimeField, Vec<Delta>),
+    /// The records get the shifted time in seconds in place of the channel's
+    /// value: its position, and per group how to read it and the delay.
+    Appended(usize, Vec<(PreparedChannel<'a>, f64)>),
+}
+
+/// The same for the records of one group.
+#[derive(Clone, Copy)]
+enum GroupTimes<'t, 'a> {
+    Kept,
+    Changed(TimeField, Delta),
+    Appended(&'t PreparedChannel<'a>, f64),
+}
+
+impl<'a> CopiedTimes<'a> {
+    /// For `groups` of one layout and their `records`, with a delay in
+    /// nanoseconds for each.
+    fn new(groups: &[Group<'a>], records: &[SourceRecords<'a>], delays: &[u64]) -> Result<Self, MdfError> {
+        let channels = &groups[0].raw.raw_channels;
+        // Only a time axis: not an angle, a distance or an index.
+        let time = master_channel(channels).filter(|&i| {
+            let block = &channels[i].block;
+            block.sync_type <= 1 && TimeField::is_number(&block.data_type)
+        });
+        let Some(time) = time.filter(|_| delays.iter().any(|&d| d != 0)) else {
+            return Ok(CopiedTimes::Kept);
+        };
+        if let Some((field, deltas)) = TimeField::shifts(groups, records, delays, time)? {
+            return Ok(CopiedTimes::Changed(time, field, deltas));
+        }
+        let mut readers = Vec::with_capacity(groups.len());
+        for (group, &delay) in groups.iter().zip(delays) {
+            let Group { mdf, data, raw, .. } = *group;
+            let channel = Channel::in_file(&raw.raw_channels[time].block, data, raw, &mdf.mmap, &mdf.data_groups);
+            readers.push((channel.prepare_times()?, delay as f64 / 1e9));
+        }
+        Ok(CopiedTimes::Appended(time, readers))
+    }
+
+    /// The channel whose value is appended.
+    fn appended(&self) -> Option<usize> {
+        match self {
+            CopiedTimes::Appended(channel, _) => Some(*channel),
+            _ => None,
+        }
+    }
+
+    fn of(&self, group: usize) -> GroupTimes<'_, 'a> {
+        match self {
+            CopiedTimes::Changed(_, field, deltas) if !deltas[group].is_zero() => {
+                GroupTimes::Changed(*field, deltas[group])
+            }
+            CopiedTimes::Appended(_, readers) => GroupTimes::Appended(&readers[group].0, readers[group].1),
+            _ => GroupTimes::Kept,
+        }
+    }
+
+    /// Shift the raw value range of `block`, channel `channel` of `group`.
+    fn shift_value_range(&self, channel: usize, group: usize, block: &mut ChannelBlock) {
+        if let CopiedTimes::Changed(time, _, deltas) = self
+            && *time == channel
+            && block.flags & CN_FLAG_RANGE_VALID != 0
+        {
+            let delta = match deltas[group] {
+                Delta::Integer(delta) => delta as f64,
+                Delta::Float(delta) => delta,
+            };
+            block.min_raw_value += delta;
+            block.max_raw_value += delta;
+        }
+    }
+}
+
+/// What is added to the stored times of a group.
+#[derive(Clone, Copy)]
+enum Delta {
+    Integer(i128),
+    Float(f64),
+}
+
+impl Delta {
+    fn is_zero(self) -> bool {
+        matches!(self, Delta::Integer(0) | Delta::Float(0.0))
+    }
+}
+
+/// A stored time of whole bytes that no other channel uses.
+#[derive(Clone, Copy)]
+struct TimeField {
+    /// Position in the data bytes, and size.
+    at: usize,
+    bytes: usize,
+    big_endian: bool,
+    signed: bool,
+}
+
+impl TimeField {
+    fn is_number(data_type: &DataType) -> bool {
+        use DataType::*;
+        matches!(
+            data_type,
+            UnsignedIntegerLE | UnsignedIntegerBE | SignedIntegerLE | SignedIntegerBE | FloatLE | FloatBE
+        )
+    }
+
+    /// The field of channel `time` and what to add to it per group so that the
+    /// times are later by `delays` nanoseconds. `None` when that is not exact.
+    fn shifts(
+        groups: &[Group<'_>],
+        records: &[SourceRecords<'_>],
+        delays: &[u64],
+        time: usize,
+    ) -> Result<Option<(TimeField, Vec<Delta>)>, MdfError> {
+        let channels = &groups[0].raw.raw_channels;
+        let block = &channels[time].block;
+        let mmap = &groups[0].mdf.mmap[..];
+        let factor = match block.load_conversion(mmap)?.as_deref() {
+            None => 1.0,
+            Some(cc) => match (&cc.cc_type, &cc.cc_val[..]) {
+                (ConversionType::Identity, _) => 1.0,
+                (ConversionType::Linear, &[_, factor, ..]) => factor,
+                _ => return Ok(None),
+            },
+        };
+        let bits = |c: &ChannelBlock| {
+            let start = c.byte_offset as u64 * 8 + c.bit_offset as u64;
+            start..start + c.bit_count as u64
+        };
+        let own = bits(block);
+        let shared = channels.iter().enumerate().any(|(i, c)| {
+            let other = bits(&c.block);
+            i != time && !is_virtual(&c.block) && other.start < own.end && own.start < other.end
+        });
+        let whole = block.bit_offset == 0 && block.bit_count.is_multiple_of(8) && (8..=64).contains(&block.bit_count);
+        let stored = groups.iter().all(|g| own.end <= g.raw.block.samples_byte_nr as u64 * 8);
+        if is_virtual(block) || !whole || shared || !stored || !factor.is_normal() {
+            return Ok(None);
+        }
+        let field = TimeField {
+            at: block.byte_offset as usize,
+            bytes: block.bit_count as usize / 8,
+            big_endian: matches!(
+                block.data_type,
+                DataType::UnsignedIntegerBE | DataType::SignedIntegerBE | DataType::FloatBE
+            ),
+            signed: matches!(block.data_type, DataType::SignedIntegerLE | DataType::SignedIntegerBE),
+        };
+        let float = matches!(block.data_type, DataType::FloatLE | DataType::FloatBE);
+        if float && field.bytes != 8 {
+            return Ok(None); // too few digits
+        }
+        let mut deltas = Vec::with_capacity(groups.len());
+        for ((group, records), &delay) in groups.iter().zip(records).zip(delays) {
+            let seconds = delay as f64 / 1e9;
+            let delta = seconds / factor;
+            if float {
+                deltas.push(Delta::Float(delta));
+                continue;
+            }
+            let ticks = delta.round();
+            // Not a whole number of ticks. (0.1 ns is far below what is stored.)
+            if ticks.abs() >= 1e18 || (ticks * factor - seconds).abs() > 1e-10 + 1e-15 * seconds {
+                return Ok(None);
+            }
+            let ticks = ticks as i128;
+            if ticks != 0 && !field.has_room(group, records, ticks)? {
+                return Ok(None);
+            }
+            deltas.push(Delta::Integer(ticks));
+        }
+        Ok(Some((field, deltas)))
+    }
+
+    /// Whether every stored value of `group` can be increased by `ticks`.
+    fn has_room(self, group: &Group<'_>, records: &SourceRecords<'_>, ticks: i128) -> Result<bool, MdfError> {
+        let bits = 8 * self.bytes as u32;
+        let (low, high) = match self.signed {
+            true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+            false => (0, (1i128 << bits) - 1),
+        };
+        let at = group.data.block.record_id_len as usize + self.at;
+        let length = records.sections.record_length();
+        let mut room = true;
+        records.sections.for_each_run(0, records.count, |run| {
+            room = room
+                && run
+                    .chunks_exact(length)
+                    .all(|record| (low..=high).contains(&(self.integer(&record[at..]) + ticks)));
+            Ok(())
+        })?;
+        Ok(room)
+    }
+
+    /// The bytes at the start of `field` as little-endian ones.
+    fn load(self, field: &[u8]) -> [u8; 8] {
+        let mut value = [0; 8];
+        value[..self.bytes].copy_from_slice(&field[..self.bytes]);
+        if self.big_endian {
+            value[..self.bytes].reverse();
+        }
+        value
+    }
+
+    fn integer(self, field: &[u8]) -> i128 {
+        let value = u64::from_le_bytes(self.load(field));
+        let unused = 64 - 8 * self.bytes as u32;
+        match self.signed {
+            true => ((value << unused) as i64 >> unused) as i128,
+            false => value as i128,
+        }
+    }
+
+    /// Add `delta` to the value at the start of `field`.
+    fn add(self, field: &mut [u8], delta: Delta) {
+        let mut value = match delta {
+            // `has_room`: the bytes cut off only repeat the sign.
+            Delta::Integer(ticks) => ((self.integer(field) + ticks) as u64).to_le_bytes(),
+            Delta::Float(delta) => (f64::from_le_bytes(self.load(field)) + delta).to_le_bytes(),
+        };
+        if self.big_endian {
+            value[..self.bytes].reverse();
+        }
+        field[..self.bytes].copy_from_slice(&value[..self.bytes]);
+    }
+}
+
+/// Position of the master channel: the first one, as for the readers.
+fn master_channel(channels: &[RawChannel]) -> Option<usize> {
+    channels.iter().position(|c| matches!(c.block.channel_type, 2 | 3))
+}
+
 /// Append the records of `group` to the open data block of `cg_id`. The last
 /// ones stay in `pending`.
 fn copy_records(
@@ -485,8 +777,19 @@ fn copy_records(
     signals: &mut [SignalCopy],
     group: &Group<'_>,
     records: &SourceRecords<'_>,
+    times: GroupTimes<'_, '_>,
     pending: &mut Vec<u8>,
 ) -> Result<(), MdfError> {
+    // The times to append for the records of a run.
+    let appended = |run: &[u8], positions: &Range<u64>, out: &mut Vec<f64>| {
+        out.clear();
+        if let GroupTimes::Appended(reader, delay) = times {
+            reader.samples_in(run, positions.start, positions.end - positions.start, out)?;
+            out.iter_mut().for_each(|time| *time += delay);
+        }
+        Ok::<_, MdfError>(())
+    };
+    let mut seconds: Vec<f64> = Vec::new();
     let length = records.sections.record_length();
     let id_bytes = layout.id_bytes;
     if signals.is_empty() {
@@ -495,16 +798,28 @@ fn copy_records(
     }
     if length == 0 {
         // Only virtual channels: nothing is stored.
-        if !layout.stores_index {
+        if layout.added_bytes() == 0 {
             return writer.add_empty_records(cg_id, records.count);
         }
-        return records.for_each_selected(|_, mut positions| {
-            positions.try_for_each(|position| writer.write_raw_records(cg_id, &position.to_le_bytes()))
+        let mut out = Vec::new();
+        return records.for_each_selected(|_, positions| {
+            appended(&[], &positions, &mut seconds)?;
+            out.clear();
+            for (i, position) in positions.enumerate() {
+                if layout.stores_index {
+                    out.extend_from_slice(&position.to_le_bytes());
+                }
+                if layout.stores_time {
+                    out.extend_from_slice(&seconds[i].to_le_bytes());
+                }
+            }
+            writer.write_raw_records(cg_id, &out)
         });
     }
 
     let data_bytes = group.raw.block.samples_byte_nr as usize;
-    let same_layout = !layout.stores_index
+    let same_layout = layout.added_bytes() == 0
+        && matches!(times, GroupTimes::Kept)
         && data_bytes == layout.data_bytes
         && (id_bytes == 0 || group.raw.block.record_id == layout.id);
     if same_layout && signals.is_empty() {
@@ -518,7 +833,7 @@ fn copy_records(
     // Data bytes both layouts have; what a shorter source record lacks is 0.
     let shared = data_bytes.min(layout.data_bytes);
     let out = pending;
-    let mut copy = |record: &[u8], position: u64| {
+    let mut copy = |record: &[u8], position: u64, time: Option<&f64>| {
         if out.len() >= 1 << 20 {
             writer.write_raw_records(cg_id, out)?;
             out.clear();
@@ -530,6 +845,12 @@ fn copy_records(
         out.resize(start + id_bytes + layout.data_bytes, 0);
         if layout.stores_index {
             out.extend_from_slice(&position.to_le_bytes());
+        }
+        if let Some(time) = time {
+            out.extend_from_slice(&time.to_le_bytes());
+        }
+        if let GroupTimes::Changed(field, delta) = times {
+            field.add(&mut out[start + id_bytes + field.at..], delta);
         }
         out.extend_from_slice(&record[id_bytes + data_bytes..]);
         for (signal, reader) in signals.iter_mut().zip(&mut readers) {
@@ -550,9 +871,11 @@ fn copy_records(
         Ok(())
     };
     records.for_each_selected(|run, positions| {
+        appended(run, &positions, &mut seconds)?;
         run.chunks_exact(length)
             .zip(positions)
-            .try_for_each(|(record, position)| copy(record, position))
+            .enumerate()
+            .try_for_each(|(i, (record, position))| copy(record, position, seconds.get(i)))
     })
 }
 
@@ -565,8 +888,7 @@ fn end_signals(
     channels: &[RawChannel],
     pending: &mut [u8],
 ) -> Result<(), MdfError> {
-    let index_bytes = if layout.stores_index { 8 } else { 0 };
-    let length = layout.id_bytes + layout.data_bytes + index_bytes + layout.invalidation_bytes;
+    let length = layout.id_bytes + layout.data_bytes + layout.added_bytes() + layout.invalidation_bytes;
     let Some(record) = pending.len().checked_sub(length) else {
         return Ok(());
     };
@@ -769,7 +1091,7 @@ fn clone_nested(
     if let Some(&dst) = cache.done.get(&src_addr) {
         return Ok(dst);
     }
-    // A link outside the file is dropped.
+    // A link outside the file is dropped (or refused, by a conversion).
     let Ok((header, block)) = block_at(mmap, src_addr) else {
         return Ok(0);
     };
@@ -816,7 +1138,11 @@ fn clone_nested(
                 if r != 0 && cache.done.get(&r) == Some(&0) {
                     return Err(MdfError::ConversionChainCycle { address: r });
                 }
-                new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
+                let copy = clone_nested(writer, mmap, r, cache, depth + 1)?;
+                if copy == 0 && r != 0 {
+                    return Err(MdfError::broken_reference(src_addr, r));
+                }
+                new_refs.push(copy);
             }
             let inverse_addr = src_block.cc_cc_inverse.unwrap_or(0);
             let new_cc = ConversionBlock {
@@ -833,7 +1159,12 @@ fn clone_nested(
             // reader follows this link, so a broken one is dropped.
             let inverse = clone_nested(writer, mmap, inverse_addr, cache, depth + 1);
             match inverse {
-                Ok(0) | Err(MdfError::ConversionChainCycle { .. } | MdfError::ConversionChainTooDeep { .. }) => {}
+                Ok(0)
+                | Err(
+                    MdfError::ConversionChainCycle { .. }
+                    | MdfError::ConversionChainTooDeep { .. }
+                    | MdfError::BlockLinkError(_),
+                ) => {}
                 Ok(inverse) => writer.update_link(copy + 48, inverse)?,
                 Err(e) => return Err(e),
             }

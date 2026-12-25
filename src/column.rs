@@ -1769,7 +1769,8 @@ impl Copier {
         if self.visiting.contains(&addr) {
             return Ok(0);
         }
-        // As for cut and merge, a link outside the file is dropped.
+        // As for cut and merge, a link outside the file is dropped (or refused,
+        // by a conversion).
         let mut blk = match read_block(reader, addr) {
             Err(MdfError::TooShortBuffer { .. }) => return Ok(0),
             block => block?,
@@ -1797,7 +1798,11 @@ impl Copier {
             if is_cc && i > CC_INVERSE && self.visiting.contains(l) {
                 return Err(MdfError::ConversionChainCycle { address: *l });
             }
-            *l = self.copy_inner(reader, buf, *l, depth + 1)?;
+            let copy = self.copy_inner(reader, buf, *l, depth + 1)?;
+            if is_cc && i > CC_INVERSE && copy == 0 && *l != 0 {
+                return Err(MdfError::broken_reference(addr, *l));
+            }
+            *l = copy;
         }
         self.visiting.remove(&addr);
         if is_cc {
@@ -1810,7 +1815,11 @@ impl Copier {
             // reader follows this link, so a broken one is dropped.
             match self.copy_inner(reader, buf, inverse, depth + 1) {
                 Ok(copy) => buf.put(out + HDR + CC_INVERSE as u64 * 8, &copy.to_le_bytes()),
-                Err(MdfError::ConversionChainCycle { .. } | MdfError::ConversionChainTooDeep { .. }) => {}
+                Err(
+                    MdfError::ConversionChainCycle { .. }
+                    | MdfError::ConversionChainTooDeep { .. }
+                    | MdfError::BlockLinkError(_),
+                ) => {}
                 Err(e) => return Err(e),
             }
         }

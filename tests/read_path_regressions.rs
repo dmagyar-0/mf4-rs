@@ -848,9 +848,6 @@ fn algebraic_conversions_keep_their_results() {
         ("X1 * 2", 4.0, 8.0),
         ("sqrt(X) + max(X, 1, 2)", 16.0, 20.0),
         ("2 ^ X - pi * 0", 3.0, 8.0),
-        ("X +* 2", 4.0, 4.0), // unparsable: the raw value passes through
-        ("Y + 1", 4.0, 4.0),  // unknown variable: passes through
-        ("foo(X)", 4.0, 4.0), // unknown function: passes through
     ];
     for _ in 0..3 {
         for &(formula, x, want) in cases {
@@ -866,6 +863,15 @@ fn algebraic_conversions_keep_their_results() {
                 "{formula}"
             );
         }
+    }
+    // Syntax, variable and function unknown: no physical value to give.
+    for formula in ["X +* 2", "Y + 1", "foo(X)"] {
+        let cc = conversion(ConversionType::Algebraic, vec![], Some(formula));
+        let error = cc.apply_decoded(DecodedValue::Float(4.0), &[]).unwrap_err();
+        assert!(
+            matches!(&error, MdfError::Unsupported(text) if text.contains(formula)),
+            "{error}"
+        );
     }
     let cc = conversion(ConversionType::Algebraic, vec![], Some("X * 2"));
     assert_eq!(
@@ -934,8 +940,17 @@ fn table_lookups_match_the_reference_scan() {
             };
             let cc = conversion(cc_type, table.clone(), None);
             for &x in &probes {
-                let want = reference_lookup(table, x, interp).unwrap_or(x);
-                match apply(&cc, DecodedValue::Float(x)) {
+                let got = cc.apply_decoded(DecodedValue::Float(x), &[]);
+                let want = match reference_lookup(table, x, interp) {
+                    Some(want) => want,
+                    None if x.is_nan() => x,
+                    None => {
+                        // The raw value would pass for a physical one.
+                        assert!(got.is_err(), "table {table:?} interp {interp} at {x}: {got:?}");
+                        continue;
+                    }
+                };
+                match got.unwrap() {
                     DecodedValue::Float(got) => assert!(
                         got == want || (got.is_nan() && want.is_nan()),
                         "table {table:?} interp {interp} at {x}: {got} != {want}"

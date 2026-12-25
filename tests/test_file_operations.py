@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import warnings
+from datetime import datetime, timedelta, timezone
 
 try:
     import numpy as np
@@ -27,12 +28,15 @@ warnings.simplefilter("ignore")
 
 N = 30_000
 CHANNELS = ("Speed", "Torque", "Gear", "Label")
+START = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
 
-def build(path: str, first: float = 0.0, n: int = N, compression: int = 0) -> None:
+def build(path: str, first: float = 0.0, n: int = N, compression: int = 0,
+          later_by: float = 0.0) -> None:
     t = first + np.arange(n) * 0.01
     k = np.arange(n)
     mdf = MDF(version="4.10")
+    mdf.start_time = START + timedelta(seconds=later_by)
     mdf.append(
         [
             Signal(np.sin(t) * 100, t, name="Speed", unit="km/h", comment="vehicle speed"),
@@ -97,6 +101,21 @@ def test_matches_asammdf(d: str) -> None:
             check(out, expect(m), f"column, compression {compression}")
 
 
+def test_merge_shifts_times_like_asammdf(d: str) -> None:
+    a, b, out = (os.path.join(d, n) for n in ("a.mf4", "b.mf4", "out.mf4"))
+    build(a)
+    build(b, later_by=1000.5)
+    with MDF.concatenate([a, b], sync=True) as m:
+        expected = expect(m)
+        assert expected["Speed"][0][N] == 1000.5
+    for first, second in ((a, b), (b, a)):
+        mf4_rs.merge_files(out, first, second)
+        check(out, expected, "merge of a later recording")
+        assert mf4_rs.Mdf.from_file(out).start_time_ns == int(START.timestamp()) * 10**9
+        with MDF(out) as o:
+            assert o.start_time == START
+
+
 def test_unusual_channels(d: str) -> None:
     """Big-endian, invalid, odd-width, array and virtual time channels, whose
     records cut and merge copy without decoding them."""
@@ -107,6 +126,7 @@ def test_unusual_channels(d: str) -> None:
         t = first + np.arange(n) * 0.5
         k = np.arange(n)
         with MDF(version="4.10") as mdf:
+            mdf.start_time = START
             mdf.append(
                 [
                     Signal((k * 1.5).astype(">f8"), t, name="Big", comment="big endian"),

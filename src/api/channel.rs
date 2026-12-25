@@ -90,9 +90,10 @@ impl<'a> Channel<'a> {
         read_string_block(self.mmap, self.block.name_addr)
     }
 
-    /// Retrieve the physical unit description.
+    /// Retrieve the physical unit description: the channel's own unit, else
+    /// the one its conversion states.
     pub fn unit(&self) -> Result<Option<String>, MdfError> {
-        read_string_block(self.mmap, self.block.unit_addr)
+        read_string_block(self.mmap, self.block.unit_address(self.mmap))
     }
 
     /// Retrieve the channel comment if present.

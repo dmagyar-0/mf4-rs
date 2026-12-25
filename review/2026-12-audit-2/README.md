@@ -10,9 +10,10 @@
 
 | | Findings |
 |---|---|
-| Fixed, or the behaviour documented | 104 |
-| Fixed in part | 6 |
-| Open: a decision for the maintainer, or not worth the risk now | 16 |
+| Fixed, or the behaviour documented | 106 |
+| Fixed in part | 5 |
+| Open: a decision for the maintainer, or not worth the risk now | 14 |
+| Rejected by the maintainer | 1 |
 
 The most serious ones were silent: records lost when a file was finalized with a group still open, records at the edge of a UTC cut dropped in Python, 16-bit floats read as `NaN`, and files that made the TypeScript reader hang.
 
@@ -40,17 +41,22 @@ Where practical, a fix came with a test that was run against the old code and fa
 
 ## Decisions for the maintainer
 
-Each of these would change what users see, so nothing was done beyond documenting it where that helps.
+**Decided and done on 2026-12-25:**
+
+- FLOW-1: a merge has one start time, the earlier one, and all times count from it.
+- FLOW-2: a merge joins only groups with the same name.
+- CONV-1b: a value that cannot be converted is an error; reading it raw still works. This holds for unknown formulas and conversion types, missing coefficients and broken references. Cut, merge and column conversion refuse the last ones, as the copy would otherwise give a value.
+- API-1: a unit stored only in the conversion is used.
+- REGR-1: no warning about files written by v5.2.
+
+These change results on purpose, so the comparison above, made before them, does not cover them.
+
+**Still open.** Each of these would change what users see, so nothing was done beyond documenting it where that helps.
 
 | ID | Question | Recommendation |
 |---|---|---|
-| FLOW-1 | Merge keeps the second file's times relative to its own start, so they are wrong as absolute times. Shift them by the difference of the start times? | Yes, as an option first. Now documented |
-| FLOW-2 | Merge joins groups with the same layout but different names. Keep them apart? | Yes, in the next major release |
-| CONV-1b | A formula the parser does not know gives raw values that look physical. Make it an error? | Yes. More functions are now known (CONV-1a), so few files would be hit |
-| API-1 | A unit stored only in the conversion block is reported as no unit; asammdf shows it. Use it? | Yes, but every `from_url` then reads the conversion block of each channel without a unit. The notes disagree about asammdf; its source and a run confirm API-1 |
 | DUP2-2 | `MdfIndex` refuses a string channel whose list declares wrong offsets, `Mdf` reads it, perhaps wrongly. Refuse in both? | Yes, it is the only known disagreement between the readers |
 | FLOW-4 | A recording that was never finalized looks finished and shows only its first 4 MB. Mark it `UnFinMF ` until `finalize`? | Yes, but such files could then no longer be read in part |
-| REGR-1 | v5.2 wrote damaged files when several groups were written in turn. v6 fixed this without saying so. Publish a warning? | Yes, in the release notes. Files already written are affected |
 | REM-3, FLOW-8 | A replaced file of the same size is read with the old index. Compare the `ETag` or the start time? | Compare the `ETag` over HTTP, where it costs nothing |
 | BIND-9 | An empty text channel comes back as `float64` in Python | Change it in the next major release |
 | BIND-5 | Using a Python `MdfWriter` from another thread panics | Documented. A fix needs a redesign or `unsafe` |
@@ -77,12 +83,12 @@ Severity as the reviewer gave it. *done* means fixed; *documented* means the beh
 | WRI-6 | high | 16-bit floats read as `NaN` | done |
 | BIND-1 | high | `cut_mdf_by_utc` drops records at the bounds given as `datetime` or text | done |
 | PAR-1 | high | One `NaN` time makes a time window drop records | done, refused |
-| CONV-1 | high | An unknown formula gives raw values | part: more functions; the rest is a decision |
+| CONV-1 | high | An unknown formula gives raw values | done: more functions; others are an error |
 | DUP2-1, REGR-2 | high | Cut and merge turn an unreadable conversion into raw values | done, refused |
 | DUP2-2 | high | `Mdf` reads wrong strings where `MdfIndex` refuses | open, decision |
-| FLOW-1 | high | Merge ignores different start times | documented, decision |
-| FLOW-2 | high | Merge joins groups with different names | documented, decision |
-| REGR-1 | high | v5.2 wrote damaged files, not announced | open, decision |
+| FLOW-1 | high | Merge ignores different start times | done: one start time, times shifted |
+| FLOW-2 | high | Merge joins groups with different names | done: only equal names are joined |
+| REGR-1 | high | v5.2 wrote damaged files, not announced | rejected by the maintainer: earlier files need no notice |
 | WRI-3 | medium | Channels added after `start_data_block` read as invented values | done, refused |
 | WRI-4 | medium | More than 65,534 labels wrap | done, refused |
 | WRI-7 | medium | `add_channel_group_with(Some(..))` returns another group's data | done |
@@ -94,7 +100,7 @@ Severity as the reviewer gave it. *done* means fixed; *documented* means the beh
 | CONV-2 | medium | CANopen and complex values read as nothing | documented |
 | FLOW-3 | medium | An angle, distance or index axis is treated as time | part: UTC cut done, `to_series` open |
 | FLOW-4 | medium | An unfinished recording looks finished | open, decision |
-| API-1 | medium | A unit kept in the conversion is lost | open, decision |
+| API-1 | medium | A unit kept in the conversion is lost | done |
 | API-3 | medium | A second `set_time_channel` has no effect | done |
 | WRI-5 | low | Label keys beyond 2^53 are rounded | done |
 | WRI-8, API-7 | low | Writer calls in the wrong order give broken files or unclear errors | done |

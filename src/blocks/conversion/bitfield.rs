@@ -73,14 +73,7 @@ pub fn apply_bitfield_text(
         // Fallback to legacy behavior if no resolved data (for backward compatibility)
         // Note: This should rarely be used now that we have deep resolution
         let Ok(header) = slice_at(file_data, link_addr, 24) else {
-            // If we can't access the data, try default conversion as last resort
-            if let Some(default_conversion) = block.get_default_conversion() {
-                let decoded_masked = default_conversion.apply_decoded(DecodedValue::UnsignedInteger(masked), &[])?;
-                if let DecodedValue::String(s) = decoded_masked {
-                    parts.push(s);
-                }
-            }
-            continue;
+            return Err(block.broken_reference(link_addr));
         };
 
         let hdr = BlockHeader::from_bytes(header)?;
@@ -92,7 +85,7 @@ pub fn apply_bitfield_text(
             continue;
         }
         if &hdr.id != "##CC" {
-            continue;
+            return Err(block.broken_reference(link_addr));
         }
 
         let nested = nested_at(file_data, link_addr)?;

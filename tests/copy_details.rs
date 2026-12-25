@@ -138,6 +138,23 @@ fn an_unusable_conversion_is_refused_instead_of_dropped() {
         );
     }
 
+    // Value to text whose default lies outside the file: a copy without it
+    // would give the raw value where the original gives an error. As the
+    // inverse of a usable conversion, which no value depends on, it is dropped.
+    let mut b = original.clone();
+    let broken = append(&mut b, raw_block(b"##CC", &[0, 0, 0, 0, 1 << 40], &data));
+    let mut inverse = b.clone();
+    put_u64(&mut b, cn + CN_CONVERSION, broken);
+    std::fs::write(&path, &b).unwrap();
+    for out in outputs(&path) {
+        assert!(matches!(out, Err(MdfError::BlockLinkError(_))), "{:?}", out.err());
+    }
+    put_u64(&mut inverse, cc as usize + 24 + 3 * 8, broken);
+    std::fs::write(&path, &inverse).unwrap();
+    for out in outputs(&path) {
+        assert!(out.is_ok(), "{:?}", out.err());
+    }
+
     // Two linear conversions that name each other as inverse are fine.
     let mut b = original.clone();
     let len = u64_at(&b, cc as usize + 8) as usize;

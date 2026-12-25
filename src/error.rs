@@ -201,6 +201,14 @@ impl MdfError {
         }
     }
 
+    /// The conversion at `address` refers to `link`, which no reader can use.
+    /// A copy without it would give other values instead of an error.
+    pub(crate) fn broken_reference(address: u64, link: u64) -> Self {
+        MdfError::BlockLinkError(format!(
+            "the conversion at {address:#x} refers to {link:#x}, where there is no text or conversion"
+        ))
+    }
+
     /// Build a [`MdfError::ChannelNotFound`].
     pub fn channel_not_found(name: &str, group: Option<&str>) -> Self {
         MdfError::ChannelNotFound {

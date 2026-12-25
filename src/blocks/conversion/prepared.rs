@@ -17,6 +17,7 @@ pub(crate) enum Prepared {
     /// stored as `0.0`, and `NaN` equals no value.
     Keys(HashMap<u64, usize>),
     /// Nothing to work out.
+    /// (or an error, which each value gives).
     Direct,
 }
 
@@ -101,8 +102,8 @@ mod tests {
             let prepared = Prepared::new(&block);
             for value in &values {
                 assert_eq!(
-                    format!("{:?}", prepared.apply(&block, value.clone()).unwrap()),
-                    format!("{:?}", block.apply_decoded(value.clone(), &[]).unwrap()),
+                    format!("{:?}", prepared.apply(&block, value.clone())),
+                    format!("{:?}", block.apply_decoded(value.clone(), &[])),
                     "{value:?}"
                 );
             }

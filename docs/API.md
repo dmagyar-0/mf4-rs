@@ -253,7 +253,7 @@ All of these are plain data with identical fields in every language.
 | Field | |
 |---|---|
 | `name` | Channel name. |
-| `unit` | Physical unit, if any. |
+| `unit` | Physical unit, if any: the channel's own, else the one its conversion states. It belongs to the converted values, so it does not describe `raw` ones. |
 | `timestamps` | Master-channel values as `float64`. Empty when the group has no master, or when the channel *is* the master (its `values` are the time axis). |
 | `values` | One value per record, conversions applied; an invalid sample is `None` / `NaN` / `null`. |
 
@@ -396,7 +396,7 @@ w.finalize()
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
 | `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. Bounds match with a relative tolerance of 1e-12, so a time accumulated to 0.30000000000000004 lies within a bound of 0.3. |
 | `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). A start time that the file marks as local time is taken as UTC. A group whose master is an angle, a distance or an index is kept whole. |
-| `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. **Times are not shifted:** the output has the first file's start time, so the second file's records keep their times relative to its own start. A joined group has the first file's name, also when the second file's group had another one. |
+| `merge_files(output, first, second)` | ✓ | ✓ | | Merge two recordings into one with a single time axis. The output starts when the earlier recording did, and **the times of the later one are shifted by the difference**; see below. Groups with the same name (or both without one) and the same layout, units and conversions are joined; all others stay separate. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
 `to_column_oriented` options are `block_size`, `memory_budget`,
@@ -408,11 +408,24 @@ takes and returns bytes (`toColumnOriented(bytes, options)` →
 `{ bytes, report }`), with `toColumnOrientedFile` (Node) and
 `toColumnOrientedStream` for files too large to hold in memory.
 
-All three keep the file's comment, start time and history (of the first file in
-a merge). They refuse a file with a channel whose conversion no reader can use,
-as the output would otherwise hold raw values that look like physical ones.
+**Times in a merge.** The earlier file comes first whatever the order of the
+arguments, and the output has its start time, comment and history. Shifted times
+keep their data type and conversion when that holds them exactly; otherwise they
+are stored as `float64` seconds. Only time axes are shifted, not angle, distance
+or index ones. When a file states no start time, or both state the same one,
+there is nothing to shift by: the times are kept and the order is that of the
+arguments. A start time marked as local time is compared as if it were UTC.
+Joined records are not sorted: when the recordings overlap, the times go back
+where the second one begins, and a time window on such a group is refused.
+
+All three keep the file's comment, start time and history. They refuse a file
+with a channel whose conversion no reader can use or that refers to something
+missing, as the output would otherwise hold raw values that look like physical
+ones. (A formula or conversion type that only this library does not know is
+copied, and reading it fails in the output as in the source.)
 Cut and merge refuse column-oriented files and unsorted ones. Merging a third
-file into the result of a merge keeps groups with virtual channels apart. Where
+file into the result of a merge keeps a group apart when the first merge had to
+store its times differently, or its virtual channels. Where
 a maximum-length channel's valid length is held by another channel, reads
 return the whole field; cut and merge keep the link to that channel, a column
 does not. Members of a structure channel (a `##CN` list as composition) are not

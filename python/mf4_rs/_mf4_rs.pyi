@@ -1049,11 +1049,14 @@ def merge_files(output: builtins.str, first: builtins.str, second: builtins.str)
     r"""
     Merge two MDF files into a new file at ``output``.
     
-    Channel groups whose layouts (record-id length and channel list — names,
-    data types, bit/byte offsets, bit count, channel type, VLSD flag) match
-    are concatenated; non-matching groups are appended as separate groups.
-    Times are copied as they are: the second file's are not shifted by the
-    difference of the start times (see ``docs/API.md``).
+    The output starts when the earlier of the two recordings did, and the
+    times of the later one are shifted by the difference, so all times count
+    from the output's start time. (Without a start time in both files there is
+    nothing to shift by.)
+    
+    Channel groups with the same name and the same layout (channel names, data
+    types, offsets, units, conversions) are concatenated, the earlier
+    recording first; all others stay separate groups.
     Supports normal numeric, fixed ``ByteArray``, and VLSD signal channels
     (variable-length strings and byte arrays stored in ``##SD`` blocks).
     
