@@ -818,31 +818,20 @@ fn clone_nested(
                 }
                 new_refs.push(clone_nested(writer, mmap, r, cache, depth + 1)?);
             }
+            let inverse_addr = src_block.cc_cc_inverse.unwrap_or(0);
             let new_cc = ConversionBlock {
-                header: src_block.header.clone(),
                 cc_tx_name: (new_tx_name != 0).then_some(new_tx_name),
                 cc_md_unit: (new_md_unit != 0).then_some(new_md_unit),
                 cc_md_comment: (new_md_comment != 0).then_some(new_md_comment),
                 cc_cc_inverse: None,
                 cc_ref: new_refs,
-                cc_type: src_block.cc_type,
-                cc_precision: src_block.cc_precision,
-                cc_flags: src_block.cc_flags,
-                cc_ref_count: src_block.cc_ref_count,
-                cc_val_count: src_block.cc_val_count,
-                cc_phy_range_min: src_block.cc_phy_range_min,
-                cc_phy_range_max: src_block.cc_phy_range_max,
-                cc_val: src_block.cc_val.clone(),
-                formula: None,
-                resolved_texts: None,
-                resolved_conversions: None,
-                default_conversion: None,
+                ..src_block
             };
             let copy = writer.write_block(&new_cc.to_bytes()?)?;
             cache.done.insert(src_addr, copy);
             // Last, because the inverse may name this block as its own. No
             // reader follows this link, so a broken one is dropped.
-            let inverse = clone_nested(writer, mmap, src_block.cc_cc_inverse.unwrap_or(0), cache, depth + 1);
+            let inverse = clone_nested(writer, mmap, inverse_addr, cache, depth + 1);
             match inverse {
                 Ok(0) | Err(MdfError::ConversionChainCycle { .. } | MdfError::ConversionChainTooDeep { .. }) => {}
                 Ok(inverse) => writer.update_link(copy + 48, inverse)?,

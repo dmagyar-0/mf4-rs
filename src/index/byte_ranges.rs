@@ -25,15 +25,7 @@ impl MdfIndex {
         group_index: usize,
         channel_index: usize,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let group = self
-            .channel_groups
-            .get(group_index)
-            .ok_or_else(|| MdfError::InvalidArgument("Invalid group index".to_string()))?;
-
-        let channel = group
-            .channels
-            .get(channel_index)
-            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
+        let (group, channel) = self.group_and_channel(group_index, channel_index)?;
 
         // VLSD channels not supported for byte range calculation
         Self::ensure_not_vlsd(channel)?;
@@ -62,15 +54,7 @@ impl MdfIndex {
         start_record: u64,
         record_count: u64,
     ) -> Result<Vec<(u64, u64)>, MdfError> {
-        let group = self
-            .channel_groups
-            .get(group_index)
-            .ok_or_else(|| MdfError::InvalidArgument("Invalid group index".to_string()))?;
-
-        let channel = group
-            .channels
-            .get(channel_index)
-            .ok_or_else(|| MdfError::InvalidArgument("Invalid channel index".to_string()))?;
+        let (group, channel) = self.group_and_channel(group_index, channel_index)?;
 
         // Validate record range with checked arithmetic (forged inputs must
         // error, not wrap), and without underflowing when record_count == 0.
