@@ -1,7 +1,7 @@
 # RESOURCE EFFICIENCY (RES), commit 43ebfe7
 
 Counts, not times: release builds with a counting global allocator, a counting `ByteRangeReader` and a loopback HTTP range server
-that counts requests and bytes. Harness: `/tmp/claude-0/s/021460768300/scratchpad/work/res` (`src/lib.rs`, `src/bin/{meta,data,big,url,scale,hwm}.rs`;
+that counts requests and bytes. Harness: `$S/work/res` (`src/lib.rs`, `src/bin/{meta,data,big,url,scale,hwm}.rs`;
 run `target/release/<bin> tmp`). Prototype of the fixes: `work/res/proto/src`, built against the same programs in `work/res/p2`.
 Test records: time + 8 f64 (72 B); "DZ" = the same file with every data block deflated.
 

@@ -1,5 +1,5 @@
 import sys,os,subprocess,time,re
-S='/tmp/claude-0/s/021460768300/scratchpad';sys.path.insert(0,S)
+S='.'  # the scratch folder;sys.path.insert(0,S)
 from mutants import M
 root,k,n=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
 env=dict(os.environ,TMPDIR=root+'/tmpd',RUST_MIN_STACK='4194304',CARGO_TARGET_DIR=root+'/target'); os.makedirs(root+'/tmpd',exist_ok=True)

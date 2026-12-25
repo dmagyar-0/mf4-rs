@@ -1,6 +1,6 @@
 # ROBUSTNESS findings (mf4-rs v6.0.0, 43ebfe7)
 
-Reproduction crate: `$S/work/robust` (`$S` = /tmp/claude-0/s/021460768300/scratchpad). Setup, from that folder:
+Reproduction crate: `$S/work/robust` (`$S` = a scratch folder, not kept). Setup, from that folder:
 `export W=$PWD CARGO_TARGET_DIR=$PWD/target; mkdir -p b; cargo build --release --offline --features http --bins; ./target/release/bombs b; ./target/release/scale; ./target/release/small; ./target/release/big b/big.mf4`
 (generated inputs were deleted to save space). `one <op> <file>` prints result, time and peak RSS. Limits used: `ulimit -v 5000000` unless noted.
 All inputs are hostile/corrupt files; no crash was found on a well-formed file.

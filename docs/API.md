@@ -172,7 +172,9 @@ A time window needs a non-decreasing master channel, as MDF requires. `Mdf`
 and `MdfIndex` locate it with the same search, so they select the same
 records, and both refuse a time axis they find going backwards (e.g. two
 recordings whose time restarts at 0) or holding `NaN` with an invalid-argument error rather
-than returning an arbitrary part of the data — use a record window there.
+than returning an arbitrary part of the data — use a record window there. The
+same holds for a file that was cut off: its search looks past the end and
+fails, while a record window of the part that is left can be read.
 
 A group whose records take no space in the file (it has only virtual
 channels) is read as a whole up to 16,777,216 records, because nothing in the
