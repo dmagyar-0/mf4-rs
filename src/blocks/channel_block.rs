@@ -299,6 +299,19 @@ impl ChannelBlock {
     }
 }
 
+/// The unit read for `channel`. One that only its conversion states is left
+/// out when it is damaged; no value depends on it.
+pub(crate) fn lenient_unit(
+    channel: &ChannelBlock,
+    unit: Result<Option<String>, MdfError>,
+) -> Result<Option<String>, MdfError> {
+    match unit {
+        Err(MdfError::IOError(_) | MdfError::Http { .. }) => unit,
+        Err(_) if channel.unit_addr == 0 => Ok(None),
+        unit => unit,
+    }
+}
+
 /// Bytes of a `##CC` block up to the end of its unit link.
 pub(crate) const CC_UNIT_END: u64 = 40;
 

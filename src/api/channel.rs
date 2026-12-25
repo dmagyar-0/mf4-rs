@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::blocks::channel_block::ChannelBlock;
+use crate::blocks::channel_block::{ChannelBlock, lenient_unit};
 use crate::blocks::common::read_string_block;
 use crate::blocks::conversion::ConversionBlock;
 use crate::error::MdfError;
@@ -93,7 +93,8 @@ impl<'a> Channel<'a> {
     /// Retrieve the physical unit description: the channel's own unit, else
     /// the one its conversion states.
     pub fn unit(&self) -> Result<Option<String>, MdfError> {
-        read_string_block(self.mmap, self.block.unit_address(self.mmap))
+        let unit = read_string_block(self.mmap, self.block.unit_address(self.mmap));
+        lenient_unit(self.block, unit)
     }
 
     /// Retrieve the channel comment if present.

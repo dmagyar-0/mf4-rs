@@ -236,7 +236,7 @@ without retries.
 `MdfIndex` needs a server that answers range requests and tells the size of
 the file. Otherwise it fails and says so; `Mdf.from_url` then still works, as
 it downloads the whole file. Credentials, query and fragment of a URL are left
-out of error messages, and a redirect is followed anew for each request.
+out of the messages of failed requests, and a redirect is followed anew for each request.
 
 ### `Mdf` only
 
@@ -411,8 +411,8 @@ takes and returns bytes (`toColumnOriented(bytes, options)` →
 **Times in a merge.** The earlier file comes first whatever the order of the
 arguments, and the output has its start time, comment and history. Shifted times
 keep their data type and conversion when that holds them exactly; otherwise they
-are stored as `float64` seconds. Only time axes are shifted, not angle, distance
-or index ones. When a file states no start time, or both state the same one,
+are stored as `float64` seconds. A group's first time axis is shifted; a second
+one would not be. Angle, distance and index axes are never shifted. When a file states no start time, or both state the same one,
 there is nothing to shift by: the times are kept and the order is that of the
 arguments. A start time marked as local time is compared as if it were UTC.
 Joined records are not sorted: when the recordings overlap, the times go back
@@ -422,7 +422,8 @@ All three keep the file's comment, start time and history. They refuse a file
 with a channel whose conversion no reader can use or that refers to something
 missing, as the output would otherwise hold raw values that look like physical
 ones. (A formula or conversion type that only this library does not know is
-copied, and reading it fails in the output as in the source.)
+copied, and reading it fails in the output as in the source. Only a merge that
+has to shift times stored that way refuses them.)
 Cut and merge refuse column-oriented files and unsorted ones. Merging a third
 file into the result of a merge keeps a group apart when the first merge had to
 store its times differently, or its virtual channels. Where

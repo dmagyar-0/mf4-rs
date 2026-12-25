@@ -26,7 +26,7 @@
 //! fatal, exactly as before this was added.
 
 use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
-use crate::blocks::channel_block::{CC_UNIT_END, ChannelBlock, conversion_unit_link};
+use crate::blocks::channel_block::{CC_UNIT_END, ChannelBlock, conversion_unit_link, lenient_unit};
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
 use crate::blocks::data_group_block::DataGroupBlock;
@@ -266,7 +266,7 @@ where
 
                 let name = read_string_block_via_reader(reader, cn.name_addr)?;
                 let unit_addr = unit_address(reader, &cn, file_size)?;
-                let unit = read_string_block_via_reader(reader, unit_addr)?;
+                let unit = lenient_unit(&cn, read_string_block_via_reader(reader, unit_addr))?;
                 let comment = read_string_block_via_reader(reader, cn.comment_addr)?;
                 limits.memory.texts([&name, &unit, &comment])?;
 

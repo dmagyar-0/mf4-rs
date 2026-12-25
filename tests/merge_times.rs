@@ -249,3 +249,114 @@ fn only_time_axes_are_shifted() {
     merge_files(&out, &a, &b).unwrap();
     assert_eq!(Mdf::from_file(&out).unwrap().values("d", None).unwrap(), [7.0, 7.0]);
 }
+
+/// Groups of raw records: channels as (name, type, sync type, byte offset,
+/// linear factor), 64-bit floats or, when virtual, integers.
+type Channels<'a> = &'a [(&'a str, u8, u8, u32, f64)];
+
+fn write_raw(path: &str, start: u64, channels: Channels, data_bytes: u32, records: &[Vec<u8>]) {
+    let mut w = MdfWriter::new(path).unwrap();
+    w.init_mdf_file().unwrap();
+    w.set_start_time(start).unwrap();
+    let g = w.add_channel_group(Some("G")).unwrap();
+    let mut previous: Option<String> = None;
+    for &(name, channel_type, sync_type, byte_offset, factor) in channels {
+        let id = w
+            .add_channel_preserving_offsets(&g, previous.as_deref(), |c| {
+                c.name = Some(name.into());
+                (c.channel_type, c.sync_type, c.byte_offset, c.bit_count) = (channel_type, sync_type, byte_offset, 64);
+                c.data_type = match channel_type {
+                    3 | 6 => DataType::UnsignedIntegerLE,
+                    _ => DataType::FloatLE,
+                };
+            })
+            .unwrap();
+        w.add_linear_conversion(&id, 0.0, factor).unwrap();
+        previous = Some(id);
+    }
+    w.start_data_block_for_cg_raw(&g, 0, data_bytes, 0).unwrap();
+    for record in records {
+        w.write_raw_record(&g, record).unwrap();
+    }
+    w.finish_data_block(&g).unwrap();
+    w.finalize().unwrap();
+}
+
+/// A group that stores nothing gets the data bytes of the one it is joined with.
+#[test]
+fn a_group_without_bytes_joins_one_with_bytes() {
+    let [a, b, out] = ["bytes_a", "bytes_b", "bytes_out"].map(|name| tmp(&format!("{name}.mf4")));
+    let channels: Channels = &[("t", 3, 1, 0, 0.1), ("i", 6, 0, 0, 1.0)];
+    for (channels, later) in [(channels, 0), (channels, 5), (&channels[..1], 0), (&channels[..1], 5)] {
+        for n in 1..8 {
+            write_raw(&a, START, channels, 4, &[vec![1; 4], vec![2; 4]]);
+            write_raw(&b, START + later * SECOND, channels, 0, &vec![Vec::new(); n]);
+            merge_files(&out, &a, &b).unwrap();
+            let merged = Mdf::from_file(&out).unwrap();
+            let own = |start: f64, n: usize| (0..n).map(move |i| start + i as f64 * 0.1);
+            let expected: Vec<f64> = own(0.0, 2).chain(own(later as f64, n)).collect();
+            assert_close(&merged.values("t", None).unwrap(), &expected);
+            if channels.len() == 2 {
+                let positions: Vec<f64> = (0..2).chain(0..n).map(|i| i as f64).collect();
+                assert_eq!(merged.values("i", None).unwrap(), positions);
+            }
+        }
+    }
+}
+
+/// The time is shifted also when another master comes before it.
+#[test]
+fn a_time_axis_behind_an_angle_is_shifted() {
+    let [a, b, out] = ["angle_a", "angle_b", "angle_out"].map(|name| tmp(&format!("{name}.mf4")));
+    let channels: Channels = &[("angle", 2, 2, 0, 1.0), ("t", 2, 1, 8, 1.0)];
+    let records: Vec<Vec<u8>> = (0..3)
+        .map(|i| {
+            [i as f64 * 9.0, i as f64]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect()
+        })
+        .collect();
+    write_raw(&a, START, channels, 16, &records);
+    write_raw(&b, START + 5 * SECOND, channels, 16, &records);
+    merge_files(&out, &a, &b).unwrap();
+    let merged = Mdf::from_file(&out).unwrap();
+    assert_eq!(merged.values("t", None).unwrap(), [0.0, 1.0, 2.0, 5.0, 6.0, 7.0]);
+    assert_eq!(merged.values("angle", None).unwrap(), [0.0, 9.0, 18.0, 0.0, 9.0, 18.0]);
+}
+
+/// Integer nanoseconds are shifted by exactly the difference, and a factor too
+/// small to divide by does not make the times infinite.
+#[test]
+fn long_gaps_are_exact() {
+    let [a, b, out] = ["gap_a", "gap_b", "gap_out"].map(|name| tmp(&format!("{name}.mf4")));
+    let gap = 86_400_000_123_456_789;
+    write(&a, START, "G", &nanoseconds(), 0);
+    write(&b, START + gap, "G", &nanoseconds(), 0);
+    merge_files(&out, &a, &b).unwrap();
+    let raw = Mdf::from_file(&out)
+        .unwrap()
+        .read("t", &ReadOptions::new().raw(true))
+        .unwrap();
+    assert_eq!(raw.values[N as usize], Some(DecodedValue::UnsignedInteger(gap)));
+
+    let channels: Channels = &[("t", 2, 1, 0, 1e-300)];
+    let record = 1e300f64.to_le_bytes().to_vec();
+    write_raw(&a, 1, channels, 8, std::slice::from_ref(&record));
+    write_raw(&b, START, channels, 8, &[record]);
+    merge_files(&out, &a, &b).unwrap();
+    let times = Mdf::from_file(&out).unwrap().values("t", None).unwrap();
+    assert!((times[1] - 1.7e9 - 1.0).abs() < 1e-3, "{times:?}");
+}
+
+/// A small file that declares huge records does not make a huge output.
+#[test]
+fn records_are_not_padded_to_a_forged_size() {
+    let [a, b, out] = ["forged_a", "forged_b", "forged_out"].map(|name| tmp(&format!("{name}.mf4")));
+    let channels: Channels = &[("t", 2, 1, 0, 1.0)];
+    write_raw(&a, START, channels, 1 << 24, &[]);
+    write_raw(&b, START, channels, 8, &vec![vec![0; 8]; 4]);
+    merge_files(&out, &a, &b).unwrap();
+    assert!(std::fs::metadata(&out).unwrap().len() < 1 << 16);
+    assert_eq!(Mdf::from_file(&out).unwrap().groups().unwrap().len(), 2);
+}

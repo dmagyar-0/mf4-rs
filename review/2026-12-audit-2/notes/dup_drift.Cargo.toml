@@ -3,5 +3,5 @@ name="drift"
 version="0.1.0"
 edition="2024"
 [dependencies]
-mf4-rs={path="/home/user/mf4-rs"}
+mf4-rs={path="../../.."}
 [workspace]

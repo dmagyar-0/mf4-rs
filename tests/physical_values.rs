@@ -125,6 +125,21 @@ fn the_unit_of_the_conversion_is_used_when_the_channel_has_none() {
     let some = |unit: &str| Some(unit.to_string());
     check(&bytes, "unit", |_, units| assert_eq!(units, [some("s"), some("rpm")]));
 
+    // A damaged one is no unit, and the file stays readable: a link outside
+    // the file, one to another kind of block, and a text longer than the file.
+    let mut long = bytes.clone();
+    let endless = text(&mut long, "rpm");
+    put_u64(&mut long, endless as usize + 8, 1 << 28);
+    for (n, link) in [1 << 28, 64, endless].into_iter().enumerate() {
+        let mut damaged = long.clone();
+        let cc = u64_at(&damaged, channels[1] + 24 + 32) as usize;
+        put_u64(&mut damaged, cc + 24 + 8, link);
+        check(&damaged, &format!("damaged_unit_{n}"), |values, units| {
+            assert_eq!(units, [some("s"), None]);
+            assert_eq!(values("v", false).unwrap(), [2.0, 4.0, 6.0]);
+        });
+    }
+
     // Channels in different units are not joined.
     let mut other = bytes.clone();
     let kilo = text(&mut other, "krpm");

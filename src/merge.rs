@@ -116,6 +116,8 @@ struct Candidate<'a> {
     group: Group<'a>,
     name: Fingerprint,
     layout: GroupLayout,
+    /// Data bytes per record, and number of records.
+    size: (u64, u64),
     /// [`Group::narrow_signals`] of all groups joined.
     narrow_signals: Vec<(u64, u64)>,
 }
@@ -123,6 +125,12 @@ struct Candidate<'a> {
 impl Candidate<'_> {
     /// Whether the records of `other` can follow those of this group.
     fn joins(&self, other: &Candidate<'_>) -> bool {
+        // The joined records are padded to the length of these. A forged length
+        // must not make the output much larger than the inputs.
+        let padding = self.size.0.saturating_sub(other.size.0).saturating_mul(other.size.1);
+        if padding > (self.group.mdf.mmap.len() + other.group.mdf.mmap.len()) as u64 {
+            return false;
+        }
         let mut signals = self.narrow_signals.iter().zip(&other.narrow_signals);
         self.layout == other.layout && signals.all(|((limit, own), (_, other))| own + other <= *limit)
     }
@@ -179,6 +187,10 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
                 invalidation_bytes: group.data.stored_invalidation_bytes(group.raw, mmap)?,
                 channels,
             },
+            size: (
+                group.raw.block.samples_byte_nr as u64,
+                group.data.records(group.raw, &mdf.data_groups, mmap)?.0,
+            ),
             narrow_signals: group.narrow_signals()?,
             group,
         });

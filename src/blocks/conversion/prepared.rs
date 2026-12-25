@@ -16,8 +16,7 @@ pub(crate) enum Prepared {
     /// Position of each key of a value-to-text table, by its bits. A zero is
     /// stored as `0.0`, and `NaN` equals no value.
     Keys(HashMap<u64, usize>),
-    /// Nothing to work out.
-    /// (or an error, which each value gives).
+    /// Nothing to work out, or a conversion that fails for every value.
     Direct,
 }
 

@@ -369,7 +369,7 @@ pub(crate) fn copy_group(
     )?;
     let mut pending = Vec::new();
     for (g, (group, records)) in groups.iter().zip(&records).enumerate() {
-        if records.sections.record_length() == 0 && layout.added_bytes() > 0 && !records.backed {
+        if records.sections.record_length() == 0 && layout.data_bytes + layout.added_bytes() > 0 && !records.backed {
             // Every one is written, so a small file could fill the disk.
             let unbacked = &mut files[group.file].unbacked;
             *unbacked = unbacked.checked_sub(records.count).ok_or_else(|| {
@@ -556,10 +556,9 @@ impl<'a> CopiedTimes<'a> {
     /// nanoseconds for each.
     fn new(groups: &[Group<'a>], records: &[SourceRecords<'a>], delays: &[u64]) -> Result<Self, MdfError> {
         let channels = &groups[0].raw.raw_channels;
-        // Only a time axis: not an angle, a distance or an index.
-        let time = master_channel(channels).filter(|&i| {
-            let block = &channels[i].block;
-            block.sync_type <= 1 && TimeField::is_number(&block.data_type)
+        // The time axis, also behind that of an angle, a distance or an index.
+        let time = channels.iter().map(|c| &c.block).position(|block| {
+            matches!(block.channel_type, 2 | 3) && block.sync_type <= 1 && TimeField::is_number(&block.data_type)
         });
         let Some(time) = time.filter(|_| delays.iter().any(|&d| d != 0)) else {
             return Ok(CopiedTimes::Kept);
@@ -693,15 +692,15 @@ impl TimeField {
             let seconds = delay as f64 / 1e9;
             let delta = seconds / factor;
             if float {
+                if !delta.is_finite() {
+                    return Ok(None);
+                }
                 deltas.push(Delta::Float(delta));
                 continue;
             }
-            let ticks = delta.round();
-            // Not a whole number of ticks. (0.1 ns is far below what is stored.)
-            if ticks.abs() >= 1e18 || (ticks * factor - seconds).abs() > 1e-10 + 1e-15 * seconds {
+            let Some(ticks) = whole_ticks(delay, factor) else {
                 return Ok(None);
-            }
-            let ticks = ticks as i128;
+            };
             if ticks != 0 && !field.has_room(group, records, ticks)? {
                 return Ok(None);
             }
@@ -763,6 +762,27 @@ impl TimeField {
     }
 }
 
+/// `delay` nanoseconds in ticks of `factor` seconds, when that is a whole number.
+fn whole_ticks(delay: u64, factor: f64) -> Option<i128> {
+    let whole = |ratio: f64| {
+        let whole = ratio.round();
+        ((1.0..1e18).contains(&whole) && (ratio - whole).abs() <= 1e-12 * whole).then_some(whole as i128)
+    };
+    let (delay_ns, tick_ns) = (delay as i128, factor.abs() * 1e9);
+    let ticks = if let Some(tick_ns) = whole(tick_ns) {
+        (delay_ns % tick_ns == 0).then_some(delay_ns / tick_ns)?
+    } else if let Some(per_ns) = whole(1.0 / tick_ns) {
+        delay_ns.checked_mul(per_ns)?
+    } else {
+        // 0.1 ns is far below what is stored.
+        let (seconds, ticks) = (delay as f64 / 1e9, (delay as f64 / tick_ns).round());
+        let exact = (ticks * factor.abs() - seconds).abs() <= 1e-10 + 1e-15 * seconds;
+        (exact && ticks < 1e18).then_some(ticks as i128)?
+    };
+    // More does not fit any field, and must not overflow when added.
+    (ticks < 1 << 64).then_some(if factor < 0.0 { -ticks } else { ticks })
+}
+
 /// Position of the master channel: the first one, as for the readers.
 fn master_channel(channels: &[RawChannel]) -> Option<usize> {
     channels.iter().position(|c| matches!(c.block.channel_type, 2 | 3))
@@ -798,7 +818,7 @@ fn copy_records(
     }
     if length == 0 {
         // Only virtual channels: nothing is stored.
-        if layout.added_bytes() == 0 {
+        if layout.data_bytes + layout.added_bytes() == 0 {
             return writer.add_empty_records(cg_id, records.count);
         }
         let mut out = Vec::new();
@@ -806,6 +826,8 @@ fn copy_records(
             appended(&[], &positions, &mut seconds)?;
             out.clear();
             for (i, position) in positions.enumerate() {
+                // A group joined with this one may have data bytes.
+                out.resize(out.len() + layout.data_bytes, 0);
                 if layout.stores_index {
                     out.extend_from_slice(&position.to_le_bytes());
                 }
