@@ -18,12 +18,33 @@ pub struct MdfFile {
     pub identification: IdentificationBlock,
     pub header: HeaderBlock,
     pub data_groups: Vec<RawDataGroup>,
-    /// Backing byte store. On native targets this is a memory-mapped file;
-    /// on wasm32 (and when using `parse_from_bytes`) it is an owned `Vec<u8>`.
+    pub(crate) mmap: FileBytes,
+}
+
+/// The bytes of a file: mapped, or given by the caller.
+pub(crate) enum FileBytes {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) mmap: memmap2::Mmap,
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) mmap: Vec<u8>,
+    Mapped(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for FileBytes {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            FileBytes::Mapped(mmap) => mmap,
+            FileBytes::Owned(data) => data,
+        }
+    }
+}
+
+impl std::fmt::Debug for FileBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FileBytes({} bytes)", self.len())
+    }
 }
 
 impl MdfFile {
@@ -67,38 +88,18 @@ impl MdfFile {
             identification,
             header,
             data_groups,
-            mmap,
+            mmap: FileBytes::Mapped(mmap),
         })
     }
 
-    /// Parse an MDF file from an owned byte buffer.
-    ///
-    /// On native targets the bytes are copied into an anonymous memory mapping
-    /// so that the rest of the codebase can continue to use `Mmap` references.
-    /// On `wasm32-unknown-unknown` the `Vec<u8>` is stored directly.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn parse_from_bytes(data: Vec<u8>) -> Result<Self, MdfError> {
-        use memmap2::MmapMut;
-        let mut mmap_mut = MmapMut::map_anon(data.len())?;
-        mmap_mut.copy_from_slice(&data);
-        let mmap = mmap_mut.make_read_only()?;
-        Self::parse_from_slice(&mmap[..]).map(|(identification, header, data_groups)| Self {
-            identification,
-            header,
-            data_groups,
-            mmap,
-        })
-    }
-
-    /// Parse an MDF file from an owned byte buffer (WASM entry point).
-    #[cfg(target_arch = "wasm32")]
+    /// Parse an MDF file from the bytes of the whole file, which are kept.
     pub fn parse_from_bytes(data: Vec<u8>) -> Result<Self, MdfError> {
         let (identification, header, data_groups) = Self::parse_from_slice(&data)?;
         Ok(Self {
             identification,
             header,
             data_groups,
-            mmap: data,
+            mmap: FileBytes::Owned(data),
         })
     }
 

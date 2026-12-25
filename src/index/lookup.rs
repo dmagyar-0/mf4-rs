@@ -7,8 +7,6 @@ use crate::blocks::limits::CopyBudget;
 use crate::error::MdfError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::io::BorrowedSliceReader;
-#[cfg(feature = "http")]
-use crate::io::CachingRangeReader;
 use crate::types::{
     AttachmentInfo, ChannelInfo, ConversionInfo, GroupInfo, GroupRef, logical_group_members, merge_group_infos,
 };
@@ -349,8 +347,7 @@ impl MdfIndex {
             )),
             #[cfg(feature = "http")]
             Source::Url(url) => {
-                let http = self.http_source(url)?;
-                let mut cached = CachingRangeReader::new(http);
+                let mut cached = self.metadata_reader(self.http_source(url)?);
                 Ok(self.resolve_conversion(channel, &mut cached)?.map(Cow::into_owned))
             }
         }

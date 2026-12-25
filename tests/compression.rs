@@ -15,7 +15,7 @@ use common::tmp;
 use mf4_rs::blocks::common::BlockHeader;
 use mf4_rs::blocks::data_list_block::DataListBlock;
 use mf4_rs::blocks::dz_block::{self, HeaderListBlock};
-use mf4_rs::index::SliceRangeReader;
+use mf4_rs::index::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
 use mf4_rs::{DecodedValue, Mdf, MdfError, MdfIndex, MdfWriter, ReadOptions};
 
 const RECORDS: u64 = 20_000;
@@ -536,4 +536,108 @@ fn large_blocks_inflated_together_read_like_the_original() {
     let before = ReadOptions::new().records(0, 12_000);
     assert_eq!(mdf.read("Speed", &before).unwrap().values.len(), 12_000);
     assert_eq!(reader.read("Speed", &before).unwrap().values.len(), 12_000);
+}
+
+/// Counts what is read. Refuses a range past the end, like many sources, with
+/// an error that does not tell the size.
+struct Counted {
+    inner: SliceRangeReader,
+    size: u64,
+    requests: std::rc::Rc<std::cell::RefCell<Vec<(u64, u64)>>>,
+}
+
+type Requests = std::rc::Rc<std::cell::RefCell<Vec<(u64, u64)>>>;
+
+fn counted(bytes: &[u8]) -> (Counted, Requests) {
+    let requests = Requests::default();
+    let reader = Counted {
+        inner: SliceRangeReader::new(bytes.to_vec()),
+        size: bytes.len() as u64,
+        requests: requests.clone(),
+    };
+    (reader, requests)
+}
+
+impl ByteRangeReader for Counted {
+    type Error = MdfError;
+
+    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+        self.requests.borrow_mut().push((offset, length));
+        if offset + length > self.size {
+            return Err(MdfError::IOError(std::io::Error::other("refused")));
+        }
+        self.inner.read_range(offset, length)
+    }
+}
+
+/// The channels of a group and its time axis are in the same bytes: these are
+/// fetched once, however many of them are read.
+#[test]
+fn whole_reads_fetch_a_group_once() {
+    let fx = fixture("once", &[Layout::HeaderList { chunk: 50_000 }; 2]);
+    for file in [&fx.plain, &fx.zipped] {
+        let bytes = std::fs::read(file).unwrap();
+        let mdf = Mdf::from_bytes(bytes.clone()).unwrap();
+        let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+        let block_bytes: u64 = index.channel_groups[0].data_blocks.iter().map(|b| b.size).sum();
+        for names in [
+            &["Speed"][..],
+            &["Speed", "Count", "Speed"],
+            &["Time", "Count", "Speed"],
+            &["Count", "Time"],
+            &["Time"],
+        ] {
+            for raw in [false, true] {
+                let (reader, requests) = counted(&bytes);
+                let options = ReadOptions::default().group("Fast").raw(raw);
+                let signals = index.open(reader).read_many(names, &options).unwrap();
+                let expected = mdf.read_many(names, &options).unwrap();
+                assert_eq!(format!("{signals:?}"), format!("{expected:?}"));
+                let fetched: u64 = requests.borrow().iter().map(|r| r.1).sum();
+                assert!(fetched < block_bytes + 2000, "{names:?}: {fetched} of {block_bytes}");
+            }
+        }
+        // Other groups and signal data in the same call.
+        let names = ["Label", "Temp", "Count", "Speed"];
+        let (reader, _) = counted(&bytes);
+        let signals = index.open(reader).read_many(&names, None).unwrap();
+        assert_eq!(
+            format!("{signals:?}"),
+            format!("{:?}", mdf.read_many(&names, None).unwrap())
+        );
+    }
+}
+
+/// A time window is searched in a few blocks, each of which is fetched for
+/// many probes in turn.
+#[test]
+fn a_time_window_does_not_fetch_a_compressed_block_for_every_probe() {
+    let fx = fixture("probes", &[Layout::HeaderList { chunk: 50_000 }; 2]);
+    let bytes = std::fs::read(&fx.zipped).unwrap();
+    let index = MdfIndex::from_bytes(bytes.clone()).unwrap();
+    let options = ReadOptions::default().group("Fast").time(Some(50.0), Some(50.5));
+    let (reader, requests) = counted(&bytes);
+    let signal = index.open(reader).read("Speed", &options).unwrap();
+    assert_eq!(signal.len(), 51);
+    let mut large: Vec<_> = requests.borrow().iter().copied().filter(|r| r.1 >= 4096).collect();
+    let fetches = large.len();
+    large.sort_unstable();
+    large.dedup();
+    assert!(
+        fetches <= 2 * large.len() + 2,
+        "{fetches} fetches of {} blocks",
+        large.len()
+    );
+}
+
+#[test]
+fn an_index_build_does_not_fetch_a_chunk_again() {
+    let fx = fixture("chunks", &[Layout::HeaderList { chunk: 50_000 }; 2]);
+    let bytes = std::fs::read(&fx.zipped).unwrap();
+    let (reader, requests) = counted(&bytes);
+    let mut cached = CachingRangeReader::with_chunk_size(reader, 64 << 10);
+    MdfIndex::from_range_reader(&mut cached, bytes.len() as u64).unwrap();
+    let requests = requests.borrow();
+    assert!(requests.iter().all(|(at, n)| at + n <= bytes.len() as u64));
+    assert!(requests.len() <= bytes.len().div_ceil(64 << 10), "{}", requests.len());
 }

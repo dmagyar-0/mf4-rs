@@ -8,6 +8,7 @@ use crate::error::MdfError;
 use crate::io::ByteRangeReader;
 use crate::parsing::record_decoder::{RecordDecoder, RecordParts, Sample};
 use crate::parsing::record_stream::{MAX_UNBACKED_RECORDS, unbacked_records_error};
+use crate::value::DecodedValue;
 use std::borrow::Cow;
 
 impl MdfIndex {
@@ -71,6 +72,51 @@ impl MdfIndex {
         let mut samples = Vec::with_capacity(Self::whole_read_records(group)?.min(1 << 24));
         Self::for_each_whole_records(reader, group, |run| decoder.decode_run(run, &mut samples))?;
         Ok(samples)
+    }
+
+    /// Whether all samples of the channel at `(g, c)` are in the group's
+    /// records, and there are any.
+    pub(super) fn is_in_records(&self, g: usize, c: usize) -> bool {
+        let group = &self.channel_groups[g];
+        let channel = &group.channels[c];
+        !channel.is_virtual() && !channel.is_vlsd() && Self::stores_records(group) && !Self::holds_no_records(group)
+    }
+
+    /// [`read_samples`](Self::read_samples) of several `channels` of group `g`
+    /// and of its time axis `master`, in one pass over the records.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn read_together<R: ByteRangeReader<Error = MdfError>>(
+        &self,
+        g: usize,
+        channels: &[usize],
+        master: Option<usize>,
+        raw: bool,
+        reader: &mut R,
+    ) -> Result<(Vec<Vec<Option<DecodedValue>>>, Vec<f64>), MdfError> {
+        let group = &self.channel_groups[g];
+        let mut decoder = |c: usize, raw: bool| {
+            let channel = &group.channels[c];
+            Ok::<_, MdfError>(Self::decoder(
+                group,
+                channel,
+                self.read_conversion(channel, reader, raw)?,
+            ))
+        };
+        let decoders = channels
+            .iter()
+            .map(|&c| decoder(c, raw))
+            .collect::<Result<Vec<_>, _>>()?;
+        let axis = master.map(|m| decoder(m, false)).transpose()?;
+        let records = Self::whole_read_records(group)?.min(1 << 24);
+        let mut values: Vec<Vec<_>> = channels.iter().map(|_| Vec::with_capacity(records)).collect();
+        let mut times = Vec::with_capacity(if axis.is_some() { records } else { 0 });
+        Self::for_each_whole_records(reader, group, |run| {
+            for (decoder, values) in decoders.iter().zip(&mut values) {
+                decoder.decode_run(run, values)?;
+            }
+            axis.as_ref().map_or(Ok(()), |axis| axis.decode_run(run, &mut times))
+        })?;
+        Ok((values, times))
     }
 
     /// The samples of records `[start, start + count)` of the channel at

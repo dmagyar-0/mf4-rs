@@ -585,9 +585,13 @@ pub(crate) fn search_time_window(
             let probes = bound.probes();
             let mut below_flags = Vec::with_capacity(probes.len());
             for &p in &probes {
-                match probe(p) {
+                // The bounds often probe the same records.
+                let known = seen.iter().find(|&&(at, _)| at == p).map(|&(_, v)| v);
+                match known.map_or_else(|| probe(p), Ok) {
                     Ok(v) => {
-                        seen.push((p, v));
+                        if known.is_none() {
+                            seen.push((p, v));
+                        }
                         below_flags.push(below(v));
                     }
                     Err(e) => {

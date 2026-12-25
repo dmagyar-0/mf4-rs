@@ -124,6 +124,39 @@ impl ByteRangeReader for SourceReader {
     }
 }
 
+/// Keeps the last block read, so that the probes of a time window in one
+/// compressed block fetch it once.
+struct KeepLast<'a, R> {
+    inner: &'a mut R,
+    last: Option<(u64, Vec<u8>)>,
+}
+
+impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for KeepLast<'_, R> {
+    type Error = MdfError;
+
+    fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
+        self.read_range_cow(offset, length).map(Cow::into_owned)
+    }
+
+    fn read_range_cow(&mut self, offset: u64, length: u64) -> Result<Cow<'_, [u8]>, MdfError> {
+        // Block headers and single records are not worth it.
+        if length < 4096 {
+            return self.inner.read_range_cow(offset, length);
+        }
+        let kept = |last: &Option<(u64, Vec<u8>)>| {
+            last.as_ref()
+                .is_some_and(|(at, data)| *at == offset && data.len() as u64 == length)
+        };
+        if !kept(&self.last) {
+            match self.inner.read_range_cow(offset, length)? {
+                Cow::Borrowed(data) => return Ok(Cow::Borrowed(data)),
+                Cow::Owned(data) => self.last = Some((offset, data)),
+            }
+        }
+        Ok(Cow::Borrowed(self.last.as_ref().map_or(&[], |(_, data)| data)))
+    }
+}
+
 /// What the channels of one `read_many` share.
 struct Batch {
     /// Record windows, by the time axis searched (`None` for a record window)
@@ -631,7 +664,11 @@ impl MdfIndex {
         raw: bool,
         reader: &mut R,
     ) -> Result<Signal, MdfError> {
-        self.read_one_at((g, c), window, raw, reader, None)
+        if reader.is_probing() {
+            return self.read_one_at((g, c), window, raw, reader, None);
+        }
+        let mut signals = self.read_many_at(&[(g, c)], window, raw, reader)?;
+        Ok(signals.remove(0))
     }
 
     /// [`values`](Self::values) of the channel at `(g, c)` over any reader.
@@ -667,6 +704,25 @@ impl MdfIndex {
         reader: &mut R,
     ) -> Result<Vec<Signal>, MdfError> {
         let batch = Batch::new();
+        if !reader.is_probing() {
+            if window != Window::All {
+                let reader = &mut KeepLast {
+                    inner: reader,
+                    last: None,
+                };
+                return targets
+                    .iter()
+                    .map(|&target| self.read_one_at(target, window, raw, reader, Some(&batch)))
+                    .collect();
+            }
+            match self.read_groups_at(targets, raw, reader, &batch) {
+                Ok(signals) => return Ok(signals),
+                // The source failed; asking again would only take longer.
+                Err(e @ (MdfError::IOError(_) | MdfError::Http { .. })) => return Err(e),
+                // Below, so that the first channel with an error reports it.
+                Err(_) => {}
+            }
+        }
         let mut out = Vec::with_capacity(targets.len());
         let mut first_error = None;
         for &target in targets {
@@ -685,6 +741,48 @@ impl MdfIndex {
             Some(e) => Err(e),
             None => Ok(out),
         }
+    }
+
+    /// All records of `targets`. The channels of one group are in the same
+    /// bytes, as is its time axis, so they are decoded in one pass.
+    fn read_groups_at<R: ByteRangeReader<Error = MdfError>>(
+        &self,
+        targets: &[(usize, usize)],
+        raw: bool,
+        reader: &mut R,
+        batch: &Batch,
+    ) -> Result<Vec<Signal>, MdfError> {
+        let mut signals: Vec<Option<Signal>> = targets.iter().map(|_| None).collect();
+        for (i, &(g, c)) in targets.iter().enumerate() {
+            if signals[i].is_some() {
+                continue;
+            }
+            // The time axis is in the records too, or there is none. (One in
+            // another group is read once per batch anyway.)
+            let own = self.channel_groups[g].channels.iter().position(|ch| ch.is_master());
+            let joined = match own {
+                Some(m) => self.is_in_records(g, m),
+                None => self.master_location(g, c).is_none(),
+            };
+            let together: Vec<usize> = (i..targets.len())
+                .filter(|&k| targets[k].0 == g && signals[k].is_none() && self.is_in_records(g, targets[k].1))
+                .collect();
+            let master = own.filter(|&m| together.iter().any(|&k| targets[k].1 != m));
+            if !joined || !together.contains(&i) || together.len() + usize::from(master.is_some()) < 2 {
+                signals[i] = Some(self.read_one_at((g, c), Window::All, raw, reader, Some(batch))?);
+                continue;
+            }
+            let channels: Vec<usize> = together.iter().map(|&k| targets[k].1).collect();
+            let (values, times) = self.read_together(g, &channels, master, raw, reader)?;
+            for ((k, c), values) in together.into_iter().zip(channels).zip(values) {
+                let times = match own {
+                    Some(m) if m != c => times.clone(),
+                    _ => Vec::new(), // the time axis itself
+                };
+                signals[k] = Some(self.make_signal(g, c, times, values));
+            }
+        }
+        Ok(signals.into_iter().flatten().collect())
     }
 
     /// The channel at `(g, c)`, one of a `batch` read together if given.
@@ -1073,6 +1171,17 @@ impl MdfIndex {
         }
     }
 
+    /// `http` with a small read-ahead, for a conversion and the blocks it
+    /// refers to.
+    #[cfg(feature = "http")]
+    pub(super) fn metadata_reader(&self, http: HttpRangeReader) -> CachingRangeReader<HttpRangeReader> {
+        let mut cached = CachingRangeReader::with_chunk_size(http, 64 * 1024);
+        if self.file_size > 0 {
+            cached.set_known_size(self.file_size);
+        }
+        cached
+    }
+
     /// Wrap `http` for a value read of `(g, c)`: a deferred conversion is
     /// fetched first through a small (64 KiB) read-ahead cache — the `##CC`
     /// block and the text/conversion blocks it references usually sit next to
@@ -1093,10 +1202,7 @@ impl MdfIndex {
         raw: bool,
         with_master: bool,
     ) -> Result<CachingRangeReader<HttpRangeReader>, MdfError> {
-        let mut cached = CachingRangeReader::with_chunk_size(http, 64 * 1024);
-        if self.file_size > 0 {
-            cached.set_known_size(self.file_size);
-        }
+        let mut cached = self.metadata_reader(http);
         let deferred = self.deferred_conversions(&[(g, c)], raw, with_master, false);
         self.prime_conversions(&deferred, &mut cached)?;
         cached.set_bypass(true);

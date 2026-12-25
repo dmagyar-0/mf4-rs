@@ -210,11 +210,17 @@ pub fn decompress(info: &DzInfo, data: &[u8]) -> Result<Vec<u8>, MdfError> {
             info.zip_type
         )));
     }
-    // The limit stops a corrupt or hostile block from inflating past the
-    // size it declares (the output grows as it inflates, so a bogus
-    // declared size does not allocate up front).
-    let mut out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, org_len)
-        .map_err(|e| MdfError::InvalidFile(format!("##DZ block does not inflate: {:?}", e.status)))?;
+    // `data` can fill no more than this, whatever size the block declares.
+    if info.org_data_length > (data.len() as u64).saturating_mul(MAX_DEFLATE_RATIO) {
+        return Err(MdfError::InvalidFile(format!(
+            "##DZ block does not inflate: {} bytes cannot hold the {org_len} it declares",
+            data.len()
+        )));
+    }
+    let mut out = vec![0; org_len];
+    let length = miniz_oxide::inflate::decompress_slice_iter_to_slice(&mut out, std::iter::once(data), true, false)
+        .map_err(|status| MdfError::InvalidFile(format!("##DZ block does not inflate: {status:?}")))?;
+    out.truncate(length);
     if out.len() != org_len {
         return Err(MdfError::InvalidFile(format!(
             "##DZ block inflates to {} bytes but declares {}",

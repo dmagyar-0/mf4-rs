@@ -44,6 +44,11 @@ pub trait ByteRangeReader {
         self.read_range(offset, length).map(Some)
     }
 
+    /// Told the size of the file, by a caller who knows it, before the first
+    /// read. [`CachingRangeReader`] then never asks for bytes past the end,
+    /// which many sources refuse.
+    fn size_hint(&mut self, _size: u64) {}
+
     /// True when this reader is a gap-discovery probe: it cannot serve every
     /// range and records the misses instead of returning data. Metadata walks
     /// may then skip an unreadable subtree and keep discovering gaps elsewhere
@@ -471,6 +476,10 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
 
 impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for CachingRangeReader<R> {
     type Error = MdfError;
+
+    fn size_hint(&mut self, size: u64) {
+        self.known_size.get_or_insert(size);
+    }
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
         if length == 0 {

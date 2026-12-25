@@ -338,6 +338,7 @@ impl MdfIndex {
         if file_size == 0 {
             return Self::build_from_reader(reader, 0);
         }
+        reader.size_hint(file_size);
         let mut reader = BoundedReader {
             inner: reader,
             size: file_size,
