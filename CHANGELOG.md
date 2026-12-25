@@ -2,6 +2,14 @@
 
 All notable changes to mf4-rs are documented in this file. This project follows Semantic Versioning and Conventional Commits.
 
+## v7.0.0 — 2026-12-25
+
+### BREAKING CHANGES
+- merge on one time axis, refuse unusable conversions and fix audit findings (#115)
+
+### Fixes
+- merge on one time axis, refuse unusable conversions and fix audit findings (#115)
+
 ## v6.0.0 — 2026-12-24
 
 ### BREAKING CHANGES
