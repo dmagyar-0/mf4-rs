@@ -1,4 +1,4 @@
-use crate::copy::{self, SourceFile};
+use crate::copy::{self, SourceFile, TimeWindow};
 use crate::error::MdfError;
 use crate::output_file::replace_file;
 use crate::parsing::mdf_file::MdfFile;
@@ -40,13 +40,18 @@ pub fn cut_mdf_by_utc(input_path: &str, output_path: &str, start_ns: i64, end_ns
     let start_rel_s = (start_ns as i128 - anchor) as f64 / 1.0e9;
     let end_rel_s = (end_ns as i128 - anchor) as f64 / 1.0e9;
 
-    cut_mdf_by_time(input_path, output_path, start_rel_s, end_rel_s)
+    let window = TimeWindow {
+        start: start_rel_s,
+        end: end_rel_s,
+        only_time: true,
+    };
+    cut(input_path, output_path, window)
 }
 
 /// Cut a segment of an MDF file based on time stamps.
 ///
-/// The input file is scanned for a master time channel (channel type `2` and
-/// sync type `1`). Records whose time value lies in the inclusive range
+/// The input file is scanned for a master channel (channel type `2` or `3`; the
+/// bounds are in its own unit). Records whose time value lies in the inclusive range
 /// `[start_time, end_time]` are copied byte-for-byte to the output file,
 /// preserving:
 ///
@@ -73,26 +78,40 @@ pub fn cut_mdf_by_utc(input_path: &str, output_path: &str, start_ns: i64, end_ns
 /// # Returns
 /// `Ok(())` on success or an [`MdfError`] if reading or writing fails.
 pub fn cut_mdf_by_time(input_path: &str, output_path: &str, start_time: f64, end_time: f64) -> Result<(), MdfError> {
+    for (label, bound) in [("start_time", start_time), ("end_time", end_time)] {
+        if bound.is_nan() {
+            return Err(MdfError::InvalidArgument(format!("{label} must not be NaN")));
+        }
+    }
+    let window = TimeWindow {
+        start: start_time,
+        end: end_time,
+        only_time: false,
+    };
+    cut(input_path, output_path, window)
+}
+
+fn cut(input_path: &str, output_path: &str, window: TimeWindow) -> Result<(), MdfError> {
     replace_file(output_path.as_ref(), &[input_path.as_ref()], |file| {
-        cut_to_file(input_path, file, start_time, end_time)
+        cut_to_file(input_path, file, window)
     })
 }
 
-fn cut_to_file(input_path: &str, output: std::fs::File, start_time: f64, end_time: f64) -> Result<(), MdfError> {
+fn cut_to_file(input_path: &str, output: std::fs::File, window: TimeWindow) -> Result<(), MdfError> {
+    let TimeWindow { start, end, .. } = window;
     let mdf = MdfFile::parse_from_file(input_path)?;
     mdf.reject_remote_masters("cut")?;
     let mut writer = MdfWriter::from_file(output);
-    writer.init_mdf_file_with_history(&format!("cut to the time window [{start_time}, {end_time}] s"))?;
-    // Keeps the wall-clock meaning of the records' times.
-    copy::copy_start_time(&mut writer, &mdf)?;
-
+    writer.init_mdf_file_with_history(&format!("cut to the time window [{start}, {end}] s"))?;
     let mut file = SourceFile::new(&mdf);
+    // Keeps the wall-clock meaning of the records' times.
+    file.copy_header(&mut writer)?;
     file.copy_history(&mut writer)?;
     // Attachments are not time-based: all are kept.
     file.copy_attachments(&mut writer, &mut Vec::new())?;
     let mut files = [file];
     for group in copy::groups(&mdf, 0, "cut")? {
-        copy::copy_group(&mut writer, &mut files, &[group], Some((start_time, end_time)))?;
+        copy::copy_group(&mut writer, &mut files, &[group], Some(window))?;
     }
     writer.finalize()
 }

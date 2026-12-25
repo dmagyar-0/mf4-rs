@@ -126,9 +126,12 @@ impl<S: BlockSource> Resolver<S> {
         self.formula(conversion)?;
 
         // The last reference of a range-to-text conversion is its default;
-        // with two references or fewer it is not told apart from the others.
-        let default_ref = (conversion.cc_type == ConversionType::RangeToText && conversion.cc_ref.len() > 2)
-            .then(|| conversion.cc_ref.len() - 1);
+        // with two references or fewer it is not told apart from the others,
+        // and without one more than there are ranges it is the last range's.
+        let refs = conversion.cc_ref.len();
+        let has_default = refs > 2 && refs > conversion.cc_val.len() / 2;
+        let default_ref =
+            (conversion.cc_type == ConversionType::RangeToText && has_default).then(|| conversion.cc_ref.len() - 1);
         let mut texts = HashMap::new();
         let mut conversions = HashMap::new();
         for (i, &link) in conversion.cc_ref.iter().enumerate() {

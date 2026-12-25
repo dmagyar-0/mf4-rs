@@ -20,7 +20,10 @@ paths:
 - `write_record_u64()` / `write_records_u64()` provide optimized paths for all-unsigned-integer groups
 - `update_block_link(source_id, link_offset, target_id)` patches links using logical IDs
 - Several groups may have an open data block. Records always go to the end of the file, so a group whose current `##DT` is no longer last (`room_at`) continues in a new one, listed by offset when the blocks differ in length. Alternating per record costs a block per record; write in batches
-- `finalize()` only flushes the underlying writer - ensure all data blocks are finished first via `finish_data_block()`
+- `finalize()` finishes the data blocks (and signal data) that are still open, in the order they were started, then flushes. A writer that is dropped without it leaves their record counts at 0
+- `started_groups` holds the record size of every group with records, open or finished: such a group cannot be started again (the first block would be unlinked) and takes no channel behind those bytes. A group finished without records can still be started again
+- Count records only after their bytes are written: after an I/O error (`new_mmap` full, disk full) the records before it must stay readable
+- Ids are checked per kind (`check_group_id`, `check_channel_id`): a wrong one would patch another block
 - `OpenDataBlock` tracks all state for an in-progress data block including DT fragment positions for later DL creation
 
 ## Building blocks

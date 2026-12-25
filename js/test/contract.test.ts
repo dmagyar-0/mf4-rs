@@ -23,6 +23,7 @@ import {
   Mdf,
   MdfIndex,
   MdfWriter,
+  type ColumnOptions,
   type ReadOptions,
   type Signal,
 } from "../src/index";
@@ -116,6 +117,29 @@ const WINDOWS: ReadOptions[] = [
 function plain(signal: Signal): unknown {
   return { ...signal, timestamps: Array.from(signal.timestamps) };
 }
+
+test("option fields match the contract", () => {
+  // The compiler checks that these list every field, and no other.
+  const read: Record<keyof ReadOptions, true> = {
+    group: true,
+    startTime: true,
+    endTime: true,
+    startRecord: true,
+    recordCount: true,
+    raw: true,
+    source: true, // TypeScript only
+  };
+  const column: Record<keyof ColumnOptions, true> = {
+    blockSize: true,
+    memoryBudget: true,
+    readChunkSize: true,
+    shareIdenticalTime: true,
+  };
+  const fields = (type: string): string[] => contract.types[type]!.fields.map(camel);
+  assert.deepEqual(sorted(Object.keys(read)), sorted([...fields("ReadOptions"), "source"]));
+  assert.deepEqual(sorted(Object.keys(column)), sorted(fields("ColumnOptions")));
+  assert.deepEqual(sorted(Object.keys(api.toColumnOriented(buildFile()).report)), sorted(fields("ColumnReport")));
+});
 
 test("type fields match the contract and every reader gives the same answers", async () => {
   const bytes = buildFile();

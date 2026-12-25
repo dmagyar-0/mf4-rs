@@ -760,3 +760,9 @@ fn readers_agree_on_di_blocks_outside_ld_and_empty_di_lists() -> Result<(), MdfE
     }
     Ok(())
 }
+
+#[test]
+fn column_conversion_refuses_an_unpaired_di_block() {
+    let input = build(Lists::BadDi, true);
+    assert!(mf4_rs::column::to_column_oriented_bytes(&input, &Default::default()).is_err());
+}

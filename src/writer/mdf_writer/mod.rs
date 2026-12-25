@@ -75,6 +75,10 @@ pub struct MdfWriter {
     /// bytes (zero-filled) in the record layout so the declared record stride
     /// matches the written stride.
     cg_inval_bytes: HashMap<String, u32>,
+    /// `cg_data_bytes` of the groups whose records are being written or are
+    /// written: their data block cannot be started again, and no channel can
+    /// be added behind these bytes.
+    started_groups: HashMap<String, u32>,
 }
 
 impl std::fmt::Debug for MdfWriter {

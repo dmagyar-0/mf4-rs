@@ -1,5 +1,6 @@
 use crate::blocks::conversion::base::ConversionBlock;
 use crate::blocks::conversion::formula::Formula;
+use crate::blocks::conversion::logic::RAW_WORKS;
 use crate::error::MdfError;
 use crate::value::DecodedValue;
 
@@ -21,7 +22,7 @@ pub fn apply_linear(block: &ConversionBlock, value: DecodedValue) -> Result<Deco
             let result = block.cc_val[0] + block.cc_val[1] * raw;
             Ok(DecodedValue::Float(result))
         } else {
-            Ok(DecodedValue::Float(raw))
+            Err(block.incomplete())
         }
     } else {
         Ok(value)
@@ -39,6 +40,10 @@ pub fn apply_rational(block: &ConversionBlock, value: DecodedValue) -> Result<De
             let p5 = block.cc_val[4];
             let p6 = block.cc_val[5];
 
+            if p1 == 0.0 && p4 == 0.0 && p5 == 0.0 {
+                // Really linear: `0 * raw` would turn an infinite input into NaN.
+                return Ok(DecodedValue::Float((p2 * raw + p3) / p6));
+            }
             let num = p1 * raw * raw + p2 * raw + p3;
             let den = p4 * raw * raw + p5 * raw + p6;
             // Always divide: a true zero denominator yields IEEE 754 ±inf/NaN,
@@ -46,7 +51,7 @@ pub fn apply_rational(block: &ConversionBlock, value: DecodedValue) -> Result<De
             // legitimate tiny denominators (e.g. 1/x at x = 1e-20).
             Ok(DecodedValue::Float(num / den))
         } else {
-            Ok(DecodedValue::Float(raw))
+            Err(block.incomplete())
         }
     } else {
         Ok(value)
@@ -58,13 +63,21 @@ pub fn apply_rational(block: &ConversionBlock, value: DecodedValue) -> Result<De
 /// The formula (variable `X`, or `X1` / `x`) is
 /// parsed once per thread and cached, so a channel read evaluates a parsed
 /// expression per sample instead of re-parsing the text. A formula that does
-/// not parse leaves the raw value unchanged.
+/// not parse is an error: the raw value would pass for a physical one.
 pub fn apply_algebraic(block: &ConversionBlock, value: DecodedValue) -> Result<DecodedValue, MdfError> {
-    if let (Some(raw), Some(formula)) = (extract_numeric(&value), block.formula.as_ref()) {
-        Ok(DecodedValue::Float(eval_formula(formula, raw).unwrap_or(raw)))
-    } else {
-        Ok(value)
-    }
+    let Some(raw) = extract_numeric(&value) else {
+        return Ok(value);
+    };
+    let formula = block.formula.as_ref().ok_or_else(|| block.incomplete())?;
+    let physical = eval_formula(formula, raw).ok_or_else(|| unusable_formula(formula))?;
+    Ok(DecodedValue::Float(physical))
+}
+
+/// The error for a `formula` that does not parse.
+fn unusable_formula(formula: &str) -> MdfError {
+    let shown: String = formula.chars().take(100).collect();
+    let dots = if shown.len() < formula.len() { "…" } else { "" };
+    MdfError::Unsupported(format!("the conversion formula '{shown}{dots}' ({RAW_WORKS})"))
 }
 
 /// Parsed formulas, by formula text (`None`: the formula does not parse).

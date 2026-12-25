@@ -1,7 +1,7 @@
 use byteorder::{ByteOrder, LittleEndian};
 
 use crate::blocks::common::BlockParse;
-use crate::blocks::common::{BlockHeader, DataType, bytes_from};
+use crate::blocks::common::{BlockHeader, DataType, bytes_from, slice_at};
 use crate::blocks::text_block::TextBlock;
 use crate::error::MdfError;
 use std::borrow::Cow;
@@ -278,6 +278,15 @@ impl ChannelBlock {
         Ok(conversion)
     }
 
+    /// Address of the channel's unit in the file `bytes`: its own, else the one
+    /// its conversion states (0: none).
+    pub(crate) fn unit_address(&self, bytes: &[u8]) -> u64 {
+        match self.unit_addr {
+            0 => slice_at(bytes, self.conversion_addr, CC_UNIT_END).map_or(0, conversion_unit_link),
+            own => own,
+        }
+    }
+
     /// The channel's conversion, parsed now when [`conversion`](Self::conversion)
     /// was left empty (the file's channels share more conversion data than is
     /// loaded when it is opened).
@@ -287,6 +296,33 @@ impl ChannelBlock {
             None if self.conversion_addr != 0 => self.parse_conversion(bytes).map(|c| Some(Cow::Owned(c))),
             None => Ok(None),
         }
+    }
+}
+
+/// The unit read for `channel`. One that only its conversion states is left
+/// out when it is damaged; no value depends on it.
+pub(crate) fn lenient_unit(
+    channel: &ChannelBlock,
+    unit: Result<Option<String>, MdfError>,
+) -> Result<Option<String>, MdfError> {
+    match unit {
+        Err(MdfError::IOError(_) | MdfError::Http { .. }) => unit,
+        Err(_) if channel.unit_addr == 0 => Ok(None),
+        unit => unit,
+    }
+}
+
+/// Bytes of a `##CC` block up to the end of its unit link.
+pub(crate) const CC_UNIT_END: u64 = 40;
+
+/// The unit link in the first [`CC_UNIT_END`] bytes of a `##CC` block, 0 when
+/// there is none.
+pub(crate) fn conversion_unit_link(block: &[u8]) -> u64 {
+    match BlockHeader::from_bytes(block) {
+        Ok(header) if header.id == "##CC" && header.links_nr >= 2 => {
+            u64::from_le_bytes(block[32..40].try_into().expect("8 bytes"))
+        }
+        _ => 0,
     }
 }
 

@@ -116,6 +116,8 @@ struct Candidate<'a> {
     group: Group<'a>,
     name: Fingerprint,
     layout: GroupLayout,
+    /// Data bytes per record, and number of records.
+    size: (u64, u64),
     /// [`Group::narrow_signals`] of all groups joined.
     narrow_signals: Vec<(u64, u64)>,
 }
@@ -123,6 +125,12 @@ struct Candidate<'a> {
 impl Candidate<'_> {
     /// Whether the records of `other` can follow those of this group.
     fn joins(&self, other: &Candidate<'_>) -> bool {
+        // The joined records are padded to the length of these. A forged length
+        // must not make the output much larger than the inputs.
+        let padding = self.size.0.saturating_sub(other.size.0).saturating_mul(other.size.1);
+        if padding > (self.group.mdf.mmap.len() + other.group.mdf.mmap.len()) as u64 {
+            return false;
+        }
         let mut signals = self.narrow_signals.iter().zip(&other.narrow_signals);
         self.layout == other.layout && signals.all(|((limit, own), (_, other))| own + other <= *limit)
     }
@@ -153,7 +161,7 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
                     Some(name) => text(Some(name)),
                     None => fingerprints.of(block.name_addr, 0)?,
                 },
-                unit: fingerprints.of(block.unit_addr, 0)?,
+                unit: fingerprints.of(block.unit_address(mmap), 0)?,
                 data_type: block.data_type.clone(),
                 bit_offset: block.bit_offset,
                 byte_offset: block.byte_offset,
@@ -179,6 +187,10 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
                 invalidation_bytes: group.data.stored_invalidation_bytes(group.raw, mmap)?,
                 channels,
             },
+            size: (
+                group.raw.block.samples_byte_nr as u64,
+                group.data.records(group.raw, &mdf.data_groups, mmap)?.0,
+            ),
             narrow_signals: group.narrow_signals()?,
             group,
         });
@@ -188,22 +200,30 @@ fn candidates<'a>(mdf: &'a MdfFile, file: usize) -> Result<Vec<Candidate<'a>>, M
 
 /// Merge two MDF files into a new file.
 ///
-/// Channel groups that share the same layout — channel names, data types,
-/// offsets, bit counts, channel/sync types, invalidation bits, **units and
-/// conversions** — are concatenated; groups that do not match are appended as
-/// separate groups. Groups of the same name are joined before others. Channel
-/// groups whose signal data would be too long for the offsets of a
+/// **One time axis:** the output starts when the earlier of the two recordings
+/// did, and the times of the later one are shifted by the difference, so every
+/// time in the output counts from the output's start time. Where both files
+/// have the same start time, or one has none, there is nothing to shift by and
+/// the times are kept. "First" below means the earlier file, or `first` when
+/// none is earlier.
+///
+/// Channel groups with the same name (or both without one) and the same layout
+/// — channel names, data types, offsets, bit counts, channel/sync types,
+/// invalidation bits, **units and conversions** — are concatenated; all others
+/// stay separate groups. The records of the first file come first, whether or
+/// not the recordings overlap: the times of overlapping ones go back where the
+/// second begins, and time windows refuse such a group. Channel groups whose signal data would be too long for the offsets of a
 /// variable-length channel stay separate, and so does a group whose virtual
 /// channels an earlier merge has stored. Records are copied as they are stored, and so are the
-/// channels' and groups' other properties; a merged group has those of `first`.
+/// channels' and groups' other properties; a merged group has those of the first file.
 ///
-/// Master/time channel values are concatenated verbatim (no re-basing of the
-/// second file's time axis); the output's header start time is taken from
-/// `first`.
+/// Shifted times are stored as before (the same data type and conversion) when
+/// that holds them exactly, else as 64-bit seconds. Angle, distance and index
+/// axes are never shifted.
 ///
-/// The `##FH` file history is `first`'s history followed by one "merged"
-/// entry; `second`'s history entries are not carried over (MDF 4 allows one
-/// history chain, which belongs to the header taken from `first`).
+/// The header and the `##FH` file history are the first file's, followed by
+/// one "merged" entry; the other file's history entries are not carried over
+/// (MDF 4 allows one history chain, which belongs to the header).
 ///
 /// # Arguments
 /// * `output` - Path for the merged file
@@ -227,6 +247,15 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
     let mdf2 = MdfFile::parse_from_file(second)?;
     mdf1.reject_remote_masters("merge")?;
     mdf2.reject_remote_masters("merge")?;
+    // The output starts when the first recording did. (Joined records stay in
+    // the order of time when the earlier file's come first.)
+    let start = |mdf: &MdfFile| mdf.header.abs_time;
+    let known = start(&mdf1) != 0 && start(&mdf2) != 0;
+    let (mdf1, mdf2) = match known && start(&mdf2) < start(&mdf1) {
+        true => (mdf2, mdf1),
+        false => (mdf1, mdf2),
+    };
+    let later_by = if known { start(&mdf2) - start(&mdf1) } else { 0 };
 
     let mut merged: Vec<Joined<'_>> = Vec::new();
     for candidate in candidates(&mdf1, 0)? {
@@ -248,8 +277,8 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
     for candidate in others {
         let best = merged
             .iter_mut()
-            .filter(|(own, _)| own.joins(&candidate))
-            .min_by_key(|(own, groups)| (own.name != candidate.name, groups.len()));
+            .filter(|(own, _)| own.name == candidate.name && own.joins(&candidate))
+            .min_by_key(|(_, groups)| groups.len());
         match best {
             Some(target) => join(target, candidate),
             None => {
@@ -261,11 +290,12 @@ fn merge_to_file(output: std::fs::File, first: &str, second: &str) -> Result<(),
 
     let mut writer = MdfWriter::from_file(output);
     writer.init_mdf_file_with_history("merged from two files")?;
-    // The output takes the first file's header, so also its history.
-    copy::copy_start_time(&mut writer, &mdf1)?;
     let mut files = [SourceFile::new(&mdf1), SourceFile::new(&mdf2)];
+    files[1].delay_times(later_by);
+    // The output takes the earlier file's header, so also its history.
+    files[0].copy_header(&mut writer)?;
     files[0].copy_history(&mut writer)?;
-    // An attachment of the second file that the first has too is written once.
+    // An attachment that both files have is written once.
     let mut written = files[0].copy_attachments(&mut writer, &mut Vec::new())?;
     files[1].copy_attachments(&mut writer, &mut written)?;
     for (_, groups) in &merged {

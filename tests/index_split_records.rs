@@ -703,3 +703,15 @@ mod url {
         Ok(())
     }
 }
+
+#[test]
+fn byte_ranges_stop_before_a_field_the_block_does_not_reach() -> Result<(), MdfError> {
+    let path = tmp("field_at_block_end.mf4");
+    three_channel_file(&path);
+    let s = split_data_block(&path, &[1016, 46_984], None);
+    assert_eq!(
+        MdfIndex::from_file(&path)?.byte_ranges("Val", None)?,
+        [(s[0].0 + 8, 41 * 24 + 8), (s[1].0, 46_984 - 8)]
+    );
+    Ok(())
+}

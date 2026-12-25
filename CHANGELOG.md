@@ -1,3 +1,7 @@
+# Changelog
+
+All notable changes to mf4-rs are documented in this file. This project follows Semantic Versioning and Conventional Commits.
+
 ## v6.0.0 — 2026-12-24
 
 ### BREAKING CHANGES
@@ -289,10 +293,6 @@
 
 ### Features
 - use max of latest tag and Cargo.toml version as bump base (#58)
-
-# Changelog
-
-All notable changes to mf4-rs are documented in this file. This project follows Semantic Versioning and Conventional Commits.
 
 ## v0.1.0 — 2026-04-25
 

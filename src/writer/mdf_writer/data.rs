@@ -148,9 +148,15 @@ impl ChannelEncoder {
             (ChannelEncoder::Bytes { offset, bytes }, DecodedValue::ByteArray(data))
             | (ChannelEncoder::Bytes { offset, bytes }, DecodedValue::MimeSample(data))
             | (ChannelEncoder::Bytes { offset, bytes }, DecodedValue::MimeStream(data)) => {
-                buf[*offset..*offset + *bytes].fill(0);
-                let n = data.len().min(*bytes);
-                buf[*offset..*offset + n].copy_from_slice(&data[..n]);
+                if data.len() > *bytes {
+                    return Err(MdfError::InvalidArgument(format!(
+                        "a value of {} bytes does not fit a channel of {bytes} bytes",
+                        data.len()
+                    )));
+                }
+                let (value, rest) = buf[*offset..*offset + *bytes].split_at_mut(data.len());
+                value.copy_from_slice(data);
+                rest.fill(0);
                 Ok(())
             }
             (enc, val) => Err(MdfError::InvalidArgument(format!(
@@ -264,7 +270,10 @@ impl OpenDataBlock {
 
     fn check_count(&self, count: usize) -> Result<(), MdfError> {
         if count != self.encoders.len() {
-            return Err(MdfError::InvalidArgument("value count mismatch".into()));
+            return Err(MdfError::InvalidArgument(format!(
+                "value count mismatch: expected {} values for this group, got {count}",
+                self.encoders.len()
+            )));
         }
         Ok(())
     }
@@ -385,12 +394,13 @@ fn encode_record_values(dt: &mut OpenDataBlock, values: &[DecodedValue]) -> Resu
                         )));
                     }
                 };
+                let length = super::vlsd::entry_length(bytes)?;
                 let buf = dt.vlsd_payloads[ch_idx]
                     .as_mut()
                     .expect("VLSD encoder requires payload buffer");
                 let cur = buf.len() as u64;
                 dt.record_buf[off..off + 8].copy_from_slice(&cur.to_le_bytes());
-                buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&length);
                 buf.extend_from_slice(bytes);
             }
             enc => enc.encode(&mut dt.record_buf, val)?,
@@ -408,11 +418,7 @@ impl MdfWriter {
         record_id_len: u8,
         channels: &[ChannelBlock],
     ) -> Result<(), MdfError> {
-        if self.open_dts.contains_key(cg_id) {
-            return Err(MdfError::InvalidArgument(
-                "data block already open for this channel group".into(),
-            ));
-        }
+        self.check_not_started(cg_id)?;
 
         // Validate the channel layout before writing anything to the file so
         // an error leaves the writer state untouched. The encoder-based write
@@ -478,7 +484,9 @@ impl MdfWriter {
             .map(|(i, channel)| if is_vlsd(channel) { ids.get(i).cloned() } else { None })
             .collect();
 
-        let data_bytes = record_bytes as u32;
+        let data_bytes = u32::try_from(record_bytes).map_err(|_| {
+            MdfError::InvalidArgument(format!("a record of {record_bytes} bytes is too large for the format"))
+        })?;
         let block = self.open_block(dg_id, cg_id, record_id_len, data_bytes, invalidation_bytes as u32)?;
         self.open_dts.insert(
             cg_id.to_string(),
@@ -511,6 +519,7 @@ impl MdfWriter {
         // cg_data_bytes and cg_inval_bytes.
         self.update_block_u32(cg_id, 96, data_bytes)?;
         self.update_block_u32(cg_id, 100, invalidation_bytes)?;
+        self.started_groups.insert(cg_id.to_string(), data_bytes);
         Ok(OpenDataBlock {
             dg_id: dg_id.to_string(),
             start_pos: position,
@@ -526,6 +535,19 @@ impl MdfWriter {
             vlsd_marks: Vec::new(),
             vlsd_channel_ids: Vec::new(),
         })
+    }
+
+    /// Refuse to start a group's data block a second time: only one can be
+    /// linked, so the records of the first would be lost.
+    fn check_not_started(&self, cg_id: &str) -> Result<(), MdfError> {
+        let problem = if self.open_dts.contains_key(cg_id) {
+            "data block already open for channel group"
+        } else if self.started_groups.contains_key(cg_id) {
+            "a finished data block already has records of channel group"
+        } else {
+            return Ok(());
+        };
+        Err(MdfError::InvalidArgument(format!("{problem} '{cg_id}'")))
     }
 
     /// Write the header of an empty `##DT` block; returns its id and position.
@@ -546,7 +568,7 @@ impl MdfWriter {
         let dg = self
             .cg_to_dg
             .get(cg_id)
-            .ok_or_else(|| MdfError::InvalidArgument("unknown channel group".into()))?
+            .ok_or_else(|| super::init::unknown_group(cg_id))?
             .clone();
         let channels = self
             .cg_channels
@@ -575,15 +597,11 @@ impl MdfWriter {
         data_bytes: u32,
         invalidation_bytes: u32,
     ) -> Result<(), MdfError> {
-        if self.open_dts.contains_key(cg_id) {
-            return Err(MdfError::InvalidArgument(
-                "data block already open for this channel group".into(),
-            ));
-        }
+        self.check_not_started(cg_id)?;
         let dg_id = self
             .cg_to_dg
             .get(cg_id)
-            .ok_or_else(|| MdfError::InvalidArgument("unknown channel group".into()))?
+            .ok_or_else(|| super::init::unknown_group(cg_id))?
             .clone();
         let channels = self
             .cg_channels
@@ -600,11 +618,11 @@ impl MdfWriter {
     }
 
     fn open_dt(&mut self, cg_id: &str) -> Result<&mut OpenDataBlock, MdfError> {
-        opened(self.open_dts.get_mut(cg_id))
+        opened(cg_id, self.open_dts.get_mut(cg_id))
     }
 
     fn typed_dt(&mut self, cg_id: &str) -> Result<&mut OpenDataBlock, MdfError> {
-        typed(self.open_dts.get_mut(cg_id))
+        typed(cg_id, self.open_dts.get_mut(cg_id))
     }
 
     /// Run `write` with the open data block of `cg_id` taken out of the map, so
@@ -639,7 +657,7 @@ impl MdfWriter {
         encode: fn(&mut OpenDataBlock, &[T]) -> Result<(), MdfError>,
     ) -> Result<(), MdfError> {
         // One lookup: this runs for every record.
-        let mut dt = typed(self.open_dts.get_mut(cg_id))?;
+        let mut dt = typed(cg_id, self.open_dts.get_mut(cg_id))?;
         dt.check_count(values.len())?;
         check(dt)?;
         // Encode first: a refused record must not start a new block.
@@ -689,9 +707,9 @@ impl MdfWriter {
                 self.with_dt(cg_id, Self::split_dt_block)?;
                 continue;
             }
-            dt.record_count += count as u64;
             let (now, rest) = records.split_at(count * size);
             self.write_bytes(now)?;
+            self.open_dt(cg_id)?.record_count += count as u64;
             records = rest;
         }
         Ok(())
@@ -766,23 +784,28 @@ impl MdfWriter {
         self.with_dt(cg_id, |writer, dt| {
             check(dt)?;
             let mut buffer = Vec::new();
+            // Records count once they are written.
+            let mut buffered = 0;
             let mut room = dt.room_at(writer.offset);
             let result = records.into_iter().try_for_each(|record| {
                 dt.check_count(record.len())?;
                 encode(dt, record)?;
                 if room == 0 {
-                    writer.write_bytes(&buffer)?;
+                    let (written, count) = (writer.write_bytes(&buffer), std::mem::take(&mut buffered));
                     buffer.clear();
+                    written?;
+                    dt.record_count += count;
                     writer.split_dt_block(dt)?;
                     room = dt.room();
                 }
                 buffer.extend_from_slice(&dt.record_buf);
-                dt.record_count += 1;
+                buffered += 1;
                 room -= 1;
                 Ok(())
             });
-            // The records before a refused one are counted, so write them.
+            // The records before a refused one are kept.
             writer.write_bytes(&buffer)?;
+            dt.record_count += buffered;
             result
         })
     }
@@ -802,9 +825,10 @@ impl MdfWriter {
         }
         let size = dt.block_len();
         self.update_link(dt.start_pos + 8, size)?;
+        // If the next block cannot be started, this one stays the current one.
+        let (_, position) = self.write_dt_header()?;
         dt.total_record_count += dt.record_count;
         dt.dt_sizes.push(size);
-        let (_, position) = self.write_dt_header()?;
         dt.start_pos = position;
         dt.record_count = 0;
         dt.dt_positions.push(position);
@@ -869,15 +893,16 @@ impl MdfWriter {
 
     /// Finalize the currently open DTBLOCK for a given channel group and patch its size field.
     pub fn finish_data_block(&mut self, cg_id: &str) -> Result<(), MdfError> {
-        let mut dt = self
-            .open_dts
-            .remove(cg_id)
-            .ok_or_else(|| MdfError::InvalidArgument("no open DT block for this channel group".into()))?;
+        let mut dt = self.open_dts.remove(cg_id).ok_or_else(|| not_open(cg_id))?;
         let size = dt.block_len();
         self.update_link(dt.start_pos + 8, size)?;
         dt.dt_sizes.push(size);
         dt.total_record_count += dt.record_count;
         self.update_block_u64(cg_id, 80, dt.total_record_count)?;
+        if dt.total_record_count == 0 {
+            // Nothing is lost by starting this group again.
+            self.started_groups.remove(cg_id);
+        }
 
         if dt.dt_positions.len() > 1 {
             let dl_id = self.next_id("dl");
@@ -921,14 +946,18 @@ impl MdfWriter {
     }
 }
 
-fn opened(dt: Option<&mut OpenDataBlock>) -> Result<&mut OpenDataBlock, MdfError> {
-    dt.ok_or_else(|| MdfError::InvalidArgument("no open DT block for this channel group".into()))
+fn opened<'a>(cg_id: &str, dt: Option<&'a mut OpenDataBlock>) -> Result<&'a mut OpenDataBlock, MdfError> {
+    dt.ok_or_else(|| not_open(cg_id))
+}
+
+fn not_open(cg_id: &str) -> MdfError {
+    MdfError::InvalidArgument(format!("no open data block for group '{cg_id}'"))
 }
 
 /// The open data block for writing channel values: refused for one opened with
 /// `start_data_block_for_cg_raw`.
-fn typed(dt: Option<&mut OpenDataBlock>) -> Result<&mut OpenDataBlock, MdfError> {
-    let dt = opened(dt)?;
+fn typed<'a>(cg_id: &str, dt: Option<&'a mut OpenDataBlock>) -> Result<&'a mut OpenDataBlock, MdfError> {
+    let dt = opened(cg_id, dt)?;
     if dt.record_buf.len() != dt.record_size {
         return Err(MdfError::InvalidArgument(
             "the data block was opened for raw records: use write_raw_record".into(),
@@ -945,9 +974,11 @@ fn check_all_unsigned(dt: &OpenDataBlock) -> Result<(), MdfError> {
 /// Values that do not fit are refused here, before anything is written.
 fn check_columns(dt: &OpenDataBlock, columns: &[ColumnData<'_>]) -> Result<usize, MdfError> {
     if columns.len() != dt.encoders.len() {
-        return Err(MdfError::InvalidArgument(
-            "column count does not match encoder count".into(),
-        ));
+        return Err(MdfError::InvalidArgument(format!(
+            "expected {} columns for this group, got {}",
+            dt.encoders.len(),
+            columns.len()
+        )));
     }
     let rows = columns.first().map_or(0, ColumnData::len);
     for (index, (column, encoder)) in columns.iter().zip(&dt.encoders).enumerate() {

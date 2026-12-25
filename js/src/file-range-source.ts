@@ -21,6 +21,10 @@ export class FileRangeSource implements RangeSource {
         this.cachedSize = (await fh.stat()).size;
         return fh;
       });
+      // The file may be there at the next attempt.
+      this.handlePromise.catch(() => {
+        this.handlePromise = undefined;
+      });
     }
     return this.handlePromise;
   }
@@ -60,11 +64,11 @@ export class FileRangeSource implements RangeSource {
 
   /** Close the underlying file handle, if opened. */
   async close(): Promise<void> {
-    if (this.handlePromise) {
-      const fh = await this.handlePromise;
-      await fh.close();
-      this.handlePromise = undefined;
-    }
+    const pending = this.handlePromise;
+    this.handlePromise = undefined;
+    // One that failed to open has nothing to close.
+    const fh = await pending?.catch(() => undefined);
+    await fh?.close();
   }
 }
 

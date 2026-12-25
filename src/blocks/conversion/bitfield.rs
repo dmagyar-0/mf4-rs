@@ -1,3 +1,4 @@
+use super::logic::RAW_WORKS;
 use super::text::nested_at;
 use crate::blocks::common::{BlockHeader, read_string_block, slice_at};
 use crate::blocks::conversion::base::ConversionBlock;
@@ -24,6 +25,11 @@ pub fn apply_bitfield_text(
     let raw = match value {
         DecodedValue::UnsignedInteger(u) => u,
         DecodedValue::SignedInteger(i) => i as u64,
+        // `as` keeps the value: |v| < 2^63.
+        DecodedValue::Float(v) if v.fract() == 0.0 && v.abs() < 9.2e18 => v as i64 as u64,
+        DecodedValue::Float(v) if !v.is_nan() => {
+            return Err(MdfError::Unsupported(format!("the bits of {v} ({RAW_WORKS})")));
+        }
         _ => return Ok(value),
     };
 
@@ -73,14 +79,7 @@ pub fn apply_bitfield_text(
         // Fallback to legacy behavior if no resolved data (for backward compatibility)
         // Note: This should rarely be used now that we have deep resolution
         let Ok(header) = slice_at(file_data, link_addr, 24) else {
-            // If we can't access the data, try default conversion as last resort
-            if let Some(default_conversion) = block.get_default_conversion() {
-                let decoded_masked = default_conversion.apply_decoded(DecodedValue::UnsignedInteger(masked), &[])?;
-                if let DecodedValue::String(s) = decoded_masked {
-                    parts.push(s);
-                }
-            }
-            continue;
+            return Err(block.broken_reference(link_addr));
         };
 
         let hdr = BlockHeader::from_bytes(header)?;
@@ -92,7 +91,7 @@ pub fn apply_bitfield_text(
             continue;
         }
         if &hdr.id != "##CC" {
-            continue;
+            return Err(block.broken_reference(link_addr));
         }
 
         let nested = nested_at(file_data, link_addr)?;

@@ -50,6 +50,26 @@ export function wasmWindow(options: ReadWindow & { raw?: boolean }): ReadWindow 
   return out;
 }
 
+/** `data` as bytes: plain JavaScript may pass an `ArrayBuffer`; anything else would be read as no bytes. */
+export function asBytes(data: Uint8Array | ArrayBuffer): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  // Not `instanceof`: the buffer may come from another realm.
+  if (Object.prototype.toString.call(data) === "[object ArrayBuffer]") return new Uint8Array(data);
+  throw new TypeError("the data must be a Uint8Array");
+}
+
+/** The bytes of a whole file, for `fromBytes`. wasm cannot allocate 2 GiB at once. */
+export function wholeFile(data: Uint8Array | ArrayBuffer): Uint8Array {
+  const bytes = asBytes(data);
+  if (bytes.byteLength >= 2 ** 31) {
+    throw new RangeError(
+      `a file of ${bytes.byteLength} bytes is too large to open in memory (limit 2 GiB); ` +
+        "use MdfIndex.fromRangeSource, which reads only the parts it needs",
+    );
+  }
+  return bytes;
+}
+
 /**
  * Convert relative master times (seconds) to absolute nanoseconds since the
  * Unix epoch: `startTimeNs + round(t * 1e9)`.

@@ -102,7 +102,7 @@ The project includes simplified examples in the `examples/` directory:
 - `merge_files.rs` - Merging multiple MF4 files
 - `cut_file.rs` - Time-based file cutting
 - `visualize_layout.rs` - Dumping the block layout of a file
-- `column_oriented.rs` - Converting a file to the column-oriented MDF 4.20 layout
+- `column_oriented.rs` - Converting a file to the column-oriented MDF 4.20 layout (`cargo run --example column_oriented -- in.mf4 out.mf4`)
 - `wasm-smoke/` - Early browser smoke test of the WebAssembly build; use the package in `js/` instead
 
 Run them with:
@@ -197,7 +197,7 @@ Custom data sources (S3, caches, …) plug in through the `ByteRangeReader` trai
 
 A regular (row-oriented) MDF file interleaves every channel of a group record
 by record, so reading one signal over HTTP still downloads all of its group's
-data. `mf4_rs::column::to_column_oriented` rewrites any uncompressed MDF 4 file
+data. `mf4_rs::column::to_column_oriented` rewrites any MDF 4 file
 (sorted or unsorted) into a **column-oriented MDF 4.20** file built for
 single-signal cloud reads:
 
@@ -268,6 +268,8 @@ pip install mf4-rs
 # or
 uv pip install mf4-rs
 ```
+
+This installs `numpy` too. `Signal.to_series()` also needs `pandas`: `pip install "mf4-rs[pandas]"`.
 
 For development against a local checkout, use `maturin` (requires a Rust compiler):
 
@@ -349,7 +351,7 @@ See [`js/README.md`](js/README.md) for the full API, the writer, remote reads vi
 ## Performance
 
 `mf4-rs` is designed for high performance:
-- Use `write_records` for batch operations instead of multiple `write_record` calls
+- Use `write_columns` for bulk data instead of many `write_record` calls
 - Data blocks automatically split when they exceed 4MB to maintain performance
 - Memory-mapped file access minimizes memory usage for large files
 - Channel values are decoded lazily only when accessed
@@ -363,11 +365,15 @@ See [`js/README.md`](js/README.md) for the full API, the writer, remote reads vi
 - `memmap2` - Memory-mapped file I/O
 - `thiserror` - Error handling derive macros
 - `serde` / `serde_json` - JSON serialization for the index system
+- `miniz_oxide` - Compressed data blocks and attachments
+- `md-5` - Attachment checksums
 
 Optional feature flags:
 
 - `http` - HTTP range reader (`ureq` + vendored TLS) for `MdfIndex::from_url` and URL sources
-- `pyo3` - Python bindings (`pyo3`, `numpy`, `pyo3-stub-gen`; implies `http`)
+- `pyo3` - Python bindings (`pyo3`, `numpy`; implies `http`)
+- `abi3` - One Python wheel for all versions from 3.8 (implies `pyo3`)
+- `stubs` - Generates the Python type stubs (`pyo3-stub-gen`; implies `pyo3`)
 - `wasm` - WebAssembly bindings (`wasm-bindgen`, `js-sys`, `serde-wasm-bindgen`)
 
 ## Releases
@@ -375,9 +381,9 @@ Optional feature flags:
 Releases are fully automated. Every merge to `main` runs `.github/workflows/release.yml`, which:
 
 1. Reads commit messages since the last `v*` tag.
-2. Computes a SemVer bump from [Conventional Commits](https://www.conventionalcommits.org/) prefixes (`feat:` → minor, `fix:`/`perf:` → patch, `feat!:` / `BREAKING CHANGE:` → major; other types do not produce a release).
+2. Computes a SemVer bump from [Conventional Commits](https://www.conventionalcommits.org/) prefixes (`feat:` → minor, `fix:`/`perf:` → patch, `feat!:` or any other `<type>!:` → major; other types do not produce a release).
 3. Updates `Cargo.toml`, `pyproject.toml`, `Cargo.lock`, `js/package.json`, `js/package-lock.json`, and `CHANGELOG.md`, then tags `vX.Y.Z`.
-4. Builds wheels for Linux (x86_64, aarch64), macOS (x86_64, aarch64), and Windows (x64), plus an sdist, and publishes them to [PyPI](https://pypi.org/project/mf4-rs/) via OIDC trusted publishing.
+4. Builds wheels for Linux (x86_64, aarch64), macOS (aarch64), and Windows (x64), plus an sdist, and publishes them to [PyPI](https://pypi.org/project/mf4-rs/) via OIDC trusted publishing.
 5. Publishes the Rust crate to [crates.io](https://crates.io/crates/mf4-rs).
 6. Builds the WebAssembly bindings with `wasm-pack`, compiles and tests the TypeScript wrapper, and publishes the `mf4-rs` npm package.
 
@@ -385,12 +391,14 @@ PR titles are linted against the convention by `.github/workflows/pr-title.yml`.
 
 ### How PR titles map to version bumps
 
-| PR title prefix (or footer)                                       | Bump        | Example                                              |
+| PR title prefix                                                   | Bump        | Example                                              |
 |-------------------------------------------------------------------|-------------|------------------------------------------------------|
-| `feat!:` / `<type>!:` / body contains `BREAKING CHANGE:`          | **major**   | `feat!: drop Python 3.8 support`                     |
+| `feat!:` / `<type>!:`                                             | **major**   | `feat!: drop Python 3.8 support`                     |
 | `feat:`                                                           | **minor**   | `feat: add ##DZ block decompression for index reads` |
 | `fix:` / `perf:`                                                  | **patch**   | `fix: handle empty CHANGELOG.md on first release`    |
 | `chore:` / `docs:` / `refactor:` / `test:` / `ci:` / `build:` / `style:` | _no release_ | `docs: clarify VLSD record format`                   |
+
+A `BREAKING CHANGE:` line in a commit message counts as **major** too, but the text of a PR need not reach the squash commit. So mark a break with `!` in the title; the API compatibility check accepts nothing else.
 
 If multiple commits land between releases, the **highest** bump wins. Runs with no qualifying commits are a clean no-op — no tag is created and no artifacts are published, which is why the `chore(release): vX.Y.Z` commit pushed back by the workflow does not trigger another release.
 
@@ -398,13 +406,13 @@ If multiple commits land between releases, the **highest** bump wins. Runs with 
 
 Each successful release run publishes, in parallel, after the tag is pushed:
 
-- **PyPI**: `mf4-rs` wheels for Linux (x86_64, aarch64), macOS (x86_64 on 13, aarch64 on 14), and Windows (x64), plus an sdist. Authentication uses [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC) — no long-lived API token is stored. The `pypi` GitHub Actions environment gates this job.
+- **PyPI**: `mf4-rs` wheels for Linux (x86_64, aarch64), macOS (aarch64), and Windows (x64), plus an sdist. Authentication uses [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC) — no long-lived API token is stored. The `pypi` GitHub Actions environment gates this job.
 - **crates.io**: the `mf4-rs` Rust crate, gated by a `cargo publish --dry-run` step. Authentication uses the `CARGO_REGISTRY_TOKEN` repository secret.
 - **npm**: the `mf4-rs` TypeScript/WebAssembly package from `js/`. The publish runs the package's `prepublishOnly` script (wasm-pack build, TypeScript compile, full js test suite), so a failing build or test aborts the publish. Authentication uses [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers) (OIDC) — no long-lived token is stored, and npm attaches a provenance attestation automatically.
-- **GitHub Releases**: a release named `vX.Y.Z` whose body is the same changelog section appended to `CHANGELOG.md`.
+- **GitHub Releases**: a release named `vX.Y.Z` whose body is the same section added to `CHANGELOG.md`.
 
 ### Manual triggers and recovery
 
-- **Re-run a release**: the `Release` workflow accepts `workflow_dispatch`, so a maintainer can re-run it from the Actions tab. If the tag already exists, `bump-and-tag` will fail; in that case re-run only the `publish-pypi` / `publish-crates` / `publish-npm` jobs from the original run.
+- **Finish a failed release**: once the tag exists, use "Re-run failed jobs" on the original run. Starting the `Release` workflow by hand (`workflow_dispatch`) does nothing then, as there is no commit after the tag; it helps only when the run failed before the tag was pushed.
 - **Skip a release intentionally**: use a non-releasing prefix (`chore:`, `docs:`, `refactor:`, `test:`, `ci:`, `build:`, `style:`) for the PR title. The workflow will run, compute `bump=none`, and exit cleanly without creating a tag.
 - **First-time setup**: a PyPI Trusted Publisher entry for `mf4-rs` pointing at `dmagyar-0/mf4-rs` workflow `release.yml`, environment `pypi`; a `CARGO_REGISTRY_TOKEN` secret; an npm Trusted Publisher entry on the `mf4-rs` npm package (package **Settings → Trusted Publisher**: GitHub Actions, organization `dmagyar-0`, repository `mf4-rs`, workflow `release.yml`); and — if branch protection blocks `GITHUB_TOKEN` pushes to `main` — a `RELEASE_PAT` secret with `contents:write`. All are complete for this repo. Note that npm's Trusted Publisher settings live on the package page, so the package must exist first: bootstrap it once by publishing manually from a logged-in machine (`cd js && npm run build:wasm && npm run build && npm publish --access public`), then configure the Trusted Publisher — every subsequent release publishes tokenlessly from CI.

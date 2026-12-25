@@ -75,7 +75,7 @@
 //! remote master has a different record count is written without a time
 //! axis (noted in [`ColumnReport::skipped_channels`]).
 
-use crate::blocks::limits::CopyBudget;
+use crate::blocks::limits::{CopyBudget, MAX_COPY_DEPTH};
 use crate::parsing::record_stream::MAX_UNBACKED_RECORDS;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
@@ -661,6 +661,11 @@ where
     let mut dgs = Vec::new();
     let mut groups = Vec::new();
     let mut visited = HashSet::new();
+    // Groups that share data blocks each get a copy: limit what a small file
+    // can grow to.
+    let (mut end, mut copied) = (0u64, 0u64);
+    // Lists that several groups share are followed once.
+    let mut storages: HashMap<u64, Storage> = HashMap::new();
     let mut dg_addr = hd.links[0];
     while dg_addr != 0 {
         if !visited.insert(dg_addr) {
@@ -671,7 +676,23 @@ where
             return Err(err(format!("expected a ##DG block at {dg_addr:#x}")));
         }
         let dg_index = dgs.len();
-        let storage = collect_data_blocks(reader, dg.links[2])?;
+        let storage = match storages.get(&dg.links[2]) {
+            Some(storage) => storage.clone(),
+            None => {
+                let storage = collect_data_blocks(reader, dg.links[2])?;
+                storages.insert(dg.links[2], storage.clone());
+                storage
+            }
+        };
+        for (at, len) in storage.blocks.iter().chain(&storage.inval_blocks).map(SrcBlock::stored) {
+            end = end.max(at.saturating_add(len));
+            copied = copied.saturating_add(len);
+        }
+        if !CopyBudget::new(end).take(copied) {
+            return Err(MdfError::Unsupported(
+                "the channel groups share more data blocks than can be copied for each".into(),
+            ));
+        }
         let mut src_dg = SrcDg {
             rec_id_len: dg.data[0],
             comment: dg.links[3],
@@ -778,24 +799,11 @@ where
         dgs.push(src_dg);
         dg_addr = dg.links[0];
     }
-    // Groups that share data blocks each get a copy: limit what a small file
-    // can grow to.
-    let blocks = || {
-        dgs.iter()
-            .flat_map(|d| d.blocks.iter().chain(&d.inval_blocks))
-            .map(SrcBlock::stored)
-    };
-    let end = blocks().map(|(at, len)| at.saturating_add(len)).max().unwrap_or(0);
-    if !CopyBudget::new(end).take(blocks().fold(0, |n, (_, len)| n.saturating_add(len))) {
-        return Err(MdfError::Unsupported(
-            "the channel groups share more data blocks than can be copied for each".into(),
-        ));
-    }
     Ok(Source { hd, dgs, groups })
 }
 
 /// A data group's data blocks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Storage {
     blocks: Vec<SrcBlock>,
     list_data: bool,
@@ -1247,17 +1255,20 @@ fn stores_records(src: &Source, g: &SrcGroup) -> bool {
 /// Set the number of records of the groups that store no bytes per record:
 /// their cycle count, by the rule of `RawDataGroup::records`.
 fn count_unstored_records(src: &mut Source) {
+    // Most records of a group with data, by its remote master.
+    let mut users: HashMap<u64, u64> = HashMap::new();
+    for u in &src.groups {
+        if u.samples > 0 && !src.dgs[u.dg].blocks.is_empty() {
+            let most = users.entry(u.remote_master_link()).or_default();
+            *most = u.records.max(*most);
+        }
+    }
     for i in 0..src.groups.len() {
         let g = &src.groups[i];
         if g.is_vlsd_storage() || stores_records(src, g) {
             continue;
         }
-        let user = src
-            .groups
-            .iter()
-            .filter(|u| u.remote_master_link() == g.cg_addr && u.samples > 0 && !src.dgs[u.dg].blocks.is_empty())
-            .map(|u| u.records)
-            .max();
+        let user = users.get(&g.cg_addr).copied();
         let g = &mut src.groups[i];
         g.records = user.map_or(g.cycles, |records| g.cycles.min(records));
         g.backed = user.is_some();
@@ -1489,7 +1500,7 @@ where
     R: ByteRangeReader<Error = MdfError>,
 {
     // Time-sharing candidates: groups whose masters could be identical.
-    type Key = (u64, u8, u8, u8, u32, u64, u32, u64, Option<String>, bool, Vec<u8>);
+    type Key = (u64, u8, u8, u8, u32, u64, u32, u64, [Option<String>; 2], bool, Vec<u8>);
     let mut candidates: Vec<Vec<usize>> = Vec::new();
     if share_time {
         let mut by_key: HashMap<Key, Vec<usize>> = HashMap::new();
@@ -1505,8 +1516,12 @@ where
                 ch.bit_count,
                 ch.byte_len(),
                 ch.flags,
-                ch.links[4],                                        // same conversion block
-                read_string_block_via_reader(reader, ch.links[6])?, // same unit
+                ch.links[4], // same conversion block
+                [
+                    // same name and unit
+                    read_string_block_via_reader(reader, ch.links[2])?,
+                    read_string_block_via_reader(reader, ch.links[6])?,
+                ],
                 has_inval(grp, ch),
                 ch.data[..2].to_vec(),
             );
@@ -1704,6 +1719,10 @@ struct Copier {
     visiting: HashSet<u64>,
 }
 
+/// Position of `cc_cc_inverse` among a `##CC` block's links; the ones after it
+/// are its `cc_ref`s.
+const CC_INVERSE: usize = 3;
+
 impl Copier {
     fn copy<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64) -> Result<u64, MdfError>
     where
@@ -1712,7 +1731,27 @@ impl Copier {
         self.copy_inner(reader, buf, addr, 0)
     }
 
-    fn copy_inner<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64, depth: u32) -> Result<u64, MdfError>
+    /// Copy a channel's conversion. One that no reader can use is an error:
+    /// without the conversion the raw values would pass for physical ones.
+    fn copy_conversion<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64) -> Result<u64, MdfError>
+    where
+        R: ByteRangeReader<Error = MdfError>,
+    {
+        let copy = self.copy(reader, buf, addr)?;
+        if copy == 0 && addr != 0 {
+            let actual = read_header(reader, addr)?.id;
+            return Err(match actual.as_str() {
+                "##CC" => MdfError::ConversionChainCycle { address: addr },
+                _ => MdfError::BlockIDError {
+                    actual,
+                    expected: "##CC".into(),
+                },
+            });
+        }
+        Ok(copy)
+    }
+
+    fn copy_inner<R>(&mut self, reader: &mut R, buf: &mut MetaBuf, addr: u64, depth: usize) -> Result<u64, MdfError>
     where
         R: ByteRangeReader<Error = MdfError>,
     {
@@ -1722,10 +1761,20 @@ impl Copier {
         if let Some(&out) = self.memo.get(&addr) {
             return Ok(out);
         }
-        if depth > 64 || self.visiting.contains(&addr) {
-            return Err(MdfError::ConversionChainCycle { address: addr });
+        if depth > MAX_COPY_DEPTH {
+            return Err(MdfError::ConversionChainTooDeep {
+                max_depth: MAX_COPY_DEPTH,
+            });
         }
-        let mut blk = read_block(reader, addr)?;
+        if self.visiting.contains(&addr) {
+            return Ok(0);
+        }
+        // As for cut and merge, a link outside the file is dropped (or refused,
+        // by a conversion).
+        let mut blk = match read_block(reader, addr) {
+            Err(MdfError::TooShortBuffer { .. }) => return Ok(0),
+            block => block?,
+        };
         match &blk.id {
             b"##TX" | b"##MD" | b"##CC" | b"##SI" => {}
             // Chains (`next` links) are walked iteratively by the caller.
@@ -1739,15 +1788,41 @@ impl Copier {
         }
         self.visiting.insert(addr);
         self.count(addr, HDR + blk.links.len() as u64 * 8 + blk.data.len() as u64)?;
-        for l in blk.links.iter_mut() {
-            *l = self.copy_inner(reader, buf, *l, depth + 1)?;
+        let is_cc = &blk.id == b"##CC";
+        let mut inverse = 0;
+        for (i, l) in blk.links.iter_mut().enumerate() {
+            if is_cc && i == CC_INVERSE {
+                inverse = std::mem::take(l);
+                continue;
+            }
+            if is_cc && i > CC_INVERSE && self.visiting.contains(l) {
+                return Err(MdfError::ConversionChainCycle { address: *l });
+            }
+            let copy = self.copy_inner(reader, buf, *l, depth + 1)?;
+            if is_cc && i > CC_INVERSE && copy == 0 && *l != 0 {
+                return Err(MdfError::broken_reference(addr, *l));
+            }
+            *l = copy;
         }
         self.visiting.remove(&addr);
-        if &blk.id == b"##CC" {
+        if is_cc {
             insert_missing_cc_range(&mut blk.data);
         }
         let out = buf.alloc(&assemble(&blk.id, &blk.links, &blk.data));
         self.memo.insert(addr, out);
+        if inverse != 0 {
+            // Last, because the inverse may name this block as its own. No
+            // reader follows this link, so a broken one is dropped.
+            match self.copy_inner(reader, buf, inverse, depth + 1) {
+                Ok(copy) => buf.put(out + HDR + CC_INVERSE as u64 * 8, &copy.to_le_bytes()),
+                Err(
+                    MdfError::ConversionChainCycle { .. }
+                    | MdfError::ConversionChainTooDeep { .. }
+                    | MdfError::BlockLinkError(_),
+                ) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(out)
     }
 
@@ -1879,6 +1954,33 @@ struct Layout {
     file_size: u64,
 }
 
+/// Refuse channels that share so many bytes, each getting a copy, that a
+/// small file would make an output of any size. The smallest legal channel
+/// grows 8-fold: one bit becomes a byte.
+fn check_growth(src: &Source, placed: &[PlacedGroup]) -> Result<(), MdfError> {
+    let sum = |blocks: &[SrcBlock]| blocks.iter().fold(0u64, |n, b| n.saturating_add(b.len));
+    let mut source = src.dgs.iter().fold(0u64, |n, d| n.saturating_add(sum(&d.blocks)));
+    let (mut output, mut signals) = (0u64, HashSet::new());
+    for p in placed {
+        // A virtual channel's zeros have a limit of their own.
+        if src.groups[p.out.src_group].channels[p.out.channel].is_virtual() {
+            continue;
+        }
+        let bytes = p.out.records.saturating_mul(p.out.data_bytes as u64);
+        let signal = sum(&p.out.sd_blocks);
+        output = output.saturating_add(bytes).saturating_add(signal);
+        if p.out.sd_blocks.first().is_some_and(|b| signals.insert(b.data_offset)) {
+            source = source.saturating_add(signal);
+        }
+    }
+    if !CopyBudget::for_metadata(source.saturating_mul(16)).take(output) {
+        return Err(MdfError::Unsupported(
+            "the channels share more data than can be copied for each".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn build_layout<R>(
     reader: &mut R,
     src: &Source,
@@ -1928,13 +2030,13 @@ where
         for (slot, &l) in cg_links.iter_mut().zip(&[g.links[2], g.links[3], g.links[5]]) {
             *slot = copier.copy(reader, &mut meta, l)?;
         }
-        let mut cn_links = [0u64; 5];
-        for (slot, &l) in cn_links
-            .iter_mut()
-            .zip(&[ch.links[2], ch.links[3], ch.links[4], ch.links[6], ch.links[7]])
-        {
-            *slot = copier.copy(reader, &mut meta, l)?;
-        }
+        let cn_links = [
+            copier.copy(reader, &mut meta, ch.links[2])?,
+            copier.copy(reader, &mut meta, ch.links[3])?,
+            copier.copy_conversion(reader, &mut meta, ch.links[4])?,
+            copier.copy(reader, &mut meta, ch.links[6])?,
+            copier.copy(reader, &mut meta, ch.links[7])?,
+        ];
         metas.push(GroupMeta {
             dg_comment: copier.copy(reader, &mut meta, src.dgs[g.dg].comment)?,
             cg_links,
@@ -1965,6 +2067,8 @@ where
             }
         })
         .collect();
+
+    check_growth(src, &placed)?;
 
     // Structural blocks, in output order: DG, CG, CN (+ DL).
     struct Addrs {

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::blocks::channel_block::ChannelBlock;
+use crate::blocks::channel_block::{ChannelBlock, lenient_unit};
 use crate::blocks::common::read_string_block;
 use crate::blocks::conversion::ConversionBlock;
 use crate::error::MdfError;
@@ -90,9 +90,11 @@ impl<'a> Channel<'a> {
         read_string_block(self.mmap, self.block.name_addr)
     }
 
-    /// Retrieve the physical unit description.
+    /// Retrieve the physical unit description: the channel's own unit, else
+    /// the one its conversion states.
     pub fn unit(&self) -> Result<Option<String>, MdfError> {
-        read_string_block(self.mmap, self.block.unit_addr)
+        let unit = read_string_block(self.mmap, self.block.unit_address(self.mmap));
+        lenient_unit(self.block, unit)
     }
 
     /// Retrieve the channel comment if present.
@@ -288,6 +290,10 @@ impl PreparedChannel<'_> {
 
     /// The (converted) samples of records `[start, end)`.
     pub(crate) fn samples<T: Sample>(&self, start: u64, end: u64) -> Result<Vec<T>, MdfError> {
+        self.decode(&self.decoder, start, end)
+    }
+
+    fn decode<T: Sample>(&self, decoder: &RecordDecoder<'_>, start: u64, end: u64) -> Result<Vec<T>, MdfError> {
         let end = end.min(self.record_count());
         let mut out = Vec::with_capacity(end.saturating_sub(start).min(1 << 24) as usize);
         match &self.records {
@@ -295,14 +301,14 @@ impl PreparedChannel<'_> {
                 if !backed && end.saturating_sub(start) > MAX_UNBACKED_RECORDS {
                     return Err(unbacked_records_error(end - start));
                 }
-                self.decoder.decode_positions(start..end, &mut out)?;
+                decoder.decode_positions(start..end, &mut out)?;
             }
             Records::Fixed(sections) => {
-                sections.for_each_run(start, end, |run| self.decoder.decode_run(run, &mut out))?;
+                sections.for_each_run(start, end, |run| decoder.decode_run(run, &mut out))?;
             }
             Records::Vlsd(sections, stream) => sections.for_each(start, end, |record| {
-                out.push(match self.decoder.entry_offset(record)? {
-                    Some(offset) => self.decoder.decode_entry(&stream.entry(offset)?)?,
+                out.push(match decoder.entry_offset(record)? {
+                    Some(offset) => decoder.decode_entry(&stream.entry(offset)?)?,
                     None => T::from_value(None),
                 });
                 Ok(())
@@ -329,5 +335,12 @@ impl PreparedChannel<'_> {
     /// Physical `f64` value of record `i` (`NaN` past the end).
     pub(crate) fn value_at(&self, i: u64) -> Result<f64, MdfError> {
         Ok(self.samples(i, i + 1)?.first().copied().unwrap_or(f64::NAN))
+    }
+
+    /// [`value_at`](Self::value_at) for a search of the time axis: also when
+    /// the time is flagged as invalid.
+    pub(crate) fn time_at(&self, i: u64) -> Result<f64, MdfError> {
+        let times = self.decode(&self.decoder.for_times(), i, i + 1)?;
+        Ok(times.first().copied().unwrap_or(f64::NAN))
     }
 }

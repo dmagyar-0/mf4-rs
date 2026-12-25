@@ -1,6 +1,7 @@
 name: Rust API compatibility
 
-# Also runs when the title or body is edited: they mark a change as breaking.
+# Also runs when the title is edited: a `!` in it marks a change as breaking. A
+# footer in the PR body does not count, as it need not reach the squash commit.
 on:
   pull_request:
     branches: [main]
@@ -31,10 +32,9 @@ jobs:
       - name: Compare with the base branch
         env:
           TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [[ "$TITLE" =~ ^[a-z]+(\([^\)]*\))?!: ]] || grep -qiE '^BREAKING[ -]CHANGE:' <<< "$BODY"; then
+          if [[ "$TITLE" =~ ^[a-z]+(\([^\)]*\))?!: ]]; then
             echo "Marked as breaking: nothing to check."
             exit 0
           fi

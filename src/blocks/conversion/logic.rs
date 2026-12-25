@@ -4,13 +4,18 @@ use crate::blocks::conversion::types::ConversionType;
 use crate::error::MdfError;
 use crate::value::DecodedValue;
 
+/// What an error about a conversion adds. (`read` with `raw` still needs the
+/// conversion of the time axis.)
+pub(super) const RAW_WORKS: &str = "`values` with the option `raw` still works";
+
 impl ConversionBlock {
     /// Applies the conversion formula to a decoded channel value.
     ///
     /// Depending on the conversion type, this method either returns a numeric value
     /// (wrapped as DecodedValue::Float) or a character string (wrapped as DecodedValue::String).
-    /// For non-numeric conversions such as Algebraic or Table look-ups, placeholder implementations
-    /// are provided and can be extended later.
+    /// A conversion that cannot be applied (an unknown type, a formula that cannot be evaluated,
+    /// missing coefficients, a broken reference) is an error: the raw value is never returned in place of the
+    /// physical one.
     ///
     /// # Parameters
     /// * `value`: The already-decoded channel value (as DecodedValue).
@@ -31,7 +36,25 @@ impl ConversionBlock {
             ConversionType::TextToValue => text::apply_text_to_value(self, value, file_data),
             ConversionType::TextToText => text::apply_text_to_text(self, value, file_data),
             ConversionType::BitfieldText => bitfield::apply_bitfield_text(self, value, file_data),
-            ConversionType::Unknown(_) => Ok(value),
+            ConversionType::Unknown(kind) => {
+                Err(MdfError::Unsupported(format!("conversion type {kind} ({RAW_WORKS})")))
+            }
         }
+    }
+
+    /// The error for a reference at `link` that is no text or conversion.
+    pub(super) fn broken_reference(&self, link: u64) -> MdfError {
+        MdfError::InvalidFile(format!(
+            "the {:?} conversion refers to {link:#x}, where there is no text or conversion ({RAW_WORKS})",
+            self.cc_type
+        ))
+    }
+
+    /// The error for a conversion that lacks what its type needs.
+    pub(super) fn incomplete(&self) -> MdfError {
+        MdfError::InvalidFile(format!(
+            "the {:?} conversion has no usable parameters ({RAW_WORKS})",
+            self.cc_type
+        ))
     }
 }

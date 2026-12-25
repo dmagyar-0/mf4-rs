@@ -18,7 +18,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | **File header timestamp** | Set to current time by `init_mdf_file` (override with `set_start_time`) | Sets to current time at file creation |
 | **File history (`##FH`)** | One entry per write (`<TX>created</TX>`, `tool_id`/`tool_vendor` `mf4-rs`, `tool_version` = crate version); cut / merge keep the source history and add an entry | Writes `##FH` block with tool info |
 | **Metadata blocks (`##MD`)** | Only the `##FH` history comment (group comments are `##TX`) | Writes XML `##MD` blocks for group comments |
-| **File size** | ~2.5x smaller for equivalent data (fewer metadata blocks, 32-bit floats) | Larger due to 64-bit types, extra channels, and metadata |
+| **File size** | About equal for the same channels and types | About equal |
 | **Program ID** | `mf4-rs` | `amdf8.7.` |
 
 ## Feature Comparison
@@ -31,7 +31,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | Array channels (`##CA`) | Read: CN-template fixed-size arrays as element channels `Name[i][j]` (no writing; CG/DG templates, dynamic sizes and nested compositions unsupported) | Full read/write, arrays as n-D samples |
 | MDF 4.2 `##LD`/`##DV`/`##DI` | Read (`Mdf`, `MdfIndex`, cut) and written by `to_column_oriented` for columns with invalid samples | ≥ 8.8.0: cannot parse `##LD`; ≤ 8.7.2: reads `##LD`, but `##LD`+`##DI` only for 1-byte values |
 | Conversions | All 12 types implemented, chained resolution | All types, same spec coverage |
-| Algebraic formulas | Operators and common functions; the remainder keeps the sign of the dividend (`-1 % 3` = -1) | More functions; the remainder keeps the sign of the divisor (`-1 % 3` = 2) |
+| Algebraic formulas | Operators and common functions, no comparisons or `where`; reading a formula that cannot be evaluated is an error (`raw` reads work); the remainder keeps the sign of the dividend (`-1 % 3` = -1) | More functions; the remainder keeps the sign of the divisor (`-1 % 3` = 2) |
 | Bus logging (CAN/LIN/FlexRay) | No bus-specific support | Full bus extraction and decoding |
 | Attachments | Read embedded (incl. compressed, MD5-checked) and list external ones; write embedded (`add_attachment`); kept by cut/merge/column conversion | Read/write embedded and referenced files |
 | Events/triggers | Not supported | Full support |

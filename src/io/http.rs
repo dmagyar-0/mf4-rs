@@ -27,7 +27,7 @@ pub struct HttpRangeReader {
 impl std::fmt::Debug for HttpRangeReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpRangeReader")
-            .field("url", &self.url)
+            .field("url", &shown_url(&self.url))
             .field("requests", &self.request_count)
             .finish_non_exhaustive()
     }
@@ -91,7 +91,7 @@ impl HttpRangeReader {
         self.request_count += 1;
         let (agent, url) = (&self.agent, self.url.as_str());
         with_retries(|| {
-            let response = agent.get(url).call().map_err(classify_call_error)?;
+            let response = get(agent, url, None)?;
             let mut body = Vec::new();
             response
                 .into_reader()
@@ -112,21 +112,11 @@ impl HttpRangeReader {
         use std::io::Read;
 
         let (agent, url) = (&self.agent, self.url.as_str());
-        let resp = with_retries(|| {
-            agent
-                .get(url)
-                .set("Range", "bytes=0-0")
-                .call()
-                .map_err(classify_call_error)
-        })?;
+        let resp = with_retries(|| get(agent, url, Some("bytes=0-0")))?;
         self.request_count += 1;
 
         // Preferred: total size from the Content-Range header of a 206 response.
-        let total = resp
-            .header("Content-Range")
-            .and_then(|cr| cr.rsplit('/').next().map(|s| s.trim().to_string()))
-            .filter(|s| s != "*")
-            .and_then(|s| s.parse::<u64>().ok());
+        let total = content_range_total(resp.header("Content-Range"));
 
         // Fallback: a server that ignores the Range header replies 200 with the
         // full body, in which case Content-Length is the total size. Drain the
@@ -137,7 +127,13 @@ impl HttpRangeReader {
         let _ = resp.into_reader().take(1).read_to_end(&mut sink);
 
         if let Some(len) = total {
-            Ok(len)
+            // Limits on memory grow with the file size, so it must be possible.
+            match len {
+                0..=MAX_RESOURCE_SIZE => Ok(len),
+                _ => Err(MdfError::http(format!(
+                    "size probe: the server claims a size of {len} bytes"
+                ))),
+            }
         } else if status == 200 {
             content_length.ok_or_else(|| MdfError::http("size probe: server ignored Range and sent no Content-Length"))
         } else {
@@ -168,6 +164,77 @@ impl ByteRangeReader for HttpRangeReader {
 /// [`HttpRangeReader::read_ranges_parallel`].
 #[cfg(feature = "http")]
 const MAX_PARALLEL_REQUESTS: usize = 8;
+
+/// Largest size a server may claim for a file (1 EiB).
+#[cfg(feature = "http")]
+const MAX_RESOURCE_SIZE: u64 = 1 << 60;
+
+/// Redirects followed for one request.
+#[cfg(feature = "http")]
+const MAX_REDIRECTS: usize = 4;
+
+/// `url` for messages: without query, fragment and user info, which may hold
+/// credentials (a presigned URL's signature is its query).
+#[cfg(feature = "http")]
+fn shown_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            format!("{scheme}://{}{path}", host.rsplit('@').next().unwrap_or_default())
+        }
+        None => url.to_string(),
+    }
+}
+
+/// `GET url`, for the bytes `range` if given. Redirects are followed here:
+/// ureq panics at one that names no host (`file:///x`).
+#[cfg(feature = "http")]
+fn send(agent: &ureq::Agent, url: &str, range: Option<&str>) -> Result<ureq::Response, HttpFailure> {
+    let mut target = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let mut request = agent.get(&target);
+        if let Some(range) = range {
+            request = request.set("Range", range);
+        }
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(416, response)) => return Ok(response),
+            Err(e) => return Err(classify_call_error(e, &target)),
+        };
+        let location = match response.status() {
+            301 | 302 | 303 | 307 | 308 => response.header("Location"),
+            _ => None,
+        };
+        let Some(location) = location else {
+            return Ok(response);
+        };
+        let next = url::Url::parse(&target).and_then(|base| base.join(location));
+        target = match next {
+            Ok(next) if matches!(next.scheme(), "http" | "https") && next.has_host() => next.to_string(),
+            _ => {
+                return Err(HttpFailure::Fatal(MdfError::http(format!(
+                    "{} redirects to an unusable address: {}",
+                    shown_url(&target),
+                    shown_url(location)
+                ))));
+            }
+        };
+    }
+    Err(HttpFailure::Fatal(MdfError::http(format!(
+        "too many redirects from {}",
+        shown_url(url)
+    ))))
+}
+
+/// [`send`], with a range past the end of the file (`416`) as an error.
+#[cfg(feature = "http")]
+fn get(agent: &ureq::Agent, url: &str, range: Option<&str>) -> Result<ureq::Response, HttpFailure> {
+    match send(agent, url, range)? {
+        response if response.status() == 416 => Err(HttpFailure::Fatal(MdfError::http_status(416, &shown_url(url)))),
+        response => Ok(response),
+    }
+}
 
 /// The process-wide HTTP agent shared by every [`HttpRangeReader`].
 ///
@@ -201,6 +268,7 @@ fn shared_http_agent() -> Result<ureq::Agent, MdfError> {
         .max_idle_connections_per_host(MAX_PARALLEL_REQUESTS)
         // Without a read timeout a stalled connection would block a read
         // (and the Python caller) forever; a timed-out attempt is retried.
+        .redirects(0) // see `send`
         .timeout_connect(HTTP_CONNECT_TIMEOUT)
         .timeout_read(HTTP_READ_TIMEOUT)
         .timeout_write(HTTP_READ_TIMEOUT)
@@ -261,19 +329,29 @@ fn retry_after(resp: &ureq::Response) -> Option<std::time::Duration> {
 /// Classify a failed `call()`: connection/IO errors and transient statuses
 /// are retried; every other status and transport error is final.
 #[cfg(feature = "http")]
-fn classify_call_error(error: ureq::Error) -> HttpFailure {
+fn classify_call_error(error: ureq::Error, url: &str) -> HttpFailure {
+    let url = shown_url(url);
     match error {
         ureq::Error::Status(status, resp) if is_transient_status(status) => {
             let after = retry_after(&resp);
-            HttpFailure::Transient(MdfError::http_status(status), after)
+            HttpFailure::Transient(MdfError::http_status(status, &url), after)
         }
-        ureq::Error::Status(status, _) => HttpFailure::Fatal(MdfError::http_status(status)),
+        ureq::Error::Status(status, _) => HttpFailure::Fatal(MdfError::http_status(status, &url)),
         ureq::Error::Transport(transport) => {
             let kind = transport.kind();
+            // The text of `transport` itself holds the whole URL.
+            let mut message = format!("HTTP request failed: {url}: {kind}");
+            if let Some(detail) = transport.message() {
+                message += &format!(": {detail}");
+            }
+            if let Some(cause) = std::error::Error::source(&transport) {
+                message += &format!(": {cause}");
+            }
+            let hidden = Some(url.as_str()) != transport.url().map(|u| u.as_str());
             let error = MdfError::Http {
-                message: format!("HTTP request failed: {transport}"),
+                message,
                 status: None,
-                source: Some(Box::new(transport)),
+                source: (!hidden).then(|| Box::new(transport) as _),
             };
             // A dropped or refused connection is worth another try; a bad
             // URL, an unknown host or a proxy misconfiguration is not.
@@ -346,13 +424,21 @@ fn http_get_range(
     length: u64,
     expected_size: Option<u64>,
 ) -> Result<Vec<u8>, MdfError> {
-    if length == 0 {
-        return Ok(Vec::new());
+    let mut bytes = Vec::new();
+    // A server may send fewer bytes than asked for: ask for the rest.
+    while (bytes.len() as u64) < length {
+        let done = bytes.len() as u64;
+        let part = with_retries(|| http_get_range_once(agent, url, offset + done, length - done, expected_size))?;
+        if bytes.is_empty() {
+            bytes = part;
+        } else {
+            bytes.extend_from_slice(&part);
+        }
     }
-    with_retries(|| http_get_range_once(agent, url, offset, length, expected_size))
+    Ok(bytes)
 }
 
-/// A single attempt of [`http_get_range`].
+/// A single attempt of [`http_get_range`]: at least the first of its bytes.
 #[cfg(feature = "http")]
 fn http_get_range_once(
     agent: &ureq::Agent,
@@ -365,26 +451,25 @@ fn http_get_range_once(
     use std::io::Read;
 
     let range_header = format!("bytes={}-{}", offset, offset + length - 1);
-    let resp = match agent.get(url).set("Range", &range_header).call() {
-        Ok(resp) => resp,
-        // 416: the range starts past the end of the resource. Its
-        // `Content-Range: bytes */<size>` tells whether the file shrank.
-        Err(ureq::Error::Status(416, resp)) => {
-            let total = content_range_total(resp.header("Content-Range"));
-            if let (Some(expected), Some(actual)) = (expected_size, total) {
-                check_resource_size(url, expected, actual).map_err(Fatal)?;
-            }
-            return Err(Fatal(MdfError::http(format!(
-                "HTTP range {offset}..{} is past the end of {url}{}",
-                offset + length,
-                total.map(|t| format!(" ({t} bytes)")).unwrap_or_default()
-            ))));
-        }
-        Err(e) => return Err(classify_call_error(e)),
-    };
-    if let (Some(expected), Some(actual)) = (expected_size, content_range_total(resp.header("Content-Range"))) {
-        check_resource_size(url, expected, actual).map_err(Fatal)?;
+    let resp = send(agent, url, Some(&range_header))?;
+    let total = content_range_total(resp.header("Content-Range"));
+    if let (Some(expected), Some(actual)) = (expected_size, total) {
+        check_resource_size(&shown_url(url), expected, actual).map_err(Fatal)?;
     }
+    // 416: the range starts past the end of the resource.
+    if resp.status() == 416 {
+        return Err(Fatal(MdfError::Http {
+            message: format!(
+                "HTTP range {offset}..{} is past the end of {}{}",
+                offset + length,
+                shown_url(url),
+                total.map(|t| format!(" ({t} bytes)")).unwrap_or_default()
+            ),
+            status: Some(416),
+            source: None,
+        }));
+    }
+    let mut length = length;
     // A 206 must carry exactly the requested range: a proxy or a shared
     // connection that answers with other bytes of the right length would
     // otherwise be decoded silently.
@@ -392,11 +477,15 @@ fn http_get_range_once(
         && let Some((start, end)) = content_range_span(resp.header("Content-Range"))
     {
         let want_end = offset + length - 1;
-        // (A shorter range at end-of-file is caught by the short-body check below.)
+        // (A shorter range that reaches the end of the file is caught by the
+        // short-body check below.)
         if start != offset || end > want_end {
             return Err(Fatal(MdfError::http(format!(
                 "HTTP server returned bytes {start}-{end} for requested range {offset}-{want_end}"
             ))));
+        }
+        if (start..want_end).contains(&end) && total.is_some_and(|total| end + 1 < total) {
+            length = end - start + 1;
         }
     }
 
@@ -411,9 +500,9 @@ fn http_get_range_once(
         200 => {
             if offset != 0 {
                 return Err(Fatal(MdfError::http(format!(
-                    "HTTP server ignored Range request (status 200) for offset {}; \
-                     refusing to return bytes from the wrong position",
-                    offset
+                    "HTTP server ignored Range request (status 200) for offset {offset}; \
+                     refusing to return bytes from the wrong position. \
+                     `Mdf::from_url` downloads the whole file and needs no range requests"
                 ))));
             }
         }
@@ -466,7 +555,8 @@ mod http_header_tests {
 
 #[cfg(all(test, feature = "http"))]
 mod http_retry_tests {
-    use super::{ByteRangeReader, HttpRangeReader};
+    use super::{ByteRangeReader, HttpRangeReader, shown_url};
+    use crate::io::CachingRangeReader;
     use std::collections::VecDeque;
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -478,10 +568,12 @@ mod http_retry_tests {
     const MISSING: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
     /// Serve `script` (one response per connection) and count requests.
-    fn serve(script: &[&'static str]) -> (String, Arc<AtomicU64>) {
+    fn serve(script: &[&str]) -> (String, Arc<AtomicU64>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/file.mf4", listener.local_addr().unwrap());
-        let script = Arc::new(Mutex::new(script.iter().copied().collect::<VecDeque<_>>()));
+        let script = Arc::new(Mutex::new(
+            script.iter().map(|s| s.to_string()).collect::<VecDeque<_>>(),
+        ));
         let count = Arc::new(AtomicU64::new(0));
         let served = count.clone();
         std::thread::spawn(move || {
@@ -493,7 +585,7 @@ mod http_retry_tests {
                     head.push(byte[0]);
                 }
                 served.fetch_add(1, Ordering::SeqCst);
-                let response = script.lock().unwrap().pop_front().unwrap_or(MISSING);
+                let response = script.lock().unwrap().pop_front().unwrap_or(MISSING.to_string());
                 let _ = stream.write_all(response.as_bytes());
             }
         });
@@ -521,6 +613,67 @@ mod http_retry_tests {
             "{error}"
         );
         assert_eq!(count.load(Ordering::SeqCst), 4);
+    }
+
+    fn redirect(location: &str) -> String {
+        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    #[test]
+    fn redirects_are_followed_with_the_range() {
+        let (target, _) = serve(&[OK]);
+        let (url, count) = serve(&[&redirect("/other?x=1"), &redirect(&target)]);
+        let bytes = HttpRangeReader::new(url).unwrap().read_range(0, 4).unwrap();
+        assert_eq!(bytes, b"abcd");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn unusable_redirects_are_errors() {
+        for location in ["file:///etc/passwd", "data:abc", "http://", "/again"] {
+            let (url, _) = serve(&[redirect(location).as_str(); 10]);
+            let mut reader = HttpRangeReader::new(url).unwrap();
+            assert!(reader.read_range(0, 4).is_err(), "{location}");
+            assert!(reader.probe_size().is_err(), "{location}");
+        }
+    }
+
+    #[test]
+    fn a_shorter_answer_is_completed() {
+        let rest = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/10\r\nContent-Length: 2\r\n\
+                    Connection: close\r\n\r\nef";
+        let (url, _) = serve(&[OK, rest]);
+        let bytes = HttpRangeReader::new(url).unwrap().read_range(0, 6).unwrap();
+        assert_eq!(bytes, b"abcdef");
+    }
+
+    #[test]
+    fn an_impossible_size_is_refused() {
+        let huge = OK.replace("/10", "/18446744073709551614");
+        let (url, _) = serve(&[&huge]);
+        assert!(HttpRangeReader::new(url).unwrap().probe_size().is_err());
+    }
+
+    #[test]
+    fn a_refused_read_is_not_tried_with_fewer_bytes() {
+        let (url, count) = serve(&[MISSING, OK]);
+        let mut cached = CachingRangeReader::new(HttpRangeReader::new(url).unwrap());
+        assert!(cached.read_range(0, 4).is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn messages_hide_credentials() {
+        assert_eq!(shown_url("https://u:p@h:1/a@b?s=SECRET#f"), "https://h:1/a@b");
+        assert_eq!(shown_url("https://u:p@h?SECRET"), "https://h");
+        let (url, _) = serve(&[MISSING]);
+        for url in [format!("{url}?s=SECRET"), "http://u:SECRET@127.0.0.1:1/a?SECRET".into()] {
+            let mut reader = HttpRangeReader::new(url).unwrap();
+            assert!(!format!("{reader:?}").contains("SECRET"));
+            let error = reader.probe_size().unwrap_err();
+            assert!(!format!("{error:?} {error}").contains("SECRET"), "{error:?}");
+            assert!(error.to_string().contains("127.0.0.1"), "{error}");
+        }
     }
 
     #[test]

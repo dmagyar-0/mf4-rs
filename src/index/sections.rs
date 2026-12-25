@@ -756,7 +756,8 @@ impl MdfIndex {
 
     fn confirmed(&self, group: &IndexedChannelGroup, records: u64) -> bool {
         let blocks = &group.data_blocks;
-        if blocks.iter().any(|b| b.size_in(self.file_size) < b.size) {
+        // Without a file size, nothing says that the blocks exist.
+        if self.file_size == 0 || blocks.iter().any(|b| b.size_in(self.file_size) < b.size) {
             return false; // The file was cut off: the length is only a claim.
         }
         let stored = blocks.iter().fold(0u64, |n, b| n.saturating_add(b.size));
@@ -854,11 +855,7 @@ mod list_data_tests {
     fn a_probe_inside_a_block_records_header_and_data_in_one_pass() {
         use crate::fragments::{FragmentStore, RecordingRangeReader};
         let store = FragmentStore::new();
-        let mut reader = RecordingRangeReader {
-            store: &store,
-            misses: Vec::new(),
-            whole_request: false,
-        };
+        let mut reader = RecordingRangeReader::new(&store, false, 0);
         let result =
             MdfIndex::for_each_window_section(&mut reader, &one_block(), 8, 10, 1, super::BlockCheck::ANY, |_| Ok(()));
         assert!(result.is_err());

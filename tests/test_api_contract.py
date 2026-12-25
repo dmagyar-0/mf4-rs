@@ -13,6 +13,7 @@ Run with: ``python tests/test_api_contract.py`` (exits 0 if ``mf4_rs`` or
 numpy are not installed).
 """
 
+import inspect
 import json
 import os
 import sys
@@ -70,10 +71,25 @@ def test_class_members():
 
 
 def test_type_fields():
-    for name in ("Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo", "SourceInfo"):
+    for name in ("Signal", "GroupInfo", "ChannelInfo", "AttachmentInfo", "SourceInfo", "ColumnReport"):
         spec = CONTRACT["types"][name]
         expected = set(spec["fields"]) | set(spec["methods"][LANG])
         assert public(getattr(mf4_rs, name)) == expected, name
+
+
+def test_option_keywords():
+    def keywords(function, positional):
+        names = list(inspect.signature(function).parameters)
+        assert names[: len(positional)] == positional, names
+        return set(names[len(positional) :])
+
+    options = set(CONTRACT["types"]["ReadOptions"]["fields"])
+    for cls in (mf4_rs.Mdf, mf4_rs.MdfIndex):
+        assert keywords(cls.read, ["self", "name"]) == options
+        assert keywords(cls.values, ["self", "name"]) == options
+        assert keywords(cls.read_many, ["self", "names"]) == options
+    column = set(CONTRACT["types"]["ColumnOptions"]["fields"])
+    assert keywords(mf4_rs.to_column_oriented, ["input_path", "output_path"]) == column
 
 
 def test_exceptions():

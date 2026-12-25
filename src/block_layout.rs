@@ -94,7 +94,7 @@ impl FileLayout {
     /// Build a layout by reading an MDF file from disk into memory.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(path: &str) -> Result<Self, MdfError> {
-        let data = fs::read(path)?;
+        let data = fs::read(path).map_err(|e| MdfError::at_path(e, "open", path))?;
         Self::from_bytes(&data)
     }
 
@@ -328,6 +328,26 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
+    fn push(
+        &mut self,
+        offset: u64,
+        size: u64,
+        block_type: impl Into<String>,
+        description: String,
+        links: Vec<LinkInfo>,
+        extra: Option<String>,
+    ) {
+        self.blocks.push(BlockInfo {
+            offset,
+            end_offset: offset.saturating_add(size),
+            size,
+            block_type: block_type.into(),
+            description,
+            links,
+            extra,
+        });
+    }
+
     fn new(data: &'a [u8]) -> Self {
         Self {
             data,
@@ -407,18 +427,17 @@ impl<'a> Walker<'a> {
             self.make_link("first_event_addr", hd.first_event_addr),
             self.make_link("comment_addr", hd.comment_addr),
         ];
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(104),
-            size: 104,
-            block_type: "##HD".to_string(),
-            description: format!("Header Block (abs_time={} ns, tz={} min)", hd.abs_time, hd.tz_offset),
+            104,
+            "##HD",
+            format!("Header Block (abs_time={} ns, tz={} min)", hd.abs_time, hd.tz_offset),
             links,
-            extra: Some(format!(
+            Some(format!(
                 "flags=0x{:02x}, time_flags=0x{:02x}, time_quality=0x{:02x}",
                 hd.flags, hd.time_flags, hd.time_quality
             )),
-        });
+        );
 
         // Comment and history before data groups, so blocks appear in file order.
         self.walk_text_like(hd.comment_addr)?;
@@ -457,21 +476,20 @@ impl<'a> Walker<'a> {
         }
         self.bytes_at(offset, size)?;
         self.visited.insert(offset);
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##FH".to_string(),
-            description: format!("File History (time={} ns)", fh.time_ns),
-            links: vec![
+            "##FH",
+            format!("File History (time={} ns)", fh.time_ns),
+            vec![
                 self.make_link("next_fh_addr", fh.next_fh_addr),
                 self.make_link("comment_addr", fh.comment_addr),
             ],
-            extra: Some(format!(
+            Some(format!(
                 "tz={} min, dst={} min, time_flags=0x{:02x}",
                 fh.tz_offset_min, fh.dst_offset_min, fh.time_flags
             )),
-        });
+        );
         self.walk_text_like(fh.comment_addr)?;
         Ok(fh.next_fh_addr)
     }
@@ -492,12 +510,11 @@ impl<'a> Walker<'a> {
         let name = read_text_at(self.data, at.file_name_addr).unwrap_or_default();
         let index = self.at_counter;
         self.at_counter += 1;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##AT".to_string(),
-            description: format!(
+            "##AT",
+            format!(
                 "Attachment #{} '{}' ({}{}, {} bytes)",
                 index,
                 name,
@@ -506,8 +523,8 @@ impl<'a> Walker<'a> {
                 at.original_size
             ),
             links,
-            extra: Some(format!("flags=0x{:04x}, embedded_size={}", at.flags, at.embedded_size)),
-        });
+            Some(format!("flags=0x{:04x}, embedded_size={}", at.flags, at.embedded_size)),
+        );
         self.walk_text_like(at.file_name_addr)?;
         self.walk_text_like(at.mime_type_addr)?;
         self.walk_text_like(at.comment_addr)?;
@@ -530,15 +547,14 @@ impl<'a> Walker<'a> {
 
         let index = self.dg_counter;
         self.dg_counter += 1;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##DG".to_string(),
-            description: format!("Data Group #{} (record_id_len={})", index, dg.record_id_len),
+            "##DG",
+            format!("Data Group #{} (record_id_len={})", index, dg.record_id_len),
             links,
-            extra: None,
-        });
+            None,
+        );
 
         self.walk_text_like(dg.comment_addr)?;
 
@@ -594,18 +610,17 @@ impl<'a> Walker<'a> {
 
         let index = self.cg_counter;
         self.cg_counter += 1;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##CG".to_string(),
-            description: format!(
+            "##CG",
+            format!(
                 "Channel Group #{} (cycles={}, record={}B = {}B data + {}B inval + {}B record_id)",
                 index, cg.cycles_nr, record_size, cg.samples_byte_nr, cg.invalidation_bytes_nr, record_id_len
             ),
             links,
-            extra: Some(format!("flags=0x{:04x}, record_id={}", cg.flags, cg.record_id)),
-        });
+            Some(format!("flags=0x{:04x}, record_id={}", cg.flags, cg.record_id)),
+        );
 
         self.walk_text_like(cg.acq_name_addr)?;
         self.walk_source(cg.acq_source_addr)?;
@@ -656,21 +671,20 @@ impl<'a> Walker<'a> {
 
         let index = self.cn_counter;
         self.cn_counter += 1;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##CN".to_string(),
-            description: format!(
+            "##CN",
+            format!(
                 "Channel #{} '{}' (ch_type={}, sync={}, dtype={:?}, {}b @ byte={} bit={})",
                 index, name, cn.channel_type, cn.sync_type, cn.data_type, cn.bit_count, cn.byte_offset, cn.bit_offset
             ),
             links,
-            extra: Some(format!(
+            Some(format!(
                 "flags=0x{:08x}, pos_invalidation_bit={}, precision={}",
                 cn.flags, cn.pos_invalidation_bit, cn.precision
             )),
-        });
+        );
 
         self.walk_text_like(cn.name_addr)?;
         if self.peek_id(cn.component_addr).as_deref() == Some("##CA") {
@@ -696,7 +710,25 @@ impl<'a> Walker<'a> {
         if !self.visited.insert(offset) {
             return Ok(());
         }
-        let cc = ConversionBlock::from_bytes(self.bytes_at(offset, 24)?)?;
+        // One that cannot be parsed is listed with its error, and what it
+        // refers to shows up as gaps.
+        let bytes = self.bytes_at(offset, 24)?;
+        let header = BlockHeader::from_bytes(bytes)?;
+        let cc = match ConversionBlock::from_bytes(bytes) {
+            Err(e) if header.id == "##CC" => {
+                let size = header.block_len.clamp(24, bytes.len() as u64);
+                self.push(
+                    offset,
+                    size,
+                    header.id,
+                    format!("Conversion (damaged: {e})"),
+                    Vec::new(),
+                    None,
+                );
+                return Ok(());
+            }
+            parsed => parsed?,
+        };
         let size = cc.header.block_len;
 
         let mut links = vec![
@@ -714,15 +746,14 @@ impl<'a> Walker<'a> {
             cc.cc_val_count, cc.cc_ref_count, cc.cc_flags
         );
 
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##CC".to_string(),
-            description: format!("Conversion ({:?})", cc.cc_type),
+            "##CC",
+            format!("Conversion ({:?})", cc.cc_type),
             links,
-            extra: Some(extra),
-        });
+            Some(extra),
+        );
 
         self.walk_text_like(cc.cc_tx_name.unwrap_or(0))?;
         self.walk_text_like(cc.cc_md_unit.unwrap_or(0))?;
@@ -760,23 +791,22 @@ impl<'a> Walker<'a> {
             links.push(self.make_link(&format!("ca_link[{}]", i + 1), *l));
         }
         let dims: Vec<String> = ca.dim_sizes.iter().map(|d| d.to_string()).collect();
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##CA".to_string(),
-            description: format!(
+            "##CA",
+            format!(
                 "Channel array [{}] (ca_type={}, storage={})",
                 dims.join("x"),
                 ca.array_type,
                 ca.storage
             ),
             links,
-            extra: Some(format!(
+            Some(format!(
                 "ca_flags=0x{:08x}, byte_offset_base={}, inval_bit_pos_base={}",
                 ca.flags, ca.byte_offset_base, ca.inval_bit_pos_base
             )),
-        });
+        );
         if self.peek_id(ca.composition_addr).as_deref() == Some("##CA") {
             self.nested(|w| w.walk_array(ca.composition_addr))?;
         }
@@ -806,18 +836,17 @@ impl<'a> Walker<'a> {
             self.make_link("path_addr", si.path_addr),
             self.make_link("comment_addr", si.comment_addr),
         ];
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##SI".to_string(),
-            description: format!(
+            "##SI",
+            format!(
                 "Source (type={}, bus_type={}, flags=0x{:02x})",
                 si.source_type, si.bus_type, si.flags
             ),
             links,
-            extra: None,
-        });
+            None,
+        );
 
         self.walk_text_like(si.name_addr)?;
         self.walk_text_like(si.path_addr)?;
@@ -840,41 +869,38 @@ impl<'a> Walker<'a> {
             "##TX" => {
                 let tx = TextBlock::from_bytes(block)?;
                 let preview = preview_string(&tx.text, 48);
-                self.blocks.push(BlockInfo {
+                self.push(
                     offset,
-                    end_offset: offset.saturating_add(header.block_len),
-                    size: header.block_len,
-                    block_type: "##TX".to_string(),
-                    description: format!("Text: \"{}\" ({} chars)", preview, tx.text.chars().count()),
-                    links: Vec::new(),
-                    extra: None,
-                });
+                    header.block_len,
+                    "##TX",
+                    format!("Text: \"{}\" ({} chars)", preview, tx.text.chars().count()),
+                    Vec::new(),
+                    None,
+                );
             }
             "##MD" => {
                 let md = MetadataBlock::from_bytes(block)?;
                 let preview = preview_string(&md.xml.replace('\n', " "), 48);
-                self.blocks.push(BlockInfo {
+                self.push(
                     offset,
-                    end_offset: offset.saturating_add(header.block_len),
-                    size: header.block_len,
-                    block_type: "##MD".to_string(),
-                    description: format!("Metadata (XML, {} chars): {}", md.xml.len(), preview),
-                    links: Vec::new(),
-                    extra: None,
-                });
+                    header.block_len,
+                    "##MD",
+                    format!("Metadata (XML, {} chars): {}", md.xml.len(), preview),
+                    Vec::new(),
+                    None,
+                );
             }
             _ => {
                 // Unknown ID - record the raw block so we don't pretend it
                 // isn't there.
-                self.blocks.push(BlockInfo {
+                self.push(
                     offset,
-                    end_offset: offset.saturating_add(header.block_len),
-                    size: header.block_len,
-                    block_type: header.id.clone(),
-                    description: "Unknown block (not walked further)".to_string(),
-                    links: Vec::new(),
-                    extra: None,
-                });
+                    header.block_len,
+                    header.id.clone(),
+                    "Unknown block (not walked further)".to_string(),
+                    Vec::new(),
+                    None,
+                );
             }
         }
         Ok(())
@@ -932,15 +958,14 @@ impl<'a> Walker<'a> {
                     && let Ok(block) = self.bytes_at(offset, 24)
                 {
                     let header = BlockHeader::from_bytes(block)?;
-                    self.blocks.push(BlockInfo {
+                    self.push(
                         offset,
-                        end_offset: offset.saturating_add(header.block_len),
-                        size: header.block_len,
-                        block_type: other.to_string(),
-                        description: "Unknown data block".to_string(),
-                        links: Vec::new(),
-                        extra: None,
-                    });
+                        header.block_len,
+                        other.to_string(),
+                        "Unknown data block".to_string(),
+                        Vec::new(),
+                        None,
+                    );
                 }
             }
         }
@@ -983,15 +1008,14 @@ impl<'a> Walker<'a> {
             _ => Some(format!("payload={} bytes (header=24 bytes)", payload)),
         };
 
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: id.to_string(),
-            description: format!("Data block ({} payload bytes)", payload),
-            links: Vec::new(),
+            id.to_string(),
+            format!("Data block ({} payload bytes)", payload),
+            Vec::new(),
             extra,
-        });
+        );
         Ok(())
     }
 
@@ -1001,15 +1025,14 @@ impl<'a> Walker<'a> {
         }
         let header = BlockHeader::from_bytes(self.bytes_at(offset, 24)?)?;
         let size = header.block_len;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##SD".to_string(),
-            description: format!("Signal data (VLSD stream, {} payload bytes)", size.saturating_sub(24)),
-            links: Vec::new(),
-            extra: None,
-        });
+            "##SD",
+            format!("Signal data (VLSD stream, {} payload bytes)", size.saturating_sub(24)),
+            Vec::new(),
+            None,
+        );
         Ok(())
     }
 
@@ -1041,15 +1064,14 @@ impl<'a> Walker<'a> {
             }
         );
 
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##DL".to_string(),
-            description: desc,
+            "##DL",
+            desc,
             links,
-            extra: Some(format!("flags=0x{:02x}", dl.flags)),
-        });
+            Some(format!("flags=0x{:02x}", dl.flags)),
+        );
 
         for l in dl.data_links.iter() {
             self.nested(|w| w.walk_data_region(*l, record_size, invalidation_bytes_nr, record_id_len))?;
@@ -1085,15 +1107,14 @@ impl<'a> Walker<'a> {
                 None => String::new(),
             }
         );
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##LD".to_string(),
-            description: desc,
+            "##LD",
+            desc,
             links,
-            extra: Some(format!("flags=0x{:08x}", ld.flags)),
-        });
+            Some(format!("flags=0x{:08x}", ld.flags)),
+        );
         // ##DV / ##DI blocks hold data or invalidation bytes only: no record
         // layout to describe.
         for l in ld.data_links.iter().chain(&ld.invalidation_links) {
@@ -1127,20 +1148,19 @@ impl<'a> Walker<'a> {
             }
             _ => String::new(),
         };
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(header.block_len),
-            size: header.block_len,
-            block_type: "##DZ".to_string(),
-            description: format!(
+            header.block_len,
+            "##DZ",
+            format!(
                 "Compressed {} block ({} -> {} bytes)",
                 info.org_block_id(),
                 info.org_data_length,
                 info.data_length
             ),
-            links: Vec::new(),
-            extra: Some(format!("{zip}{ratio}{records}")),
-        });
+            Vec::new(),
+            Some(format!("{zip}{ratio}{records}")),
+        );
         Ok(())
     }
 
@@ -1151,19 +1171,18 @@ impl<'a> Walker<'a> {
         }
         let hl = HeaderListBlock::from_bytes(self.bytes_at(offset, 40)?)?;
         let size = hl.header.block_len;
-        self.blocks.push(BlockInfo {
+        self.push(
             offset,
-            end_offset: offset.saturating_add(size),
             size,
-            block_type: "##HL".to_string(),
-            description: format!(
+            "##HL",
+            format!(
                 "Header List (compressed data list, zip type {}{})",
                 hl.zip_type,
                 if hl.flags & 1 != 0 { ", equal length" } else { "" }
             ),
-            links: vec![self.make_link("first_dl", hl.first_dl)],
-            extra: Some(format!("flags=0x{:04x}", hl.flags)),
-        });
+            vec![self.make_link("first_dl", hl.first_dl)],
+            Some(format!("flags=0x{:04x}", hl.flags)),
+        );
         Ok(hl.first_dl)
     }
 

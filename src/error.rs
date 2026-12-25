@@ -74,7 +74,9 @@ pub enum MdfError {
         message: String,
         /// Status of the response, if the server's answer was the problem.
         status: Option<u16>,
-        /// The underlying transport or TLS error, if there was one.
+        /// The underlying transport or TLS error, if there was one. Left out
+        /// when its text would show a part of the URL that `message` hides
+        /// (query, user info).
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 
@@ -144,6 +146,27 @@ impl MdfError {
         }
     }
 
+    /// A failure to `action` ("open", "create") the file at `path`, which the
+    /// operating system's text does not name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn at_path(e: std::io::Error, action: &str, path: impl AsRef<std::path::Path>) -> Self {
+        let path = path.as_ref().display();
+        MdfError::IOError(std::io::Error::new(e.kind(), format!("cannot {action} '{path}': {e}")))
+    }
+
+    /// This error, of the same kind, naming the file it is about where the
+    /// kind has a text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn in_file(self, path: &str) -> Self {
+        match self {
+            MdfError::FileIdentifierError(found) => MdfError::FileIdentifierError(format!("{found} in '{path}'")),
+            MdfError::FileVersioningError(found) => MdfError::FileVersioningError(format!("{found} in '{path}'")),
+            MdfError::InvalidFile(text) => MdfError::InvalidFile(format!("'{path}': {text}")),
+            MdfError::Unsupported(text) => MdfError::Unsupported(format!("'{path}': {text}")),
+            other => other,
+        }
+    }
+
     /// The error whose text an index keeps: `error.to_string()` with its kind
     /// back, as far as the text tells it.
     pub(crate) fn from_text(text: &str) -> Self {
@@ -170,12 +193,20 @@ impl MdfError {
 
     /// The error for a response with a failure `status`.
     #[cfg(feature = "http")]
-    pub(crate) fn http_status(status: u16) -> Self {
+    pub(crate) fn http_status(status: u16, url: &str) -> Self {
         MdfError::Http {
-            message: format!("HTTP request failed with status {status}"),
+            message: format!("HTTP request failed with status {status}: {url}"),
             status: Some(status),
             source: None,
         }
+    }
+
+    /// The conversion at `address` refers to `link`, which no reader can use.
+    /// A copy without it would give other values instead of an error.
+    pub(crate) fn broken_reference(address: u64, link: u64) -> Self {
+        MdfError::BlockLinkError(format!(
+            "the conversion at {address:#x} refers to {link:#x}, where there is no text or conversion"
+        ))
     }
 
     /// Build a [`MdfError::ChannelNotFound`].

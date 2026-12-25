@@ -5,6 +5,10 @@ use super::channel_block::ChannelBlock;
 use crate::error::MdfError;
 use std::collections::HashMap;
 
+/// Deepest chain of conversions that is copied into another file; no reader
+/// resolves one this deep, and following it could overflow the stack.
+pub(crate) const MAX_COPY_DEPTH: usize = 64;
+
 /// Memory a file's shared metadata may take. Channels can refer to the same
 /// text or conversion block and each holds a copy of it, so a small file could
 /// otherwise fill the memory. Data stored once per use always fits.
@@ -62,6 +66,9 @@ pub(crate) struct WalkLimits {
     lists: u32,
 }
 
+/// Metadata that is read of any file, whatever size a server claims for it.
+const MAX_METADATA: u64 = 64 << 30;
+
 /// Memory a channel or group that is listed again is taken to use.
 const REPEATED_BLOCK_BYTES: u64 = 1024;
 
@@ -69,8 +76,8 @@ impl WalkLimits {
     pub(crate) fn new(file_size: u64) -> Self {
         WalkLimits {
             elements: ElementBudget::new(file_size),
-            conversions: CopyBudget::new(file_size),
-            memory: CopyBudget::for_metadata(file_size),
+            conversions: CopyBudget::new(file_size.min(MAX_METADATA)),
+            memory: CopyBudget::for_metadata(file_size.min(MAX_METADATA)),
             visited: HashMap::new(),
             lists: 0,
         }

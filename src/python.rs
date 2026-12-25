@@ -653,9 +653,9 @@ impl PyMDF {
     /// change, and a truncation can terminate the process. Replacing the file
     /// (writing a new one and renaming it) is safe.
     #[staticmethod]
-    fn from_file(path: &str) -> PyResult<Self> {
+    fn from_file(py: Python, path: &str) -> PyResult<Self> {
         Ok(PyMDF {
-            mdf: Box::new(Mdf::from_file(path)?),
+            mdf: Box::new(py.detach(|| Mdf::from_file(path))?),
         })
     }
 
@@ -909,9 +909,9 @@ pub struct PyMdfIndex {
 impl PyMdfIndex {
     /// Build an index of a local MDF file. The file becomes the ``source``.
     #[staticmethod]
-    fn from_file(path: &str) -> PyResult<Self> {
+    fn from_file(py: Python, path: &str) -> PyResult<Self> {
         Ok(PyMdfIndex {
-            index: MdfIndex::from_file(path)?,
+            index: py.detach(|| MdfIndex::from_file(path))?,
         })
     }
 
@@ -1240,6 +1240,10 @@ impl PyMdfIndex {
 /// :py:meth:`write_record` / :py:meth:`write_columns` →
 /// :py:meth:`finish_data_block` → :py:meth:`finalize`.
 ///
+/// Use a writer only in the thread that created it: a call from another one
+/// raises ``pyo3_runtime.PanicException``, which ``except Exception`` does not
+/// catch.
+///
 /// Example
 /// -------
 /// >>> w = mf4_rs.MdfWriter("out.mf4")
@@ -1462,7 +1466,7 @@ impl PyMdfWriter {
     }
 
     /// Append many records at once from one numpy array per channel (the fast
-    /// path). Arrays must be 1-D, contiguous, equally long and of dtype
+    /// path). Arrays must be 1-D, equally long and of dtype
     /// ``float64``, ``float32``, ``uint64`` or ``int64`` matching the channel.
     fn write_columns(&mut self, group_id: &str, columns: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
         // Keep the extracted arrays alive for the duration of the call.
@@ -1475,9 +1479,10 @@ impl PyMdfWriter {
         let mut owned = Vec::with_capacity(columns.len());
         for (i, col) in columns.iter().enumerate() {
             // Rust slices have to be aligned; an array over a packed buffer
-            // (`numpy.frombuffer(..., offset=1)`) may not be.
+            // (`numpy.frombuffer(..., offset=1)`) may not be. A slice with a
+            // step or a column of a 2-D array is not one piece of memory.
             let copy = match col.cast::<PyUntypedArray>() {
-                Ok(array) if !array.is_aligned() => Some(col.call_method0("copy")?),
+                Ok(array) if !array.is_aligned() || !array.is_c_contiguous() => Some(col.call_method0("copy")?),
                 _ => None,
             };
             let col = copy.as_ref().unwrap_or(col);
@@ -1693,8 +1698,8 @@ impl PyFileLayout {
     /// ----------
     /// path : str
     #[staticmethod]
-    fn from_file(path: &str) -> PyResult<Self> {
-        let inner = FileLayout::from_file(path)?;
+    fn from_file(py: Python, path: &str) -> PyResult<Self> {
+        let inner = py.detach(|| FileLayout::from_file(path))?;
         Ok(PyFileLayout { inner })
     }
 
@@ -1785,9 +1790,14 @@ impl PyFileLayout {
 #[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (input_path, output_path, start_time, end_time))]
-fn cut_mdf_by_time(input_path: &str, output_path: &str, start_time: f64, end_time: f64) -> PyResult<()> {
-    crate::cut::cut_mdf_by_time(input_path, output_path, start_time, end_time)?;
-    Ok(())
+fn cut_mdf_by_time(
+    py: Python<'_>,
+    input_path: &str,
+    output_path: &str,
+    start_time: f64,
+    end_time: f64,
+) -> PyResult<()> {
+    Ok(py.detach(|| crate::cut::cut_mdf_by_time(input_path, output_path, start_time, end_time))?)
 }
 
 /// Summary of a :func:`to_column_oriented` conversion.
@@ -1954,11 +1964,9 @@ fn coerce_to_unix_ns(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<i64> 
     let datetime_mod = py.import("datetime")?;
     let datetime_cls = datetime_mod.getattr("datetime")?;
 
-    // datetime.datetime — call .timestamp() to get seconds since epoch.
     if value.is_instance(&datetime_cls)? {
         let dt = ensure_utc_aware(py, value, &datetime_mod)?;
-        let ts: f64 = dt.call_method0("timestamp")?.extract()?;
-        return Ok((ts * 1.0e9).round() as i64);
+        return datetime_to_unix_ns(py, &dt, &datetime_mod);
     }
 
     // String: try datetime.fromisoformat (Python ≥ 3.7).
@@ -1972,13 +1980,18 @@ fn coerce_to_unix_ns(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<i64> 
         };
         let parsed = datetime_cls.call_method1("fromisoformat", (normalized,))?;
         let dt = ensure_utc_aware(py, &parsed, &datetime_mod)?;
-        let ts: f64 = dt.call_method0("timestamp")?.extract()?;
-        return Ok((ts * 1.0e9).round() as i64);
+        return datetime_to_unix_ns(py, &dt, &datetime_mod);
     }
 
     // Numeric timestamp (int or float seconds since epoch). Tried last so a
     // `datetime` (which is also coercible to a number via __float__ in some
     // shims) hits the dedicated path above.
+    // An integer is exact.
+    if let Ok(secs) = value.extract::<i64>() {
+        return secs
+            .checked_mul(1_000_000_000)
+            .ok_or_else(|| MdfException::new_err("timestamp is out of range"));
+    }
     if let Ok(secs) = value.extract::<f64>() {
         if !secs.is_finite() {
             return Err(MdfException::new_err("timestamp is not a finite number"));
@@ -1989,6 +2002,26 @@ fn coerce_to_unix_ns(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<i64> 
     Err(MdfException::new_err(
         "expected datetime.datetime, ISO 8601 string, or numeric UNIX timestamp",
     ))
+}
+
+/// Nanoseconds from the epoch to `dt`, which has a time zone. In integers:
+/// `timestamp()` is a float, off by up to about 120 ns.
+fn datetime_to_unix_ns(py: Python<'_>, dt: &Bound<'_, PyAny>, datetime_mod: &Bound<'_, PyModule>) -> PyResult<i64> {
+    let utc = datetime_mod.getattr("timezone")?.getattr("utc")?;
+    let kwargs = [("tzinfo", utc)].into_py_dict(py)?;
+    let epoch = datetime_mod.getattr("datetime")?.call((1970, 1, 1), Some(&kwargs))?;
+    let delta = dt.call_method1("__sub__", (epoch,))?;
+    let part = |name: &str| delta.getattr(name)?.extract::<i128>();
+    // `pandas.Timestamp` differences have nanoseconds as well.
+    let below_a_microsecond = if delta.hasattr("nanoseconds")? {
+        part("nanoseconds")?
+    } else {
+        0
+    };
+    let ns = (part("days")? * 86_400 + part("seconds")?) * 1_000_000_000
+        + part("microseconds")? * 1000
+        + below_a_microsecond;
+    i64::try_from(ns).map_err(|_| MdfException::new_err("timestamp is out of range"))
 }
 
 /// If `dt` is timezone-naive, attach UTC; otherwise return it unchanged.
@@ -2030,14 +2063,18 @@ fn cut_mdf_by_utc(
 ) -> PyResult<()> {
     let start_ns = coerce_to_unix_ns(py, start_utc)?;
     let end_ns = coerce_to_unix_ns(py, end_utc)?;
-    crate::cut::cut_mdf_by_utc(input_path, output_path, start_ns, end_ns)?;
-    Ok(())
+    Ok(py.detach(|| crate::cut::cut_mdf_by_utc(input_path, output_path, start_ns, end_ns))?)
 }
 /// Merge two MDF files into a new file at ``output``.
 ///
-/// Channel groups whose layouts (record-id length and channel list — names,
-/// data types, bit/byte offsets, bit count, channel type, VLSD flag) match
-/// are concatenated; non-matching groups are appended as separate groups.
+/// The output starts when the earlier of the two recordings did, and the
+/// times of the later one are shifted by the difference, so all times count
+/// from the output's start time. (Without a start time in both files there is
+/// nothing to shift by.)
+///
+/// Channel groups with the same name and the same layout (channel names, data
+/// types, offsets, units, conversions) are concatenated, the earlier
+/// recording first; all others stay separate groups.
 /// Supports normal numeric, fixed ``ByteArray``, and VLSD signal channels
 /// (variable-length strings and byte arrays stored in ``##SD`` blocks).
 ///
@@ -2050,9 +2087,8 @@ fn cut_mdf_by_utc(
 ///     read too.
 #[cfg_attr(feature = "stubs", gen_stub_pyfunction)]
 #[pyfunction]
-fn merge_files(output: &str, first: &str, second: &str) -> PyResult<()> {
-    crate::merge::merge_files(output, first, second)?;
-    Ok(())
+fn merge_files(py: Python<'_>, output: &str, first: &str, second: &str) -> PyResult<()> {
+    Ok(py.detach(|| crate::merge::merge_files(output, first, second))?)
 }
 
 /// The main Python module initialization function

@@ -26,7 +26,7 @@
 //! fatal, exactly as before this was added.
 
 use crate::blocks::channel_array_block::{self, ChannelArrayBlock};
-use crate::blocks::channel_block::ChannelBlock;
+use crate::blocks::channel_block::{CC_UNIT_END, ChannelBlock, conversion_unit_link, lenient_unit};
 use crate::blocks::channel_group_block::ChannelGroupBlock;
 use crate::blocks::common::{BlockHeader, BlockParse, read_string_block_via_reader};
 use crate::blocks::data_group_block::DataGroupBlock;
@@ -35,6 +35,20 @@ use crate::blocks::identification_block::IdentificationBlock;
 use crate::blocks::limits::{CopyBudget, WalkLimits};
 use crate::error::MdfError;
 use crate::io::{ByteRangeReader, is_gap};
+
+/// [`ChannelBlock::unit_address`] through a reader. 0 also in a probing pass
+/// that does not have the conversion yet.
+fn unit_address<R>(reader: &mut R, cn: &ChannelBlock, file_size: u64) -> Result<u64, MdfError>
+where
+    R: ByteRangeReader<Error = MdfError>,
+{
+    let end = cn.conversion_addr.checked_add(CC_UNIT_END);
+    if cn.unit_addr != 0 || cn.conversion_addr == 0 || end.is_none_or(|end| end > file_size) {
+        return Ok(cn.unit_addr);
+    }
+    let block = reader.read_range_optional(cn.conversion_addr, CC_UNIT_END)?;
+    Ok(block.map_or(0, |block| conversion_unit_link(&block)))
+}
 
 /// The element channels of `cn` when it is an array channel the element
 /// mapping describes ([`ChannelArrayBlock::element_channels`]), else `None`.
@@ -251,7 +265,8 @@ where
                 let next_ch_addr = cn.next_ch_addr;
 
                 let name = read_string_block_via_reader(reader, cn.name_addr)?;
-                let unit = read_string_block_via_reader(reader, cn.unit_addr)?;
+                let unit_addr = unit_address(reader, &cn, file_size)?;
+                let unit = lenient_unit(&cn, read_string_block_via_reader(reader, unit_addr))?;
                 let comment = read_string_block_via_reader(reader, cn.comment_addr)?;
                 limits.memory.texts([&name, &unit, &comment])?;
 

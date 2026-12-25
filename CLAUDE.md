@@ -17,7 +17,7 @@ Details for each area are in `.claude/rules/*.md` and load when you open a match
 
 **Keeping this file short:** when a feature adds knowledge that the code does not make obvious, put it in the matching rule file. Add to this file only what applies to every task. Don't record line counts, test lists or method lists; they go stale.
 
-Open findings from the December 2026 audit (safety, duplication, architecture, speed) are in `review/2026-12-audit/README.md`, with evidence, fixes and a status per finding. Update the status when you resolve one.
+Open findings from the December 2026 audit (safety, duplication, architecture, speed) are in `review/2026-12-audit/README.md`, with evidence, fixes and a status per finding. Update the status when you resolve one. A second audit, with the decisions still open, is in `review/2026-12-audit-2/README.md`.
 
 ## Commit and PR titles
 
@@ -27,7 +27,7 @@ Format: `<type>(<optional scope>)<!>: <description>`. The description is imperat
 
 | Type | Release |
 |---|---|
-| any `<type>!:`, or a `BREAKING CHANGE:` footer in the PR body | major |
+| any `<type>!:` (a `BREAKING CHANGE:` footer in the PR body does not count) | major |
 | `feat` (user-visible addition to the Rust, Python or TypeScript API) | minor |
 | `fix`, `perf` | patch |
 | `chore`, `docs`, `refactor`, `test`, `ci`, `build`, `style` | none |

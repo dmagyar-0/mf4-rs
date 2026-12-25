@@ -208,65 +208,15 @@ impl IndexedChannel {
     /// only read the record layout): the name and conversion are not cloned.
     /// Build it once per read and reuse it across all records.
     fn to_decode_only_channel_block(&self) -> crate::blocks::channel_block::ChannelBlock {
-        Self::build_channel_block(
-            self.channel_type,
-            self.data_type.clone(),
-            self.bit_offset,
-            self.byte_offset,
-            self.bit_count,
-            self.flags,
-            self.pos_invalidation_bit,
-            None,
-            None,
-        )
-    }
-
-    fn build_channel_block(
-        channel_type: u8,
-        data_type: DataType,
-        bit_offset: u8,
-        byte_offset: u32,
-        bit_count: u32,
-        flags: u32,
-        pos_invalidation_bit: u32,
-        name: Option<String>,
-        conversion: Option<ConversionBlock>,
-    ) -> crate::blocks::channel_block::ChannelBlock {
         crate::blocks::channel_block::ChannelBlock {
-            header: crate::blocks::common::BlockHeader {
-                id: "##CN".to_string(),
-                reserved0: 0,
-                block_len: 160,
-                links_nr: 8,
-            },
-            next_ch_addr: 0,
-            component_addr: 0,
-            name_addr: 0,
-            source_addr: 0,
-            conversion_addr: 0,
-            data: 0,
-            unit_addr: 0,
-            comment_addr: 0,
-            channel_type,
-            sync_type: 0,
-            data_type,
-            bit_offset,
-            byte_offset,
-            bit_count,
-            flags,
-            pos_invalidation_bit,
-            precision: 0,
-            reserved1: 0,
-            attachment_nr: 0,
-            min_raw_value: 0.0,
-            max_raw_value: 0.0,
-            lower_limit: 0.0,
-            upper_limit: 0.0,
-            lower_ext_limit: 0.0,
-            upper_ext_limit: 0.0,
-            attachment_addrs: Vec::new(),
-            name,
-            conversion,
+            channel_type: self.channel_type,
+            data_type: self.data_type.clone(),
+            bit_offset: self.bit_offset,
+            byte_offset: self.byte_offset,
+            bit_count: self.bit_count,
+            flags: self.flags,
+            pos_invalidation_bit: self.pos_invalidation_bit,
+            ..Default::default()
         }
     }
 }
@@ -425,8 +375,6 @@ impl Source {
     }
 }
 
-/// A string is a [`Source`]: `http://` / `https://` URLs become
-/// [`Source::Url`] (with the `http` feature), anything else a file path.
 /// The URL scheme of `value` (`"https"` for `https://…`), if it has one.
 /// A Windows drive path (`C:\\…`, `C:/…`) has none.
 fn url_scheme(value: &str) -> Option<&str> {

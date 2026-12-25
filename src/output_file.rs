@@ -27,11 +27,12 @@ pub(crate) fn replace_file<T>(
     inputs: &[&Path],
     write: impl FnOnce(File) -> Result<T, MdfError>,
 ) -> Result<T, MdfError> {
+    let failed = |e| MdfError::at_path(e, "write", output);
     let target = resolve_links(output)?;
     let mut existing = None;
     if target.exists() {
         // Fails for a directory and for a file the caller may not write.
-        let file = OpenOptions::new().write(true).open(&target)?;
+        let file = OpenOptions::new().write(true).open(&target).map_err(failed)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return write(file);
@@ -45,10 +46,13 @@ pub(crate) fn replace_file<T>(
                 .is_some_and(|m| !inputs.iter().any(|i| may_be_same_file(i, m)))
     };
 
-    let (file, temp) = match TempFile::create_in(directory_of(&target)) {
+    let (file, temp) = match TempFile::create_in(directory_of(&target), existing.is_some()) {
         Ok(created) => created,
-        Err(e) if may_overwrite(&e) => return write(OpenOptions::new().write(true).truncate(true).open(&target)?),
-        Err(e) => return Err(e.into()),
+        Err(e) if may_overwrite(&e) => {
+            let file = OpenOptions::new().write(true).truncate(true).open(&target);
+            return write(file.map_err(failed)?);
+        }
+        Err(e) => return Err(failed(e)),
     };
     let result = write(file)?;
     if let Some(metadata) = &existing {
@@ -116,13 +120,23 @@ fn directory_of(path: &Path) -> &Path {
 struct TempFile(PathBuf);
 
 impl TempFile {
-    fn create_in(dir: &Path) -> std::io::Result<(File, TempFile)> {
+    /// With `private`, only the owner may read the file: what it replaces may
+    /// be private, and gives it its permissions only at the end.
+    fn create_in(dir: &Path, private: bool) -> std::io::Result<(File, TempFile)> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         loop {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!(".mf4-rs-{}-{n}.tmp", std::process::id()));
             // `create_new` never opens a file (or link) someone else made.
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            if private {
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            }
+            #[cfg(not(unix))]
+            let _ = private;
+            match options.open(&path) {
                 Ok(file) => return Ok((file, TempFile(path))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -134,5 +148,21 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn a_private_file_is_replaced_by_a_private_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let mode = replace_file(&path, &[], |file| Ok(file.metadata()?.mode() & 0o777)).unwrap();
+        assert_eq!(mode, 0o600);
     }
 }

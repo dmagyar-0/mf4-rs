@@ -14,6 +14,11 @@ use crate::blocks::text_block::TextBlock;
 /// Block id of the writer's own `##FH` entry.
 const FILE_HISTORY_ID: &str = "fh_block";
 
+/// The error for a channel group id the writer has not given out.
+pub(super) fn unknown_group(cg_id: &str) -> MdfError {
+    MdfError::InvalidArgument(format!("unknown channel group '{cg_id}'"))
+}
+
 /// What the writer may choose about a new channel's place in the record.
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
@@ -45,6 +50,12 @@ impl MdfWriter {
     /// [`MdfWriter::init_mdf_file`], describing the file's creation as
     /// `history_text` in the `##FH` entry's `<TX>` element.
     pub(crate) fn init_mdf_file_with_history(&mut self, history_text: &str) -> Result<(u64, u64), MdfError> {
+        if self.offset() != 0 {
+            // The identification must be at the start of the file, once.
+            return Err(MdfError::InvalidArgument(
+                "init_mdf_file must be the first call, and called only once".into(),
+            ));
+        }
         let id_block = IdentificationBlock::default();
         let id_bytes = id_block.to_bytes()?;
         let id_pos = self.write_block_with_id(&id_bytes, "id_block")?;
@@ -69,6 +80,31 @@ impl MdfWriter {
         // ##HD link 1 (hd_fh_first) is at offset 24 + 1 * 8.
         self.update_block_link("hd_block", 32, FILE_HISTORY_ID)?;
         Ok((id_pos, hd_pos))
+    }
+
+    /// Refuse calls that need the header block of
+    /// [`init_mdf_file`](Self::init_mdf_file) before it is there.
+    pub(super) fn check_initialized(&self, what: &str) -> Result<(), MdfError> {
+        match self.get_block_position("hd_block") {
+            Some(_) => Ok(()),
+            None => Err(MdfError::InvalidArgument(format!("{what}: call init_mdf_file first"))),
+        }
+    }
+
+    /// Refuse an id that is not a written block, or that is a channel's.
+    fn check_group_id(&self, cg_id: &str) -> Result<(), MdfError> {
+        match self.get_block_position(cg_id) {
+            Some(_) if !self.channel_map.contains_key(cg_id) => Ok(()),
+            _ => Err(unknown_group(cg_id)),
+        }
+    }
+
+    /// Refuse an id that is not a written block, or that is a channel group's.
+    fn check_channel_id(&self, cn_id: &str) -> Result<(), MdfError> {
+        match self.get_block_position(cn_id) {
+            Some(_) if !self.cg_inval_bytes.contains_key(cn_id) => Ok(()),
+            _ => Err(MdfError::InvalidArgument(format!("unknown channel '{cn_id}'"))),
+        }
     }
 
     /// Put the `##FH` chain starting at `first` (ending at `last`) in front
@@ -108,6 +144,7 @@ impl MdfWriter {
         time_flags: u8,
         time_quality: u8,
     ) -> Result<(), MdfError> {
+        self.check_initialized("set_start_time")?;
         self.update_block_u64("hd_block", 72, abs_time_ns)?;
         let tz = tz_offset_min.to_le_bytes();
         let dst = dst_offset_min.to_le_bytes();
@@ -120,8 +157,33 @@ impl MdfWriter {
         Ok(())
     }
 
+    /// Set the header's comment link, start angle and start distance (the bits
+    /// of the `f64`s) and `hd_flags`, which says whether these are valid.
+    pub(crate) fn set_header_details(
+        &mut self,
+        comment_addr: u64,
+        flags: u8,
+        start_angle: u64,
+        start_distance: u64,
+    ) -> Result<(), MdfError> {
+        self.check_initialized("set_header_details")?;
+        self.update_block_u64("hd_block", 64, comment_addr)?;
+        self.update_block_u8("hd_block", 86, flags)?;
+        self.update_block_u64("hd_block", 88, start_angle)?;
+        self.update_block_u64("hd_block", 96, start_distance)
+    }
+
+    /// Set the comment link of the data group that `cg_id` was created with.
+    pub(crate) fn set_data_group_comment(&mut self, cg_id: &str, comment_addr: u64) -> Result<(), MdfError> {
+        let dg_id = self.cg_to_dg.get(cg_id).cloned().ok_or_else(|| unknown_group(cg_id))?;
+        self.update_block_u64(&dg_id, 48, comment_addr)
+    }
+
     /// Adds a data group block to the file and links it from the header block.
     pub fn add_data_group(&mut self, prev_dg_id: Option<&str>) -> Result<String, MdfError> {
+        if prev_dg_id.is_none() {
+            self.check_initialized("adding a group")?;
+        }
         let dg_id = self.next_id("dg");
         let dg_block = DataGroupBlock::default();
         let dg_bytes = dg_block.to_bytes()?;
@@ -177,7 +239,12 @@ impl MdfWriter {
     }
 
     /// Adds a channel group and automatically creates a new data group for it.
-    pub fn add_channel_group_with<F>(&mut self, prev_cg_id: Option<&str>, configure: F) -> Result<String, MdfError>
+    ///
+    /// `prev_cg_id` is not needed and has no effect: alone in its data group,
+    /// the channel group is always the first one there. Use
+    /// [`add_channel_group_with_dg`](Self::add_channel_group_with_dg) to put
+    /// several into one data group.
+    pub fn add_channel_group_with<F>(&mut self, _prev_cg_id: Option<&str>, configure: F) -> Result<String, MdfError>
     where
         F: FnOnce(&mut ChannelGroupBlock),
     {
@@ -186,7 +253,7 @@ impl MdfWriter {
             None => self.add_data_group(None)?,
         };
         self.last_dg = Some(dg_id.clone());
-        let cg_id = self.add_channel_group_with_dg(&dg_id, prev_cg_id, configure)?;
+        let cg_id = self.add_channel_group_with_dg(&dg_id, None, configure)?;
         self.cg_to_dg.insert(cg_id.clone(), dg_id);
         self.cg_offsets.insert(cg_id.clone(), 0);
         self.cg_channels.insert(cg_id.clone(), Vec::new());
@@ -202,6 +269,8 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_value_to_text_conversion")?;
+        channel_id.map_or(Ok(()), |id| self.check_channel_id(id))?;
+        check_text_keys(mapping)?;
         let cc_id = self.next_id("cc");
 
         let mut refs = Vec::new();
@@ -266,6 +335,7 @@ impl MdfWriter {
         channel_id: Option<&str>,
     ) -> Result<(String, u64), MdfError> {
         self.ensure_no_open_data_block("write_linear_conversion")?;
+        channel_id.map_or(Ok(()), |id| self.check_channel_id(id))?;
         let cc_id = self.next_id("cc");
         let block = ConversionBlock {
             header: BlockHeader {
@@ -320,6 +390,7 @@ impl MdfWriter {
     /// The MDF 4 specification places the acquisition name link at offset 40
     /// (the third link slot) inside the `##CG` block.
     pub fn set_channel_group_name(&mut self, cg_id: &str, name: &str) -> Result<(), MdfError> {
+        self.check_group_id(cg_id)?;
         let tx_id = format!("tx_cg_name_{cg_id}");
         let tx_block = TextBlock::new(name);
         let tx_bytes = tx_block.to_bytes()?;
@@ -333,6 +404,7 @@ impl MdfWriter {
     ///
     /// The comment link is at offset 64 inside the `##CG` block.
     pub fn set_channel_group_comment(&mut self, cg_id: &str, comment: &str) -> Result<(), MdfError> {
+        self.check_group_id(cg_id)?;
         let tx_id = format!("tx_cg_comment_{cg_id}");
         let tx_block = TextBlock::new(comment);
         let tx_bytes = tx_block.to_bytes()?;
@@ -407,14 +479,29 @@ impl MdfWriter {
         if ch.channel_type == 1 && !copied {
             ch.bit_count = 64;
         }
-        if let Some(off) = self.cg_offsets.get_mut(cg_id) {
-            if layout == Layout::Auto && ch.byte_offset == 0 {
-                ch.byte_offset = *off as u32;
-            }
-            let used = (ch.bit_offset as usize + ch.bit_count as usize).div_ceil(8);
+        let offset = self.cg_offsets.get(cg_id).copied();
+        if let Some(offset) = offset
+            && layout == Layout::Auto
+            && ch.byte_offset == 0
+        {
+            ch.byte_offset = u32::try_from(offset)
+                .map_err(|_| MdfError::InvalidArgument("the group's records are too large for the format".into()))?;
+        }
+        let used = (ch.bit_offset as usize + ch.bit_count as usize).div_ceil(8);
+        let end = ch.byte_offset as usize + used;
+        if let Some(&data_bytes) = self.started_groups.get(cg_id)
+            && used > 0
+            && end > data_bytes as usize
+        {
+            return Err(MdfError::InvalidArgument(format!(
+                "channel '{}' must be added before start_data_block: the group's records do not hold it",
+                ch.name.as_deref().unwrap_or_default()
+            )));
+        }
+        if let Some(offset) = offset {
             // Keep the running offset monotonic so a later auto-placed
             // channel can never overlap an explicitly placed one.
-            *off = (*off).max(ch.byte_offset as usize + used);
+            self.cg_offsets.insert(cg_id.to_string(), offset.max(end));
         }
 
         // Never serialize a placeholder `data` link for VLSD channels: the
@@ -462,26 +549,68 @@ impl MdfWriter {
         Ok(cn_id)
     }
 
-    /// Mark an existing channel as the time (master) channel.
+    /// Mark an existing channel as the time (master) channel. A group has one:
+    /// a channel marked before becomes an ordinary channel again.
     pub fn set_time_channel(&mut self, cn_id: &str) -> Result<(), MdfError> {
-        // cn_type / cn_sync_type are the first data bytes, after the 8 fixed
-        // links and one link per attachment reference (`ChannelBlock::to_bytes`).
-        let attachment_links = self
-            .channel_map
-            .get(cn_id)
-            .and_then(|(cg, idx)| self.cg_channels.get(cg)?.get(*idx))
-            .map_or(0, |ch| ch.attachment_addrs.len() as u64);
-        let channel_type_offset = 24 + 8 * (8 + attachment_links);
-        self.update_block_u8(cn_id, channel_type_offset, 2)?;
-        self.update_block_u8(cn_id, channel_type_offset + 1, 1)?;
+        self.check_channel_id(cn_id)?;
+        let Some((cg, idx)) = self.channel_map.get(cn_id).cloned() else {
+            // A channel block the caller wrote.
+            return self.set_channel_type(cn_id, 0, 2, 1);
+        };
+        let channels = self.cg_channels.get(&cg).map(Vec::as_slice).unwrap_or_default();
+        if channels.get(idx).is_some_and(|ch| ch.channel_type == 1) {
+            return Err(MdfError::InvalidArgument(format!(
+                "a variable-length channel cannot be the time channel ('{cn_id}')"
+            )));
+        }
+        let former = channels
+            .iter()
+            .position(|ch| (ch.channel_type, ch.sync_type) == (2, 1))
+            .filter(|&former| former != idx);
+        if let Some(former) = former {
+            self.set_group_channel_type(&cg, former, 0, 0)?;
+        }
+        self.set_group_channel_type(&cg, idx, 2, 1)
+    }
 
-        if let Some((cg, idx)) = self.channel_map.get(cn_id).cloned()
-            && let Some(chs) = self.cg_channels.get_mut(&cg)
-            && let Some(ch) = chs.get_mut(idx)
-        {
-            ch.channel_type = 2;
-            ch.sync_type = 1;
+    fn set_group_channel_type(&mut self, cg_id: &str, index: usize, kind: u8, sync: u8) -> Result<(), MdfError> {
+        let id = self.cg_channel_ids[cg_id][index].clone();
+        let attachments = self.cg_channels[cg_id][index].attachment_addrs.len() as u64;
+        self.set_channel_type(&id, attachments, kind, sync)?;
+        if let Some(channel) = self.cg_channels.get_mut(cg_id).and_then(|c| c.get_mut(index)) {
+            channel.channel_type = kind;
+            channel.sync_type = sync;
         }
         Ok(())
+    }
+
+    /// Patch `cn_type` and `cn_sync_type`: the first data bytes, after the 8
+    /// fixed links and one link per attachment (`ChannelBlock::to_bytes`).
+    fn set_channel_type(&mut self, cn_id: &str, attachments: u64, kind: u8, sync: u8) -> Result<(), MdfError> {
+        let offset = 24 + 8 * (8 + attachments);
+        self.update_block_u8(cn_id, offset, kind)?;
+        self.update_block_u8(cn_id, offset + 1, sync)
+    }
+}
+
+/// Refuse a value-to-text table that the block cannot hold: it counts its
+/// texts, the default included, in 16 bits and stores keys as `f64`, where
+/// large neighbouring integers become equal.
+fn check_text_keys(mapping: &[(i64, &str)]) -> Result<(), MdfError> {
+    const MAX: usize = u16::MAX as usize - 1;
+    if mapping.len() > MAX {
+        return Err(MdfError::InvalidArgument(format!(
+            "a value-to-text conversion holds at most {MAX} entries, got {}",
+            mapping.len()
+        )));
+    }
+    let mut keys: Vec<i64> = mapping.iter().map(|(key, _)| *key).collect();
+    keys.sort_unstable();
+    match keys.windows(2).find(|k| k[0] != k[1] && k[0] as f64 == k[1] as f64) {
+        Some(k) => Err(MdfError::InvalidArgument(format!(
+            "the value-to-text keys {} and {} cannot be told apart: the format stores keys as 64-bit floats",
+            k[0], k[1]
+        ))),
+        None => Ok(()),
     }
 }

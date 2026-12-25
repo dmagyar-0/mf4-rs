@@ -260,8 +260,10 @@ impl MdfIndex {
                         return None;
                     }
                     let (result, bytes) = conversion.resolve_counted(mmap, block.conversion_addr);
-                    conversion_budget.take(conversion.own_size() + bytes);
-                    result.ok().map(|()| conversion)
+                    // One that is not kept takes nothing from the others.
+                    result.ok()?;
+                    conversion_budget.take(conversion.own_size().saturating_add(bytes));
+                    Some(conversion)
                 });
                 let texts = [channel.name()?, channel.unit()?, channel.comment()?];
                 parts.memory.texts([&texts[0], &texts[1], &texts[2]])?;
@@ -336,6 +338,7 @@ impl MdfIndex {
         if file_size == 0 {
             return Self::build_from_reader(reader, 0);
         }
+        reader.size_hint(file_size);
         let mut reader = BoundedReader {
             inner: reader,
             size: file_size,

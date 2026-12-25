@@ -14,6 +14,16 @@ use crate::blocks::data_list_block::DataListBlock;
 /// `data.rs`.
 const MAX_SD_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
 
+/// The length prefix of a signal data entry.
+pub(super) fn entry_length(payload: &[u8]) -> Result<[u8; 4], MdfError> {
+    u32::try_from(payload.len()).map(u32::to_le_bytes).map_err(|_| {
+        MdfError::InvalidArgument(format!(
+            "a variable-length value of {} bytes cannot be written: the limit is 4 GiB",
+            payload.len()
+        ))
+    })
+}
+
 impl MdfWriter {
     /// Begin recording a ##SD chain for the given VLSD channel.
     ///
@@ -37,7 +47,7 @@ impl MdfWriter {
             .sd_buffers
             .get_mut(cn_id)
             .ok_or_else(|| MdfError::InvalidArgument("no open signal data block for this channel".into()))?;
-        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&entry_length(payload)?);
         buf.extend_from_slice(payload);
         Ok(())
     }

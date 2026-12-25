@@ -579,7 +579,6 @@ dependencies = [
  "miniz_oxide",
  "native-tls",
  "numpy",
- "openssl",
  "pyo3",
  "pyo3-stub-gen",
  "serde",
@@ -589,6 +588,7 @@ dependencies = [
  "thiserror",
  "tiny_http",
  "ureq",
+ "url",
  "wasm-bindgen",
 ]
 

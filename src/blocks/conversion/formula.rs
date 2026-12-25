@@ -5,12 +5,13 @@ use std::f64::consts;
 /// A parsed formula in reverse Polish notation.
 ///
 /// Supports numbers, `+ - * / %`, the power operators `^` and `**`,
-/// parentheses, the constants `pi` and `e`, and the functions below. The
-/// variable is `X`; `X1` (MDF 3 files) and `x` are accepted too.
+/// parentheses, the constants `pi`, `e`, `inf` and `nan`, and the functions
+/// below (in any case, like the constants but `e`). The variable is `X`; `X1`
+/// (MDF 3 files) and `x` are accepted too.
 ///
 /// Neither parsing nor evaluation recurses, so nesting is not limited.
 #[derive(Debug)]
-pub(super) struct Formula {
+pub(crate) struct Formula {
     code: Vec<Op>,
     /// Most values on the stack at once.
     depth: usize,
@@ -74,6 +75,7 @@ enum Pending {
 #[derive(Clone, Copy)]
 enum Function {
     One(fn(f64) -> f64),
+    Power,
     Atan2,
     Max,
     Min,
@@ -81,30 +83,37 @@ enum Function {
 
 impl Function {
     fn named(name: &str) -> Option<Self> {
-        Some(Function::One(match name {
+        Some(Function::One(match name.to_ascii_lowercase().as_str() {
             "sqrt" => f64::sqrt,
             "exp" => f64::exp,
             // `log` is the natural logarithm, as in asammdf (and C).
             "ln" | "log" => f64::ln,
             "log10" => f64::log10,
+            "log2" => f64::log2,
+            "log1p" => f64::ln_1p,
+            "expm1" => f64::exp_m1,
             "abs" => f64::abs,
             "sin" => f64::sin,
             "cos" => f64::cos,
             "tan" => f64::tan,
-            "asin" => f64::asin,
-            "acos" => f64::acos,
-            "atan" => f64::atan,
+            "asin" | "arcsin" => f64::asin,
+            "acos" | "arccos" => f64::acos,
+            "atan" | "arctan" => f64::atan,
             "sinh" => f64::sinh,
             "cosh" => f64::cosh,
             "tanh" => f64::tanh,
-            "asinh" => f64::asinh,
-            "acosh" => f64::acosh,
-            "atanh" => f64::atanh,
+            "asinh" | "arcsinh" => f64::asinh,
+            "acosh" | "arccosh" => f64::acosh,
+            "atanh" | "arctanh" => f64::atanh,
             "floor" => f64::floor,
             "ceil" => f64::ceil,
             "round" => f64::round,
+            "trunc" => f64::trunc,
             "signum" => f64::signum,
-            "atan2" => return Some(Function::Atan2),
+            // Unlike `signum`, 0 for a zero.
+            "sign" | "sgn" => |x| if x == 0.0 { 0.0 } else { x.signum() },
+            "pow" => return Some(Function::Power),
+            "atan2" | "arctan2" => return Some(Function::Atan2),
             "max" => return Some(Function::Max),
             "min" => return Some(Function::Min),
             _ => return None,
@@ -114,6 +123,7 @@ impl Function {
     fn with_arguments(self, count: usize) -> Option<Op> {
         match (self, count) {
             (Function::One(f), 1) => Some(Op::Call(f)),
+            (Function::Power, 2) => Some(Op::Binary(Binary::Power)),
             (Function::Atan2, 2) => Some(Op::Atan2),
             (Function::Max, n) => Some(Op::Max(n)),
             (Function::Min, n) => Some(Op::Min(n)),
@@ -150,8 +160,10 @@ impl Formula {
                         } else {
                             code.push(match name {
                                 "X" | "X1" | "x" => Op::X,
-                                "pi" => Op::Number(consts::PI),
                                 "e" => Op::Number(consts::E),
+                                _ if name.eq_ignore_ascii_case("pi") => Op::Number(consts::PI),
+                                _ if name.eq_ignore_ascii_case("inf") => Op::Number(f64::INFINITY),
+                                _ if name.eq_ignore_ascii_case("nan") => Op::Number(f64::NAN),
                                 _ => return None,
                             });
                             value_next = false;
@@ -325,16 +337,55 @@ mod tests {
             ("max(1, X, -5) - min(3, X*4)", -1.0),
             ("atan2 (0, 1) + sqrt(abs(-X*8))", 4.0),
             ("ln(e^X)", 2.0),
+            ("pow(X, 3)", 8.0),
+            ("SQRT(X*8) + Abs(-X)", 6.0),
+            ("log2(X) + log1p(0) + expm1(0)", 1.0),
+            ("arcsin(0) + arctan2(0, 1) + arccos(1)", 0.0),
+            ("sign(-X) + sgn(0) + trunc(2.7)", 1.0),
+            ("cos(PI)", -1.0),
+            ("X * INF", f64::INFINITY),
         ] {
             assert_eq!(at_2(text), Some(want), "{text}");
         }
     }
 
     #[test]
+    fn nan_constant() {
+        assert!(at_2("X + NaN").unwrap().is_nan());
+    }
+
+    #[test]
     fn invalid_formulas() {
         for text in [
-            "", " ", "(", ")", "()", "X X", "2X", "X+", "*X", "(X", "X)", "sin", "sin()", "sin(1,2)", "atan2(1)",
-            "max()", "max(1,)", "(1,2)", "1,2", "foo(X)", "Y", "X & 1", "1..2", ".", "X²", "é", "1e",
+            "",
+            " ",
+            "(",
+            ")",
+            "()",
+            "X X",
+            "2X",
+            "X+",
+            "*X",
+            "(X",
+            "X)",
+            "sin",
+            "sin()",
+            "sin(1,2)",
+            "atan2(1)",
+            "max()",
+            "pow(X)",
+            "pow(1,2,3)",
+            "max(1,)",
+            "(1,2)",
+            "1,2",
+            "foo(X)",
+            "Y",
+            "X & 1",
+            "1..2",
+            ".",
+            "X²",
+            "é",
+            "1e",
         ] {
             assert_eq!(at_2(text), None, "{text}");
         }

@@ -7,7 +7,8 @@ This directory contains Python examples demonstrating how to use the mf4-rs Pyth
 Wheels for Linux, macOS, and Windows are published to PyPI on every release:
 
 ```bash
-pip install mf4-rs
+pip install mf4-rs            # with numpy
+pip install "mf4-rs[pandas]"  # also for Signal.to_series()
 ```
 
 ### Building from source (development)
@@ -44,13 +45,14 @@ duplicate channel names.
   `set_source(path_or_url)`.
 - Both readers: `groups`, `channel_names`, `start_time_ns` (properties),
   `group(name)`, `channel(name, group=None)`, `read(...)` → `Signal`,
-  `values(...)` → numpy `float64`, `time_range(name, group=None)`,
+  `read_many(names, ...)` → list of `Signal`,
+  `values(...)` → numpy `float64`, `attachments`, `attachment_data(index)`, `time_range(name, group=None)`,
   `conversion(name, group=None)`, and `obj[name]` as shorthand for `read`.
 - `read` / `values` take `group=`, and either `start_time=` / `end_time=` or
   `start_record=` / `record_count=` to read only part of a channel.
 - `mf4_rs.MdfWriter(path)` — writer: `init_mdf_file()`, `add_channel_group()`,
   `add_time_channel()` / `add_float_channel()` / `add_int_channel()` / …,
-  `add_linear_conversion()`, `start_data_block()`, `write_record()` /
+  `add_linear_conversion()`, `add_attachment()`, `start_data_block()`, `write_record()` /
   `write_columns()`, `finish_data_block()`, `finalize()`.
 - File tools: `to_column_oriented`, `cut_mdf_by_time`, `cut_mdf_by_utc`,
   `merge_files`, `FileLayout`.
@@ -110,7 +112,7 @@ except mf4_rs.MdfException as e:
 
 ## Indexing Use Cases
 
-- **HTTP/remote file access**: conversions are pre-resolved into the index, so no extra requests are needed during reads
+- **HTTP/remote file access**: `from_url` fetches only metadata; the first read of a channel fetches its conversion too (an index built with `from_file` already holds it)
 - **Cloud storage optimization**: precise byte ranges minimize bandwidth
 - **Fast channel browsing** without opening or downloading entire files
 - **Selective data extraction** for specific channels or record ranges

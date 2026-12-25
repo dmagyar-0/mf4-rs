@@ -85,6 +85,12 @@ impl<'a> Section<'a> {
         if header.id == "##DZ" {
             let block = DzBlock::from_bytes(bytes)?;
             block.info().expect_org(ids)?;
+            // Empty sections are skipped, so nothing else would check this.
+            if block.org_data_length == 0 {
+                block
+                    .decompress_shared()
+                    .map_err(|e| e.within(format_args!("compressed data block at offset {addr:#x}")))?;
+            }
             return Ok(Section::Zipped(Arc::new(Zipped {
                 block,
                 addr,

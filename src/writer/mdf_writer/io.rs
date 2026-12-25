@@ -201,6 +201,7 @@ impl MdfWriter {
             cg_channel_ids: HashMap::new(),
             channel_map: HashMap::new(),
             cg_inval_bytes: HashMap::new(),
+            started_groups: HashMap::new(),
         }
     }
 
@@ -218,7 +219,7 @@ impl MdfWriter {
     /// Not available on `wasm32-unknown-unknown`; use [`new_from_writer`](Self::new_from_writer) instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_with_capacity(path: &str, capacity: usize) -> Result<Self, MdfError> {
-        let file = File::create(path)?;
+        let file = File::create(path).map_err(|e| MdfError::at_path(e, "create", path))?;
         Ok(Self::new_from_writer(PatchWriter::new(file, capacity)))
     }
 
@@ -335,10 +336,34 @@ impl MdfWriter {
         self.offset
     }
 
-    /// Finalizes the file (flushes all data to disk).
+    /// Finalizes the file: finishes the data blocks that are still open, as
+    /// [`finish_data_block`](Self::finish_data_block) does, and flushes
+    /// everything to disk.
     pub fn finalize(mut self) -> Result<(), MdfError> {
+        let finished = self.finish_open_blocks();
         self.file.flush()?;
-        Ok(())
+        finished
+    }
+
+    /// Finish what is still open, in the order it was started. An error does
+    /// not keep the other blocks from being finished; the first is returned.
+    fn finish_open_blocks(&mut self) -> Result<(), MdfError> {
+        let mut result = Ok(());
+        let mut groups: Vec<(u64, String)> = (self.open_dts.iter())
+            .map(|(id, dt)| (dt.dt_positions[0], id.clone()))
+            .collect();
+        groups.sort();
+        for (_, id) in groups {
+            result = result.and(self.finish_data_block(&id));
+        }
+        let mut channels: Vec<(Option<u64>, String)> = (self.sd_buffers.keys())
+            .map(|id| (self.get_block_position(id), id.clone()))
+            .collect();
+        channels.sort();
+        for (_, id) in channels {
+            result = result.and(self.finish_signal_data_block(&id));
+        }
+        result
     }
 }
 

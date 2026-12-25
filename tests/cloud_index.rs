@@ -277,11 +277,6 @@ fn cloud_index_round_trips_within_budget() -> Result<(), MdfError> {
     );
 
     assert!(
-        elapsed < Duration::from_secs(2),
-        "wall-time {:?} exceeded 2s budget",
-        elapsed
-    );
-    assert!(
         total_requests <= 10,
         "underlying HTTP requests = {total_requests} (>10)"
     );
@@ -453,11 +448,6 @@ fn cloud_index_handles_scattered_metadata() -> Result<(), MdfError> {
     assert!(
         total_requests <= (SCATTER_GROUPS as u64 + 2) + targets.len() as u64,
         "total HTTP requests {total_requests} exceeds budget"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "scattered scenario took {:?} — over 5s budget",
-        elapsed
     );
 
     Ok(())

@@ -44,6 +44,11 @@ pub trait ByteRangeReader {
         self.read_range(offset, length).map(Some)
     }
 
+    /// Told the size of the file, by a caller who knows it, before the first
+    /// read. [`CachingRangeReader`] then never asks for bytes past the end,
+    /// which many sources refuse.
+    fn size_hint(&mut self, _size: u64) {}
+
     /// True when this reader is a gap-discovery probe: it cannot serve every
     /// range and records the misses instead of returning data. Metadata walks
     /// may then skip an unreadable subtree and keep discovering gaps elsewhere
@@ -85,7 +90,7 @@ pub struct FileRangeReader {
 impl FileRangeReader {
     /// Open the file at `file_path`.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
-        let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
+        let file = std::fs::File::open(file_path).map_err(|e| MdfError::at_path(e, "open", file_path))?;
         Ok(Self { file })
     }
 }
@@ -140,7 +145,7 @@ impl MmapRangeReader {
     /// the process (`SIGBUS`). Replacing the file (writing a new one and renaming
     /// it) is safe. [`FileRangeReader`] maps nothing.
     pub fn new(file_path: &str) -> Result<Self, MdfError> {
-        let file = std::fs::File::open(file_path).map_err(MdfError::IOError)?;
+        let file = std::fs::File::open(file_path).map_err(|e| MdfError::at_path(e, "open", file_path))?;
         let mmap = crate::mapping::map(&file).map_err(MdfError::IOError)?;
         Ok(Self { mmap: mmap.into() })
     }
@@ -428,6 +433,10 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
                 }
                 Err(e) => {
                     self.underlying_requests += 1;
+                    // Fewer bytes do not help against a refused or dropped request.
+                    if matches!(&e, MdfError::Http { status, .. } if *status != Some(416)) {
+                        return Err(e);
+                    }
                     // The whole-chunk read may extend past EOF (the resource
                     // size need not be a multiple of chunk_size). Learn the
                     // true end from the error when it reports one, otherwise
@@ -467,6 +476,10 @@ impl<R: ByteRangeReader<Error = MdfError>> CachingRangeReader<R> {
 
 impl<R: ByteRangeReader<Error = MdfError>> ByteRangeReader for CachingRangeReader<R> {
     type Error = MdfError;
+
+    fn size_hint(&mut self, size: u64) {
+        self.known_size.get_or_insert(size);
+    }
 
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, MdfError> {
         if length == 0 {
