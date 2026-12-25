@@ -35,7 +35,7 @@ Not covered by this comparison: the writer, HTTP and the TypeScript package. Tho
 
 ### Tests
 
-All suites pass on the final code: 463 Rust tests, 89 TypeScript tests, the 10 Python test files (with asammdf 8.8.35), the three contract tests, and clippy for `http`, `pyo3` and wasm.
+All suites pass on the final code: 475 Rust tests, 89 TypeScript tests, the 10 Python test files (with asammdf 8.8.35), the three contract tests, and clippy for `http`, `pyo3` and wasm.
 
 Where practical, a fix came with a test that was run against the old code and failed there. Known exceptions: the new TypeScript tests and the test for WRI-9 were not run against the old code (the reviewers had reproduced those faults), and changes marked *read* in the notes had no failure to reproduce. The release workflow's two scripts were run in throw-away repositories; the workflow itself has not run.
 
@@ -49,7 +49,9 @@ Where practical, a fix came with a test that was run against the old code and fa
 - API-1: a unit stored only in the conversion is used.
 - REGR-1: no warning about files written by v5.2.
 
-These change results on purpose, so the comparison above, made before them, does not cover them.
+These change results on purpose. Three new reviewers checked them and the whole branch, and what they found was fixed. The comparison above was then repeated: 26 files differ, the 20 in the table and six whose channels now show the unit of their conversion. (It merges each file with itself, so it says nothing about shifted times. Those rest on `tests/merge_times.rs`, a comparison with asammdf, and about 24,000 random merges by a reviewer.)
+
+Left as it is: a time channel's conversion may state a physical range, which a merge does not widen by the shift.
 
 **Still open.** Each of these would change what users see, so nothing was done beyond documenting it where that helps.
 
