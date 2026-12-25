@@ -29,6 +29,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --features http
 
+  builds:
+    name: Oldest Rust, default features, fuzz and example crates
+    if: github.workflow == 'Tests'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `rust-version` in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+      - run: cargo +1.88 check --locked
+      - run: cargo +1.88 check --locked --features http
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo +stable check --manifest-path fuzz/Cargo.toml
+      - run: cargo +stable check --manifest-path examples/wasm-smoke/Cargo.toml --target wasm32-unknown-unknown
+
   lint:
     name: Format, clippy, advisories
     # Not before a release: a lint new in the latest stable Rust, or an
@@ -62,11 +80,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install maturin numpy pandas asammdf
-      - name: Build and install the wheel
+      - run: pip install maturin
+      - name: Build the wheel and use it with only what it installs
         run: |
           maturin build --release -o dist
-          pip install --no-deps dist/*.whl
+          pip install dist/*.whl
+          python tests/test_api_contract.py
+      - run: pip install pandas asammdf
       - name: Stubs are up to date
         run: |
           cargo run --features stubs --bin stub_gen

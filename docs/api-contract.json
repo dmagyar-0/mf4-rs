@@ -108,6 +108,14 @@
     "AttachmentInfo": {
       "fields": ["file_name", "mime_type", "comment", "embedded", "compressed", "original_size", "embedded_size", "md5"],
       "methods": { "rust": [], "python": [], "typescript": [] }
+    },
+    "ColumnOptions": {
+      "fields": ["block_size", "memory_budget", "read_chunk_size", "share_identical_time"],
+      "methods": { "rust": [], "python": [], "typescript": [] }
+    },
+    "ColumnReport": {
+      "fields": ["source_groups", "time_groups", "signal_groups", "shared_time_groups", "data_blocks", "metadata_size", "file_size", "skipped_channels"],
+      "methods": { "rust": [], "python": [], "typescript": [] }
     }
   },
   "functions": {

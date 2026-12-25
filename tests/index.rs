@@ -4,6 +4,7 @@ use mf4_rs::Mdf;
 use mf4_rs::MdfError;
 use mf4_rs::MdfIndex;
 use mf4_rs::MdfWriter;
+use mf4_rs::ReadOptions;
 use std::fs;
 
 #[test]
@@ -279,20 +280,14 @@ fn test_byte_ranges() -> Result<(), MdfError> {
 
     // Byte ranges for all data of a channel
     let ranges = index.byte_ranges("Ch1", None)?;
-    assert!(!ranges.is_empty(), "Should have at least one byte range");
-
-    let total_bytes: u64 = ranges.iter().map(|(_, len)| len).sum();
-    assert!(total_bytes > 0, "Should have positive total bytes");
+    let data = index.channel_groups[0].data_blocks[0].file_offset + 24;
+    assert_eq!(ranges, [(data, 4 * 6 + 4)]);
 
     // Partial record reading
-    let partial_ranges = index.byte_ranges_for_records("Ch1", 1, 3, None)?;
-    assert!(
-        !partial_ranges.is_empty(),
-        "Should have byte ranges for partial records"
-    );
-
-    let partial_total: u64 = partial_ranges.iter().map(|(_, len)| len).sum();
-    assert!(partial_total <= total_bytes, "Partial range should be <= total range");
+    let ranges = index.byte_ranges_for_records("Ch1", 1, 3, None)?;
+    assert_eq!(ranges, [(data + 6, 2 * 6 + 4)]);
+    let ranges = index.byte_ranges_for_records("Ch2", 4, 1, None)?;
+    assert_eq!(ranges, [(data + 4 * 6 + 4, 2)]);
 
     // Error conditions
     assert!(
@@ -493,8 +488,14 @@ fn test_multiple_channels_same_name() -> Result<(), MdfError> {
         .collect();
     assert_eq!(holders.len(), 2);
 
-    // index.channel() returns the first match
-    assert!(index.channel("Temperature", None)?.is_some());
+    // The first match, unless the group is given by its position.
+    for (options, value) in [
+        (ReadOptions::new(), 25.0),
+        (ReadOptions::new().group(0usize), 25.0),
+        (ReadOptions::new().group(1usize), 30.0),
+    ] {
+        assert_eq!(index.values("Temperature", &options)?, [value]);
+    }
 
     let _ = fs::remove_file(mdf_path);
     Ok(())

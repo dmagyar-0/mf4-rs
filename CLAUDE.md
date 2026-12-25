@@ -27,7 +27,7 @@ Format: `<type>(<optional scope>)<!>: <description>`. The description is imperat
 
 | Type | Release |
 |---|---|
-| any `<type>!:`, or a `BREAKING CHANGE:` footer in the PR body | major |
+| any `<type>!:` (a `BREAKING CHANGE:` footer in the PR body does not count) | major |
 | `feat` (user-visible addition to the Rust, Python or TypeScript API) | minor |
 | `fix`, `perf` | patch |
 | `chore`, `docs`, `refactor`, `test`, `ci`, `build`, `style` | none |

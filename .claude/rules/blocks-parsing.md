@@ -61,4 +61,5 @@ Channels with `channel_type == 1` and a non-zero `data` field store variable-len
 - Dependency resolution is one implementation (`resolve.rs`, over a slice or a `ByteRangeReader`): it follows `cc_ref` links into `resolved_texts`, `resolved_conversions` and `default_conversion`, refuses cycles (`ConversionChainCycle`) and chains deeper than 20, and limits the total size, because shared references are stored once per use and can grow exponentially. Links outside the file are skipped. Never read a referenced conversion outside it (`nested_at` resolves an unresolved one on the fly)
 - An index build that cannot resolve a conversion, or whose `CopyBudget` is spent, stores only its address; the error then appears on the first read of that channel
 - When adding new conversion types, update both the `ConversionType` enum and the dispatcher in `logic.rs`
+- `prepared.rs`: `Prepared` holds what one read would otherwise work out again for every sample (parsed formula, sorted keys). It must give the same value as `ConversionBlock::apply_decoded`
 - Default/fallback conversions are the last `cc_ref` entry of certain types (e.g. RangeToText).

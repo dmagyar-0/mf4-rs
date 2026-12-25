@@ -28,6 +28,10 @@ classifiers = [
 ]
 keywords = ["mdf", "measurement", "data", "automotive", "asam"]
 requires-python = ">=3.8"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+pandas = ["pandas"]
 
 [project.urls]
 homepage = "https://github.com/dmagyar-0/mf4-rs"

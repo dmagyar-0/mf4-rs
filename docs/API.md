@@ -25,7 +25,12 @@ fails when a binding and the contract disagree (see [Keeping it in sync](#keepin
    `conversion`, `byte_ranges`) fail with a *channel not found* error. In Rust
    the other failures have kinds too: `MdfError::InvalidFile`, `InvalidIndex`,
    `Unsupported`, `InvalidArgument`, `Http` (with the status), `Json` and
-   `IOError`; Python and TypeScript report them as one error with the same text.
+   `IOError`. A damaged file can also give `FileIdentifierError` (not an MDF
+   file), `TooShortBuffer` (cut off), `BlockIDError`, `BlockLinkError`,
+   `ConversionChainTooDeep` or `ConversionChainCycle`. Python and TypeScript
+   report them all as one error with the text of the core. Arguments of a wrong
+   type or range are refused by each binding itself, with its language's own
+   errors (`TypeError`, `RangeError`, `OverflowError`, …).
 
 The only differences between languages are the ones the language forces:
 
@@ -120,7 +125,7 @@ const lazySpeed = await index.read("Speed");               // range requests hap
 |---|---|---|
 | `groups` | list of `GroupInfo` | Every channel group, in file order. |
 | `channel_names` | list of names | Every named channel across all groups (duplicates kept). |
-| `start_time_ns` | integer or nothing | Measurement start, nanoseconds since the Unix epoch. |
+| `start_time_ns` | integer or nothing | Measurement start, nanoseconds since the Unix epoch. A file can say that it holds local time without a zone (as asammdf writes for a start time without one); that time is then given as if it were UTC. |
 | `group(name)` | `GroupInfo` or nothing | First group with that name. In a column-oriented file the per-signal groups of a source group are merged back into it, time channel first, so the answer matches the source file's. (Groups are merged when they share a time axis, or are untimed one-channel groups; two same-named source groups that share a time axis, or same-named untimed one-channel groups, therefore come back as one.) |
 | `channel(name, group?)` | `ChannelInfo` or nothing | First channel with that name; `group` (a name or a position, see `ReadOptions.group`) restricts the search. |
 
@@ -169,6 +174,12 @@ records, and both refuse a time axis they find going backwards (e.g. two
 recordings whose time restarts at 0) or holding `NaN` with an invalid-argument error rather
 than returning an arbitrary part of the data — use a record window there.
 
+A group whose records take no space in the file (it has only virtual
+channels) is read as a whole up to 16,777,216 records, because nothing in the
+file confirms the number it claims. Read a longer one in record windows. The
+same goes for any group of an index with virtual channels that does not know
+the file's size.
+
 How `options` is passed:
 
 ```rust
@@ -200,7 +211,7 @@ mdf.readMany(["Speed", "Gear"], { startTime: 1.0 });
 | `to_json()` / `save(path)` | Serialise the index (`save` is Node-only in TypeScript). |
 | `validate()` | Check a loaded index for internal consistency. |
 | `file_size` | Size in bytes of the indexed file. |
-| `source` / `set_source(source)` | The file path or URL reads fetch from. Not serialised — re-attach it after `load` / `from_json`. A source whose size differs from `file_size` (the file was replaced, or is the wrong one) is refused with an invalid-argument error naming both sizes. |
+| `source` / `set_source(source)` | The file path or URL reads fetch from. Not serialised — re-attach it after `load` / `from_json`. A source whose size differs from `file_size` (the file was replaced, or is the wrong one) is refused with an invalid-argument error naming both sizes. Only the size is compared: a different file of the same size is not noticed. |
 | `byte_ranges(name, group?)` | `(offset, length)` spans holding a channel's samples, for issuing range requests yourself. Refused for variable-length channels. |
 | `byte_ranges_for_records(name, start_record, record_count, group?)` | The same for a record window. |
 
@@ -219,6 +230,11 @@ give up on a connection after 30 s and on a response that sends nothing for
 (default 60 s) applies whenever the server sends nothing — no headers, or no
 next part of the body. TypeScript `Mdf.fromUrl` is a single plain `fetch`
 without retries.
+
+`MdfIndex` needs a server that answers range requests and tells the size of
+the file. Otherwise it fails and says so; `Mdf.from_url` then still works, as
+it downloads the whole file. Credentials, query and fragment of a URL are left
+out of error messages, and a redirect is followed anew for each request.
 
 ### `Mdf` only
 
@@ -280,7 +296,8 @@ report no sources until rebuilt.
 `UnsignedIntegerBE`, `SignedIntegerLE`, `SignedIntegerBE`, `StringUtf8`,
 `StringLatin1`, `StringUtf16LE`, `StringUtf16BE`, `ByteArray` (plus, when
 reading, `MimeSample`, `MimeStream`, `CanOpenDate`, `CanOpenTime`, `ComplexLE`,
-`ComplexBE`, `Unknown`). `MdfWriter.add_channel` takes the same names (the
+`ComplexBE`, `Unknown`). The last five are recognised but not decoded: their
+samples read as nothing, like invalid ones. `MdfWriter.add_channel` takes the same names (the
 writable subset is listed under [Writing](#writing-mdfwriter)). In Rust
 `ChannelInfo.data_type` is this string and the writer takes the `DataType`
 enum whose variants carry the same names.
@@ -346,6 +363,9 @@ same values (the rules live once, in the Rust core):
 - text channels take text only, `ByteArray` channels bytes only;
 - booleans are refused.
 
+MDF text ends at a NUL character, so text that contains one reads back cut off
+there (`ByteArray` channels keep every byte).
+
 A refused value is an error, and the record it belongs to is not written at
 all — the writer stays usable. Integers are never silently truncated, on any
 write path (`write_record` and `write_columns` alike); a float written to a
@@ -373,7 +393,7 @@ w.finalize()
 |---|---|---|---|---|
 | `to_column_oriented(input, output, options)` → `ColumnReport` | ✓ | ✓ | ✓ | Rewrite a file as column-oriented MDF 4.20 — one group per signal, metadata at the front, each signal's samples contiguous — so a remote `MdfIndex` reads one signal with one or two range requests. Streaming, bounded memory. |
 | `cut_mdf_by_time(input, output, start, end)` | ✓ | ✓ | | Keep the records whose master (time) value lies in `[start, end]`, copied as they are stored; a group without a master is kept whole. Attachments are kept whole. A virtual channel becomes a stored one with the same values. Bounds match with a relative tolerance of 1e-12, so a time accumulated to 0.30000000000000004 lies within a bound of 0.3. |
-| `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). A group whose master is an angle, a distance or an index is kept whole. |
+| `cut_mdf_by_utc(input, output, start, end)` | ✓ | ✓ | | The same with absolute UTC bounds (nanoseconds in Rust; `datetime`, ISO string or seconds in Python). A start time that the file marks as local time is taken as UTC. A group whose master is an angle, a distance or an index is kept whole. |
 | `merge_files(output, first, second)` | ✓ | ✓ | | Concatenate two files; groups with identical layouts are joined, preferring one with the same name. Records and channel properties are copied as they are stored. Both files' attachments are kept, an identical one once. **Times are not shifted:** the output has the first file's start time, so the second file's records keep their times relative to its own start. A joined group has the first file's name, also when the second file's group had another one. |
 | `FileLayout` | ✓ | ✓ | | Block-level layout inspector (`from_file`, `to_text`, `to_tree`, `to_json`). |
 
@@ -398,7 +418,8 @@ read or copied, only the structure itself is.
 
 The path-based tools write a temporary file next to the output and rename it
 when it is complete, so the output may be one of the inputs, and a failed call
-leaves an existing output file as it was.
+leaves an existing output file as it was. Windows does not replace a file that
+is mapped into memory: there, close every `Mdf` of the output first.
 
 The cut, merge and layout tools are path-based and not part of the TypeScript
 package.
@@ -411,7 +432,7 @@ in `api-contract.json`, so they are deliberate rather than drift.
 **Rust**
 
 - Block access underneath the contract: `Mdf::channel_groups()` → `ChannelGroup` → `Channel` (`decoded_values()`, `values()`, `conversion()`, `block()`), `Mdf::find_channel`, the public `MdfIndex.channel_groups` field, `MdfIndex::indexed_channel` and `conversion_block`.
-- Custom byte sources: implement `ByteRangeReader`, build with `MdfIndex::from_range_reader`, read through `index.open(reader)` → `MdfReader`, which has the same `read` / `read_many` / `values` / `time_range` methods.
+- Custom byte sources: implement `ByteRangeReader`, build with `MdfIndex::from_range_reader` (which tells the reader the file's size through `size_hint`), read through `index.open(reader)` → `MdfReader`, which has the same `read` / `read_many` / `values` / `time_range` methods.
 - Low-level writer building blocks: `add_channel_with`, `add_channel_group_with`, `start_data_block_with`, `write_records*`, `write_raw_record`, `write_block`, …
 
 **Python**

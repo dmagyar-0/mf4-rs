@@ -272,7 +272,7 @@ otherwise prefer `signalByteRanges`.
 
 ### Column-oriented files
 
-`toColumnOriented` rewrites any (uncompressed) MDF 4 file as a
+`toColumnOriented` rewrites any MDF 4 file as a
 **column-oriented MDF 4.20** file built for exactly this access pattern: one
 channel group per signal with its data blocks back to back, timestamps shared
 through the MDF 4.2 remote-master link, and all metadata at the front. An index
@@ -378,8 +378,9 @@ The full specification, shared with Rust and Python, is
 - `Mdf` — in-memory reader. Open: `fromFile` (Node), `fromBytes`, `fromUrl`.
   Metadata: `groups()`, `group(name)`, `channel(name, group?)`,
   `channelNames()`, `startTimeNs()`. Data: `read(name, options?)`,
-  `values(name, options?)`, `timeRange(name, group?)`,
-  `conversion(name, group?)`. Plus `dispose()`.
+  `readMany(names, options?)`, `values(name, options?)`,
+  `timeRange(name, group?)`, `conversion(name, group?)`. Attachments:
+  `attachments()`, `attachmentData(index)`. Plus `dispose()`.
 - `MdfIndex` — index + lazy reads, with **the same metadata and data methods**
   (`async` for data). Open: `fromFile` (Node), `fromBytes`, `fromUrl`,
   `fromJson(json, source?)`, `load(path, source?)` (Node), `fromRangeSource`.
@@ -391,7 +392,7 @@ The full specification, shared with Rust and Python, is
   `addChannelGroup`, `setChannelGroupComment`, `addChannel`, `addTimeChannel`,
   `addFloatChannel`, `addFloat32Channel`, `addIntChannel`, `addSintChannel`,
   `addStringChannel`, `setTimeChannel`, `addLinearConversion`,
-  `addValueToTextConversion`, `startDataBlock`, `writeRecord`, `writeColumns`,
+  `addValueToTextConversion`, `addAttachment`, `startDataBlock`, `writeRecord`, `writeColumns`,
   `finishDataBlock`, `finalize()` (returns the file as a `Uint8Array`),
   `dispose()`.
 - `ReadOptions` — `{ group, startTime, endTime }` or

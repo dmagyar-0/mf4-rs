@@ -18,7 +18,7 @@ This section documents tested interoperability and differences between `mf4-rs` 
 | **File header timestamp** | Set to current time by `init_mdf_file` (override with `set_start_time`) | Sets to current time at file creation |
 | **File history (`##FH`)** | One entry per write (`<TX>created</TX>`, `tool_id`/`tool_vendor` `mf4-rs`, `tool_version` = crate version); cut / merge keep the source history and add an entry | Writes `##FH` block with tool info |
 | **Metadata blocks (`##MD`)** | Only the `##FH` history comment (group comments are `##TX`) | Writes XML `##MD` blocks for group comments |
-| **File size** | ~2.5x smaller for equivalent data (fewer metadata blocks, 32-bit floats) | Larger due to 64-bit types, extra channels, and metadata |
+| **File size** | About equal for the same channels and types | About equal |
 | **Program ID** | `mf4-rs` | `amdf8.7.` |
 
 ## Feature Comparison

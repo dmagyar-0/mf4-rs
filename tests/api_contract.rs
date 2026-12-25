@@ -160,7 +160,10 @@ fn type_fields_match_the_contract() {
         ("TimeRange", "src/types.rs"),
         ("AttachmentInfo", "src/types.rs"),
         ("SourceInfo", "src/types.rs"),
+        ("ColumnOptions", "src/column.rs"),
+        ("ColumnReport", "src/column.rs"),
     ];
+    assert_eq!(files.len(), contract["types"].as_object().unwrap().len());
     for (name, file) in files {
         let mut actual = public_fields(file, name);
         // `type` is a keyword in Rust; the field is serialized as `type`.

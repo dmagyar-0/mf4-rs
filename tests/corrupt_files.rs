@@ -2,6 +2,9 @@
 //! endless loop or an allocation out of proportion to the file. `Mdf` and
 //! `MdfIndex` must also agree on what is left.
 
+mod common;
+
+use common::{put_u64, tmp};
 use std::panic::catch_unwind;
 
 use mf4_rs::DataType;
@@ -11,7 +14,7 @@ use mf4_rs::column::to_column_oriented_bytes;
 use mf4_rs::cut::cut_mdf_by_time;
 use mf4_rs::index::{ByteRangeReader, CachingRangeReader, SliceRangeReader};
 use mf4_rs::merge::merge_files;
-use mf4_rs::{Mdf, MdfIndex, MdfWriter, ReadOptions, Signal};
+use mf4_rs::{DecodedValue, Mdf, MdfIndex, MdfWriter, ReadOptions, Signal};
 
 /// A file built block by block.
 struct File(Vec<u8>);
@@ -866,4 +869,37 @@ fn random_mutations_never_panic() {
         });
         assert!(ok.is_ok(), "round {round}: {changes:x?}");
     }
+}
+
+/// Entries that overlap could blow a small stream up to any size when each is
+/// copied for itself.
+#[test]
+fn cut_refuses_overlapping_signal_data_entries() {
+    let (path, out) = (tmp("overlapping_entries.mf4"), tmp("overlapping_entries_cut.mf4"));
+    let mut w = MdfWriter::new(&path).unwrap();
+    w.init_mdf_file().unwrap();
+    let g = w.add_channel_group(None).unwrap();
+    w.add_string_channel(&g, "Text").unwrap();
+    w.start_data_block(&g).unwrap();
+    for _ in 0..64 {
+        w.write_record(&g, &[DecodedValue::String("abcd".into())]).unwrap();
+    }
+    w.finish_data_block(&g).unwrap();
+    w.finalize().unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = |bytes: &[u8], id: &[u8]| bytes.windows(4).position(|w| w == id).unwrap() + 24;
+    let (records, entries) = (at(&bytes, b"##DT"), at(&bytes, b"##SD"));
+    // Entries that all reach to the end, referred to from the last to the first.
+    let size = 64 * 8;
+    for i in 0..64 {
+        let start = size - 8 * (i + 1);
+        bytes[entries + start..][..4].copy_from_slice(&((size - start - 4) as u32).to_le_bytes());
+        put_u64(&mut bytes, records + 8 * i, start as u64);
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(Mdf::from_file(&path).unwrap().read("Text", None).unwrap().len(), 64);
+    let error = cut_mdf_by_time(&path, &out, f64::NEG_INFINITY, f64::INFINITY).unwrap_err();
+    assert!(error.to_string().contains("overlap"), "{error}");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&out);
 }

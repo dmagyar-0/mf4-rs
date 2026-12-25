@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   compute-bump:
@@ -38,6 +38,7 @@ jobs:
           tags = subprocess.check_output(
               ["git", "tag", "--list", "v*", "--sort=-v:refname"], text=True
           ).split()
+          tags = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
           last_tag = tags[0] if tags else "v0.0.0"
           range_arg = "HEAD" if last_tag == "v0.0.0" else f"{last_tag}..HEAD"
 
@@ -62,7 +63,8 @@ jobs:
               r"^(feat|fix|perf|refactor|chore|docs|test|ci|build|style)"
               r"(\([^)]+\))?(!)?:"
           )
-          BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.M | re.I)
+          # Capitals, as the convention has it: prose may say "breaking change:".
+          BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.M)
 
           rank = {"none": 0, "patch": 1, "minor": 2, "major": 3}
           bump = "none"
@@ -77,6 +79,7 @@ jobs:
                   bump = "major"
                   break
               if not m:
+                  print(f"::warning::{h[:9]} has no known type and does not count")
                   continue
               t = m.group(1)
               if t == "feat" and rank[bump] < rank["minor"]:
@@ -123,6 +126,8 @@ jobs:
     needs: [compute-bump, tests]
     if: needs.compute-bump.outputs.release_needed == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       new_version: ${{ needs.compute-bump.outputs.new_version }}
       tag: v${{ needs.compute-bump.outputs.new_version }}
@@ -176,9 +181,9 @@ jobs:
           new_tag = "v" + os.environ["NEW_VERSION"]
           range_arg = "HEAD" if prev == "v0.0.0" else f"{prev}..HEAD"
 
-          subjects = subprocess.check_output(
-              ["git", "log", range_arg, "--format=%s"], text=True
-          ).splitlines()
+          messages = subprocess.check_output(
+              ["git", "log", "-z", range_arg, "--format=%B"], text=True
+          ).split("\0")
 
           TYPE = re.compile(r"^([a-z]+)(\([^)]+\))?(!)?:\s*(.+)$")
           groups = [
@@ -192,13 +197,16 @@ jobs:
           ]
           breaking = []
           buckets = {t: [] for t, _ in groups}
-          for s in subjects:
-              m = TYPE.match(s)
+          FOOTER = re.compile(r"^BREAKING[ -]CHANGE:\s*(.+)$", re.M)
+          for message in messages:
+              subject, _, body = message.partition("\n")
+              m = TYPE.match(subject)
+              if m and m.group(3):
+                  breaking.append(f"- {m.group(4)}")
+              breaking += [f"- {text}" for text in FOOTER.findall(body)]
               if not m:
                   continue
-              t, _, bang, desc = m.groups()
-              if bang:
-                  breaking.append(f"- {desc}")
+              t, _, _, desc = m.groups()
               if t in buckets:
                   buckets[t].append(f"- {desc}")
 
@@ -211,18 +219,11 @@ jobs:
                   lines += [f"### {label}", *buckets[t], ""]
 
           new_section = "\n".join(lines).rstrip() + "\n"
-          pathlib.Path("new_section.md").write_text(new_section)
 
+          # Above the last release, below the title.
           changelog = pathlib.Path("CHANGELOG.md")
-          if changelog.exists():
-              changelog.write_text(new_section + "\n" + changelog.read_text())
-          else:
-              header = (
-                  "# Changelog\n\n"
-                  "All notable changes to mf4-rs are documented in this file. "
-                  "This project follows Semantic Versioning and Conventional Commits.\n\n"
-              )
-              changelog.write_text(header + new_section)
+          header, mark, releases = changelog.read_text().partition("\n## v")
+          changelog.write_text(header + "\n" + new_section + mark + releases)
 
           print("--- generated changelog section ---")
           print(new_section)
@@ -234,16 +235,26 @@ jobs:
           git add Cargo.toml Cargo.lock pyproject.toml js/package.json js/package-lock.json CHANGELOG.md
           git commit -m "chore(release): ${new}"
           git tag -a "${new}" -m "Release ${new}"
-          git push origin HEAD:main
-          git push origin "${new}"
+          # Both or neither: a commit without its tag would skip a version.
+          git push --atomic origin HEAD:main "${new}"
 
-      - name: Create GitHub Release
-        env:
+  # On its own, so that a failure here does not keep the packages back.
+  github-release:
+    name: Create GitHub Release
+    needs: bump-and-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-tag.outputs.tag }}
+      - env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bump-and-tag.outputs.tag }}
         run: |
-          gh release create "v${{ needs.compute-bump.outputs.new_version }}" \
-            --title "v${{ needs.compute-bump.outputs.new_version }}" \
-            --notes-file new_section.md
+          awk '/^## v/ { n++ } n == 1' CHANGELOG.md > notes.md
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes-file notes.md
 
   build-wheels-linux:
     name: Build wheels (Linux ${{ matrix.target }})
@@ -408,7 +419,7 @@ jobs:
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --token "$CARGO_REGISTRY_TOKEN"
+        run: cargo publish
 
   publish-npm:
     name: Publish to npm
